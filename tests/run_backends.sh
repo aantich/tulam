@@ -16,6 +16,11 @@ cd "$SCRIPT_DIR/.."
 TULAM="stack exec tulam --"
 TEST_FILE="${1:-tests/programs/BCTest_Core.tl}"
 NATIVE_BIN="/tmp/tulam_native"
+RESULTS_FILE="${TULAM_RESULTS_FILE:-}"
+EXPECTED_PASS="${EXPECTED_PASS:-}"
+if [ -z "$EXPECTED_PASS" ] && [ "$TEST_FILE" = "tests/programs/BCTest_Core.tl" ]; then
+    EXPECTED_PASS=120
+fi
 
 BOLD='\033[1m'
 RED='\033[0;31m'
@@ -91,6 +96,7 @@ echo ""
 # ─── Native Backend ───
 echo -e "${BOLD}--- Native (LLVM) ---${NC}"
 echo "Running :compile native run_all ..."
+NAT_RUN_STATUS=0
 set +e
 NAT_OUT=$(printf ':load %s\n:compile native run_all\n:quit\n' "$TEST_FILE" | run_with_timeout "$COMPILE_TIMEOUT" stack exec tulam -- 2>&1)
 NAT_STATUS=$?
@@ -141,12 +147,27 @@ printf "%-15s %10s %10s\n" "───────────" "─────�
 printf "%-15s ${GREEN}%10s${NC} ${RED}%10s${NC}\n" "Bytecode" "$BC_PASS" "$BC_FAIL"
 printf "%-15s ${GREEN}%10s${NC} ${RED}%10s${NC}\n" "Native" "$NAT_PASS" "$NAT_FAIL"
 
+if [ -n "$RESULTS_FILE" ]; then
+    status="pass"
+    if [ "$BC_STATUS" -ne 0 ] || [ "$NAT_STATUS" -ne 0 ] \
+       || [ "$NAT_RUN_STATUS" -ne 0 ] || [ "$BC_PASS" -eq 0 ] \
+       || [ "$NAT_PASS" -eq 0 ] || [ "$BC_FAIL" -ne 0 ] || [ "$NAT_FAIL" -ne 0 ]; then
+        status="fail"
+    fi
+    printf '{"suite":"backend-parity","file":"%s","backend":"bytecode","pass":%s,"fail":%s,"status":"%s"}\n' \
+        "$TEST_FILE" "$BC_PASS" "$BC_FAIL" "$status" > "$RESULTS_FILE"
+    printf '{"suite":"backend-parity","file":"%s","backend":"native","pass":%s,"fail":%s,"status":"%s"}\n' \
+        "$TEST_FILE" "$NAT_PASS" "$NAT_FAIL" "$status" >> "$RESULTS_FILE"
+fi
+
 # Cleanup
 rm -f $NATIVE_BIN 2>/dev/null
 
 if [ "$BC_STATUS" -ne 0 ] || [ "$NAT_STATUS" -ne 0 ] \
+   || [ "$NAT_RUN_STATUS" -ne 0 ] \
    || [ "$BC_PASS" -eq 0 ] || [ "$NAT_PASS" -eq 0 ] \
    || [ "$BC_FAIL" -ne 0 ] || [ "$NAT_FAIL" -ne 0 ] \
+   || { [ -n "$EXPECTED_PASS" ] && { [ "$BC_PASS" -ne "$EXPECTED_PASS" ] || [ "$NAT_PASS" -ne "$EXPECTED_PASS" ]; }; } \
    || [ "$BC_DIAG_FAIL" -ne 0 ] || [ "$NAT_DIAG_FAIL" -ne 0 ]; then
     echo -e "${RED}Backend suite failed.${NC}"
     exit 1

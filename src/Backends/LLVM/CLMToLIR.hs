@@ -67,6 +67,7 @@ type ExternMap = HashMap Name ExternInfo
 -- Unit maps to LTPtr (it's a zero-field heap object — a valid value).
 -- Use 'surfaceRetTypeToLType' for function return types where Unit → LTVoid.
 surfaceTypeToLType :: Expr -> LType
+surfaceTypeToLType (Typed e _)    = surfaceTypeToLType e
 surfaceTypeToLType (Id "Int")     = LTInt64
 surfaceTypeToLType (Id "Int64")   = LTInt64
 surfaceTypeToLType (Id "Int32")   = LTInt32
@@ -91,6 +92,8 @@ surfaceTypeToLType _              = LTPtr   -- default: heap-allocated object
 -- Like 'surfaceTypeToLType' but maps Unit → LTVoid for function returns.
 -- This is correct for extern C functions where Unit means C void.
 surfaceRetTypeToLType :: Expr -> LType
+surfaceRetTypeToLType (Typed e _) = surfaceRetTypeToLType e
+surfaceRetTypeToLType (Pi _ _ codomain) = surfaceRetTypeToLType codomain
 surfaceRetTypeToLType (Id "Unit") = LTVoid
 surfaceRetTypeToLType other       = surfaceTypeToLType other
 
@@ -550,7 +553,9 @@ lowerExpr (CLMERR msg _srcInfo) = do
 lowerExpr CLMEMPTY = return LLitNull
 lowerExpr (CLMU _) = return LLitNull
 
--- Inline pattern match expression
+-- Inline guarded expression. A failed guard is a pattern-match failure; it
+-- does not produce a placeholder value. In particular, using LLitNull as the
+-- second phi input generated invalid LLVM such as `phi i64 [...], [null, ...]`.
 lowerExpr (CLMCASE checks body)
   | null checks = lowerExpr body
   | otherwise = do
@@ -565,12 +570,14 @@ lowerExpr (CLMCASE checks body)
       thenBlockName <- getsS lsCurrentBlock
       sealBlock (LBr mergeLabel) elseLabel
 
-      elseBlockName <- getsS lsCurrentBlock
-      sealBlock (LBr mergeLabel) mergeLabel
+      errStr <- getOrCreateString "pattern match failure"
+      _ <- emitFresh "_err_" LTVoid
+        (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
+      sealBlock LUnreachable mergeLabel
 
       let retTy = operandType bodyOp
       emitFresh "phi_" retTy
-        (LPhi [(bodyOp, thenBlockName), (LLitNull, elseBlockName)] retTy)
+        (LPhi [(bodyOp, thenBlockName)] retTy)
 
 -- Typed expression — just lower the inner
 lowerExpr (CLMTYPED inner _ty) = lowerExpr inner

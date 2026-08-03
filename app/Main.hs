@@ -27,7 +27,7 @@ import TypeElaborate (elaborateExpr)
 import TypeElaborate (typeElaboratePass)
 -- addBinding, traceExpr, installDefaultHandlers are in Pipeline (imported unqualified)
 import CLM (pprSummary)
-import ElabCore (findStageRHoles)
+import ElabCore (ElabLambda(..), validateStageRExpr)
 import Backends.Bytecode.Runner (runBytecode, evalInteractive, compileToBytecode, BytecodeResult(..))
 import Logs (SourceInfo(..) )
 import Util.PrettyPrinting as TC
@@ -448,23 +448,19 @@ processCommand (":bc":_) = liftIO $ putStrLn "Usage: :bc run <funcName> | :bc di
 processCommand (":inspect":name:_) = inspectName name
 processCommand (":inspect":_) = liftIO $ putStrLn "Usage: :inspect <name>"
 
--- T1.5 diagnostic: list lambdas whose Stage-R body still has ESurface fallback
--- nodes. A lambda with count > 0 means the Surface-level monomorphizer must
--- cover part of that lambda; Stage-R-only lowering isn't possible yet. When
--- the total reaches 0, the Surface path can be retired.
+-- T1.5 diagnostic retained under its original command name for compatibility.
 processCommand (":stage-r-holes":_) = do
     env <- gets currentEnvironment
-    let holes = findStageRHoles (Map.toList (topLambdasR env))
-              ++ findStageRHoles (Map.toList (instanceLambdasR env))
-    case holes of
-      [] -> liftIO $ putStrLn "No Stage-R fallbacks (ESurface nodes): Stage-R-only lowering is feasible."
+    let allLams = Map.toList (topLambdasR env) ++ Map.toList (instanceLambdasR env)
+        issues = [(n, issue) | (n, lam) <- allLams
+                    , issue <- validateStageRExpr (elabLamBody lam)]
+    case issues of
+      [] -> liftIO $ putStrLn "Stage-R is closed and all executable-body invariants pass."
       _  -> do
-        let total = sum (Prelude.map snd holes)
-        liftIO $ putStrLn $ "Total ESurface nodes: " ++ show total
-             ++ " across " ++ show (Prelude.length holes) ++ " lambdas."
-        liftIO $ mapM_ (\(n, c) -> putStrLn $ "  " ++ n ++ ": " ++ show c) (Prelude.take 30 holes)
-        when (Prelude.length holes > 30) $
-          liftIO $ putStrLn $ "  ... (" ++ show (Prelude.length holes - 30) ++ " more)"
+        liftIO $ putStrLn $ "Stage-R invariant failures: " ++ show (Prelude.length issues)
+        liftIO $ mapM_ (\(n, issue) -> putStrLn $ "  " ++ n ++ ": " ++ issue) (Prelude.take 30 issues)
+        when (Prelude.length issues > 30) $
+          liftIO $ putStrLn $ "  ... (" ++ show (Prelude.length issues - 30) ++ " more)"
 processCommand (":list":"types":"-d":_) = do
     liftIO $ putStrLn "\n--------------- TYPES ----------------"
     types <- get >>= \s -> pure ( (types . currentEnvironment) s)

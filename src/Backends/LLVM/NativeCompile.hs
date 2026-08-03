@@ -27,7 +27,7 @@ import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLeve
 import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), buildCompilationPlan)
 import Backends.LLVM.LIR
-import CLM (CLMLam(..), CLMExpr(..))
+import CLM (CLMLam(..), CLMExpr(..), findResidualCLMIAP)
 import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
 import Backends.LLVM.CLMToLIR (lowerFunction, buildExternMap,
                                 surfaceTypeToLType, surfaceRetTypeToLType,
@@ -78,7 +78,10 @@ compileNative env state config funcNames = do
             if not (Prelude.null (cpStageRIssues plan))
                 then return $ CompileError $ "Typed IR boundary failed:\n"
                     ++ unlines (map ("  - " ++) (cpStageRIssues plan))
-                else compilePlan plan allTexterns
+                else if not (Prelude.null (cpUnresolved plan))
+                    then return $ CompileError $ "Monomorphization failed - unresolved implicit dispatch:\n"
+                        ++ unlines (map ("  - " ++) (cpUnresolved plan))
+                    else compilePlan plan allTexterns
   where
     compilePlan plan allTexterns = do
             -- Include non-intrinsic instance functions (MonoFull rewrites
@@ -94,6 +97,8 @@ compileNative env state config funcNames = do
                     let clmFuncs = Map.union
                             (Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable)
                             (cdpFunctions classPlan)
+
+                    let residualIAP = findResidualCLMIAP clmFuncs
 
                     -- Step 3: Build ExternMap from ONLY needed externs
                     let neededTexterns = if Map.null (cdpFunctions classPlan)
@@ -127,40 +132,42 @@ compileNative env state config funcNames = do
                             | (cname, cm) <- Map.toList (classDecls env)
                             ]
 
-                    -- Step 5: Lower CLM → LIR (with per-function error reporting)
-                    results <- mapM (\(n, clm) -> do
-                        r <- lowerFunction n clm funcTypeMap extMap globalNullary classMeta
-                        case r of
-                            Left (LowerError err) -> return $ Left $ LowerError $
-                                "in function '" ++ n ++ "': " ++ err
-                            Right ok -> return $ Right ok
-                        ) (Map.toList clmFuncs)
+                    case residualIAP of
+                        xs@(_:_) -> return $ CompileError $
+                            "CLM boundary failed - residual implicit dispatch:\n"
+                            ++ unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs]
+                        [] -> do
+                            -- Step 5: Lower CLM → LIR (with per-function error reporting)
+                            results <- mapM (\(n, clm) -> do
+                                r <- lowerFunction n clm funcTypeMap extMap globalNullary classMeta
+                                case r of
+                                    Left (LowerError err) -> return $ Left $ LowerError $
+                                        "in function '" ++ n ++ "': " ++ err
+                                    Right ok -> return $ Right ok
+                                ) (Map.toList clmFuncs)
 
-                    case sequence results of
-                        Left (LowerError err) -> return $ CompileError $
-                            "LIR lowering error: " ++ err
-                        Right funcsAndGlobals -> do
-                            let (lirFuncLists, globalss) = unzip funcsAndGlobals
-                                lirFuncs = nubBy (\a b -> lfuncName a == lfuncName b)
-                                                 (concat lirFuncLists)
-                                -- Generate main() if entry point specified
-                                mainFunc = case ncEntryPoint config of
-                                    Just ep -> [generateMain ep funcTypeMap]
-                                    Nothing -> []
-                                -- Only declare externs that are actually used
-                                extDecls = externDeclarations extMap
-                                -- Deduplicate globals by name
-                                allGlobals = nubBy (\a b -> globalName a == globalName b)
-                                                   (concat globalss)
-                                lmod = addRuntimeExterns $ LModule "tulam_native"
-                                    allGlobals
-                                    (lirFuncs ++ mainFunc)
-                                    extDecls
-                                llvmIR = emitModule lmod
+                            case sequence results of
+                                Left (LowerError err) -> return $ CompileError $
+                                    "LIR lowering error: " ++ err
+                                Right funcsAndGlobals -> do
+                                    let (lirFuncLists, globalss) = unzip funcsAndGlobals
+                                        lirFuncs = nubBy (\a b -> lfuncName a == lfuncName b)
+                                                         (concat lirFuncLists)
+                                        mainFunc = case ncEntryPoint config of
+                                            Just ep -> [generateMain ep funcTypeMap]
+                                            Nothing -> []
+                                        extDecls = externDeclarations extMap
+                                        allGlobals = nubBy (\a b -> globalName a == globalName b)
+                                                           (concat globalss)
+                                        lmod = addRuntimeExterns $ LModule "tulam_native"
+                                            allGlobals
+                                            (lirFuncs ++ mainFunc)
+                                            extDecls
+                                        llvmIR = emitModule lmod
 
-                            if ncEmitIR config
-                                then return $ CompileIR llvmIR
-                                else compileWithClang config llvmIR
+                                    if ncEmitIR config
+                                        then return $ CompileIR llvmIR
+                                        else compileWithClang config llvmIR
 
     isRuntimeInstance lam = body lam /= Intrinsic
         && body lam /= Derive && body lam /= UNDEFINED

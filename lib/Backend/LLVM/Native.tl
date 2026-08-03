@@ -686,6 +686,18 @@ target native {
 // ============================================================================
 
 target native {
+    instance Convertible(Int, Float64) = {
+        function convert(x) = __sitofp_i64(x)
+    };
+
+    instance Convertible(Float32, Float64) = {
+        function convert(x) = __fpext_f32(x)
+    };
+
+    instance Convertible(Float64, Float32) = {
+        function convert(x) = __fptrunc_f64(x)
+    };
+
     extern function __sitofp_i64(n:Int) : Float64 = inline "sitofp";
     extern function __fptosi_f64(x:Float64) : Int = inline "fptosi";
     extern function __fpext_f32(x:Float32) : Float64 = inline "fpext";

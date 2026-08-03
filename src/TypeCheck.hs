@@ -52,11 +52,14 @@ module TypeCheck
   , resolveMetasInLambda
   , resolveMetasInType
   , resolveMetasInExpr
+  , toStageRLambda
   ) where
 
 import Surface
 import State
-import ElabMetadata (binderInfoFromVar, defaultExplicitBinderInfo, defaultImplicitBinderInfo)
+import ElabMetadata (binderInfoFromVar, defaultExplicitBinderInfo, defaultImplicitBinderInfo,
+                     SemanticKind(..), SemanticId, ElabOrigin, mkSemanticId,
+                     rootOrigin, childOrigin)
 import qualified ElabMetadata as EM
 import ElabCore
 import ElabObligation
@@ -2008,8 +2011,11 @@ inferAppElab :: Expr -> Expr -> [Expr] -> TC (Expr, Expr)
 inferAppElab f' fTy args =
     emitCalleeConstraint f' `tcBind` \_ ->
       goApp fTy args [] `tcBind` \(elabArgs, retTy) ->
-        let result = if Prelude.null args then f' else Typed (App f' (Prelude.reverse elabArgs)) retTy
-        in tcPure (result, retTy)
+        -- Parentheses are semantically significant even when the argument list
+        -- is empty: f is a function value, while f() invokes a nullary
+        -- function. Dropping App here made downstream codegen emit a closure
+        -- instead of a call.
+        tcPure (Typed (App f' (Prelude.reverse elabArgs)) retTy, retTy)
   where
     emitCalleeConstraint expr =
       case calleeExprHead expr of
@@ -2101,14 +2107,24 @@ obligationFromImplicitType :: Name -> ObligationOrigin -> [Expr] -> Expr -> Mayb
 obligationFromImplicitType methodName origin exprArgs implTy =
   case implTy of
     NamedRef (App (Id structName) typeArgs) tag ->
-      Just (StructureObligation methodName structName (Just tag) (Maybe.mapMaybe exprToTypeNameR typeArgs) exprArgs origin)
+      mkStructure structName (Just tag) (Maybe.mapMaybe exprToTypeNameR typeArgs)
     NamedRef (Id structName) tag ->
-      Just (StructureObligation methodName structName (Just tag) [] exprArgs origin)
+      mkStructure structName (Just tag) []
     App (Id structName) typeArgs ->
-      Just (StructureObligation methodName structName Nothing (Maybe.mapMaybe exprToTypeNameR typeArgs) exprArgs origin)
+      mkStructure structName Nothing (Maybe.mapMaybe exprToTypeNameR typeArgs)
     Id structName ->
-      Just (StructureObligation methodName structName Nothing [] exprArgs origin)
+      mkStructure structName Nothing []
     _ -> Nothing
+  where
+    mkStructure structName tag typeArgs = Just StructureObligation
+      { oblMethod = methodName
+      , oblId = obligationSemanticId methodName structName tag typeArgs
+      , oblClass = structName
+      , oblTag = tag
+      , oblTypeArgs = typeArgs
+      , oblExprArgs = exprArgs
+      , oblOrigin = origin
+      }
 
 callKindForHead :: Environment -> Maybe SemanticWitness -> Name -> [Expr] -> Expr -> ElabCallKind
 callKindForHead cenv mWitness fname exprArgs fTy =
@@ -2127,9 +2143,30 @@ callKindForHead cenv mWitness fname exprArgs fTy =
                     Nothing -> DirectCall
                 _ ->
                   if Map.member fname (effectOps cenv)
-                    then HandlerCall (HandlerObligation fname (maybe "" id (Map.lookup fname (effectOps cenv))) Nothing [] exprArgs OriginCallSite)
+                    then let effectName = maybe "" id (Map.lookup fname (effectOps cenv))
+                         in HandlerCall HandlerObligation
+                              { oblMethod = fname
+                              , oblId = obligationSemanticId fname effectName Nothing []
+                              , oblClass = effectName
+                              , oblTag = Nothing
+                              , oblTypeArgs = []
+                              , oblExprArgs = exprArgs
+                              , oblOrigin = OriginCallSite
+                              }
                     else DirectCall
         Nothing -> DirectCall
+
+callKindForExpr :: Environment -> Maybe SemanticWitness -> Expr -> [Expr] -> Expr -> ElabCallKind
+callKindForExpr env mWitness callee exprArgs fTy =
+  case unwrap callee of
+    RecFieldAccess (methodName, _) (Id "super") -> SuperCall methodName
+    RecFieldAccess (methodName, _) _ -> MethodCall methodName
+    other -> case calleeExprHead other of
+      Just fname -> callKindForHead env mWitness fname exprArgs fTy
+      Nothing -> DirectCall
+  where
+    unwrap (Typed e _) = unwrap e
+    unwrap e = e
 
 hasSemanticImplicitLambda :: Lambda -> Bool
 hasSemanticImplicitLambda lam =
@@ -2658,7 +2695,10 @@ resolveMetasInExpr subst = resolveDeep
 
 -- | Build a TCEnv from the compiler's Environment
 toStageRBinder :: Var -> ElabBinder
-toStageRBinder v = ElabBinder (name v) (typ v) (binderInfoFromVar v)
+toStageRBinder v =
+  let origin = rootOrigin SourceInteractive
+      bid = mkSemanticId BinderIdentity Nothing SourceInteractive (name v) 0
+  in ElabBinder bid (name v) (typ v) (binderInfoFromVar v) origin
 
 -- | Enrich a SemanticCall obligation's type args by resolving type variables
 -- against concrete argument types and the known return type.
@@ -2714,37 +2754,44 @@ toStageRExpr env wmap expr = case expr of
       App f args ->
         let headR = toStageRExpr env wmap f
             argRs = Prelude.map (\a -> ElabArg (toStageRExpr env wmap a) defaultExplicitBinderInfo) args
-            callKind0 = case calleeExprHead f of
-              Just fname ->
-                let mWitness = Map.lookup fname wmap
-                in callKindForHead env mWitness fname args UNDEFINED
-              Nothing -> DirectCall
+            -- A witness selected for another call to the same method is not
+            -- valid evidence here. Keep call-site intent and resolve semantic
+            -- obligations from this call's argument and return types.
+            callKind0 = callKindForExpr env Nothing f args UNDEFINED
             -- Enrich obligation type args: resolve type variables using concrete arg/return types
             callKind = enrichCallKindTypeArgs env callKind0 args ty
-        in ECall callKind headR argRs ty  -- ty instead of UNDEFINED
+            callOrigin = rootOrigin SourceInteractive
+            callId = mkSemanticId CallSiteIdentity Nothing SourceInteractive (show expr) 0
+        in ECall callId callOrigin callKind headR argRs ty  -- ty instead of UNDEFINED
       RecFieldAccess fa base -> EAnn (EProject fa (toStageRExpr env wmap base) ty) ty
       IfThenElse c t f -> EAnn (EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) ty) ty
       CaseOf pats bodyExpr _ -> EAnn (ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] ty) ty
       ExpandedCase checks bodyExpr _ -> EAnn (ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] ty) ty
       _ -> EAnn (toStageRExpr env wmap e) ty
-  Id n -> EGlobal n
+  Id n -> EGlobal (globalRef n)
+  Lit (LList es) -> EList (Prelude.map (toStageRExpr env wmap) es)
+  Lit (LVec es) -> EVector (Prelude.map (toStageRExpr env wmap) es)
+  Lit (LNTuple fields) -> ETuple (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) fields) UNDEFINED
   Lit l -> ELit l
+  Binding v -> EBinding v (toStageRExpr env wmap (val v))
   Function lam ->
     let binders = Prelude.map toStageRBinder (params lam)
         bodyR = toStageRExpr env wmap (body lam)
     in ELam binders bodyR (lamType lam)
+  Action lam ->
+    let binders = Prelude.map toStageRBinder (params lam)
+        bodyR = toStageRExpr env wmap (body lam)
+    in EAction binders bodyR (lamType lam)
   LetIn binds bodyExpr ->
-    ELet [ (name v, toStageRExpr env wmap rhs) | (v, rhs) <- binds ] (toStageRExpr env wmap bodyExpr)
+    ELet [ (toStageRBinder v, toStageRExpr env wmap rhs) | (v, rhs) <- binds ] (toStageRExpr env wmap bodyExpr)
   App f args ->
     let headR = toStageRExpr env wmap f
         argRs = Prelude.map (\a -> ElabArg (toStageRExpr env wmap a) defaultExplicitBinderInfo) args
         retTy = UNDEFINED
-        callKind = case calleeExprHead f of
-          Just fname ->
-            let mWitness = Map.lookup fname wmap
-            in callKindForHead env mWitness fname args UNDEFINED
-          Nothing -> DirectCall
-    in ECall callKind headR argRs retTy
+        callKind = callKindForExpr env Nothing f args UNDEFINED
+        callOrigin = rootOrigin SourceInteractive
+        callId = mkSemanticId CallSiteIdentity Nothing SourceInteractive (show expr) 0
+    in ECall callId callOrigin callKind headR argRs retTy
   RecFieldAccess fa e -> EProject fa (toStageRExpr env wmap e) UNDEFINED
   CaseOf pats bodyExpr _ -> ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] UNDEFINED
   ExpandedCase checks bodyExpr _ -> ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] UNDEFINED
@@ -2756,13 +2803,186 @@ toStageRExpr env wmap expr = case expr of
     in ECase (Prelude.map toAlt cases) UNDEFINED
   IfThenElse c t f -> EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) UNDEFINED
   PatternGuard check e -> EPatternGuard check (toStageRExpr env wmap e)
-  _ -> ESurface expr
+  ArrayLit es -> EArray (Prelude.map (toStageRExpr env wmap) es) UNDEFINED
+  NTuple fields -> ETuple (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) fields) UNDEFINED
+  ConTuple tag es -> EConstructor tag (Prelude.map (toStageRExpr env wmap) es) UNDEFINED
+  Statements es -> ESequence (Prelude.map (toStageRExpr env wmap) es)
+  UnaryOp op e -> EUnary op (toStageRExpr env wmap e) UNDEFINED
+  BinaryOp op l r -> EBinary op (toStageRExpr env wmap l) (toStageRExpr env wmap r) UNDEFINED
+  ReprCast e ty -> EReprCast (toStageRExpr env wmap e) ty UNDEFINED
+  RecordConstruct n fields ->
+    ERecordConstruct n (Prelude.map (\(fn, e) -> (fn, toStageRExpr env wmap e)) fields) UNDEFINED
+  RecordUpdate base fields ->
+    ERecordUpdate (toStageRExpr env wmap base)
+      (Prelude.map (\(fn, e) -> (fn, toStageRExpr env wmap e)) fields) UNDEFINED
+  RecordPattern n fields ->
+    ERecordPattern n (Prelude.map (\(fn, e) -> (fn, toStageRExpr env wmap e)) fields)
+  HandleWith e handler ->
+    EHandleWith (toStageRExpr env wmap e) (toStageRExpr env wmap handler) UNDEFINED
+  ActionBlock stmts -> EActionBlock (Prelude.map toActionStmt stmts) UNDEFINED
+  TargetSwitch branches ->
+    ETargetSwitch (Prelude.map (\(target, e) -> (target, toStageRExpr env wmap e)) branches) UNDEFINED
+  OverrideApp f overrides args ->
+    EOverrideCall (toStageRExpr env wmap f)
+      (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) overrides)
+      (Prelude.map (\e -> ElabArg (toStageRExpr env wmap e) defaultExplicitBinderInfo) args)
+      UNDEFINED
+  ERROR msg -> EError msg
+  UNDEFINED -> EMarker UndefinedMarker
+  Intrinsic -> EMarker IntrinsicMarker
+  Derive -> EMarker DeriveMarker
+  -- Type-level forms remain Surface types by design: Stage-R carries them as
+  -- checked type syntax, never as executable expressions to rediscover later.
+  U _ -> EType expr
+  Meta _ -> EType expr
+  RowEmpty -> EType expr
+  RowExtend _ _ _ -> EType expr
+  Sigma _ _ _ -> EType expr
+  Implicit _ -> EType expr
+  NamedRef _ _ -> EType expr
+  PropEq _ _ -> EType expr
+  Implies _ _ -> EType expr
+  Pi _ _ _ -> EType expr
+  RecordType _ _ -> EType expr
+  EffType _ _ -> EType expr
+  -- Declaration forms are retained only for diagnostics/tooling. They cannot
+  -- participate in runtime lowering from a function body.
+  Constructors _ -> EDeclaration expr
+  Structure _ _ -> EDeclaration expr
+  DeclBlock _ -> EDeclaration expr
+  SumType _ -> EDeclaration expr
+  Instance _ _ _ _ _ -> EDeclaration expr
+  Law _ _ -> EDeclaration expr
+  Value _ _ -> EDeclaration expr
+  Primitive _ -> EDeclaration expr
+  Repr _ _ _ _ _ -> EDeclaration expr
+  ModuleDecl _ -> EDeclaration expr
+  Import _ _ _ -> EDeclaration expr
+  Open _ -> EDeclaration expr
+  Export _ _ -> EDeclaration expr
+  PrivateDecl _ -> EDeclaration expr
+  OpaqueTy _ _ -> EDeclaration expr
+  TargetBlock _ _ -> EDeclaration expr
+  EffectDecl _ _ _ -> EDeclaration expr
+  HandlerDecl _ _ _ _ _ -> EDeclaration expr
+  ClassDecl _ _ -> EDeclaration expr
+  FixityDecl _ _ _ -> EDeclaration expr
+  ExternFunc _ _ _ _ -> EDeclaration expr
+  where
+    globalRef n =
+      let source = maybe SourceInteractive lamSrcInfo (lookupLambda n env)
+          did = mkSemanticId DeclarationIdentity Nothing source n 0
+      in ElabRef did n (rootOrigin source)
+    toActionStmt (ActionBind n e) = EActionBind n (toStageRExpr env wmap e)
+    toActionStmt (ActionLet n e) = EActionLet n (toStageRExpr env wmap e)
+    toActionStmt (ActionExpr e) = EActionExpr (toStageRExpr env wmap e)
+
+-- | Resolve lexical references and assign deterministic structural identities
+-- after checking. Paths are local to the owning declaration, so target
+-- selection and backend artifacts cannot perturb semantic identity.
+scopeStageR :: SemanticId -> ElabOrigin -> HashMap Name ElabRef -> ElabExpr -> ElabExpr
+scopeStageR owner origin initialLocals = go initialLocals []
+  where
+    source = EM.originSource origin
+    pathName path = concatMap (('.' :) . show) path
+    at path kind name = mkSemanticId kind (Just owner) source (name ++ pathName path) 0
+    child path i = path ++ [i]
+
+    go locals path expression = case expression of
+      EVar ref -> EVar ref
+      EGlobal ref -> maybe (EGlobal ref) EVar (Map.lookup (elabRefName ref) locals)
+      ELit lit -> ELit lit
+      EType ty -> EType ty
+      EAnn e ty -> EAnn (go locals (child path 0) e) ty
+      ELam binders bodyExpr retTy ->
+        let (binders', locals') = scopedBinders locals path binders
+        in ELam binders' (go locals' (child path (Prelude.length binders + 1)) bodyExpr) retTy
+      EAction binders bodyExpr retTy ->
+        let (binders', locals') = scopedBinders locals path binders
+        in EAction binders' (go locals' (child path (Prelude.length binders + 1)) bodyExpr) retTy
+      ELet binds bodyExpr ->
+        let (binds', bodyLocals) = scopedLets locals path 0 binds
+        in ELet binds' (go bodyLocals (child path (Prelude.length binds + 1)) bodyExpr)
+      EProject field e ty -> EProject field (go locals (child path 0) e) ty
+      EIf c t f ty -> EIf (go locals (child path 0) c) (go locals (child path 1) t)
+                              (go locals (child path 2) f) ty
+      ECase alts ty -> ECase [ElabAlt
+          [go locals (child (child path i) j) e | (j, e) <- zip [0..] (elabAltChecks alt)]
+          (go locals (child (child path i) (Prelude.length (elabAltChecks alt))) (elabAltBody alt))
+        | (i, alt) <- zip [0..] alts] ty
+      EPatternGuard check e -> EPatternGuard check (go locals (child path 0) e)
+      ECall _ _ kind f args ty -> ECall (at path CallSiteIdentity "call") origin kind
+          (go locals (child path 0) f)
+          [a { elabArgExpr = go locals (child path (i + 1)) (elabArgExpr a) }
+            | (i, a) <- zip [0..] args] ty
+      EArray es ty -> EArray (goList locals path es) ty
+      EList es -> EList (goList locals path es)
+      EVector es -> EVector (goList locals path es)
+      ETuple fields ty -> ETuple
+          [(mn, go locals (child path i) e) | (i, (mn, e)) <- zip [0..] fields] ty
+      EConstructor tag es ty -> EConstructor tag (goList locals path es) ty
+      ESequence es -> ESequence (goList locals path es)
+      EBinding v e -> EBinding v (go locals (child path 0) e)
+      EUnary op e ty -> EUnary op (go locals (child path 0) e) ty
+      EBinary op l r ty -> EBinary op (go locals (child path 0) l) (go locals (child path 1) r) ty
+      EReprCast e target ty -> EReprCast (go locals (child path 0) e) target ty
+      ERecordConstruct n fields ty -> ERecordConstruct n (goFields locals path fields) ty
+      ERecordUpdate e fields ty -> ERecordUpdate (go locals (child path 0) e)
+          (goFields locals (child path 1) fields) ty
+      ERecordPattern n fields -> ERecordPattern n (goFields locals path fields)
+      EHandleWith e h ty -> EHandleWith (go locals (child path 0) e) (go locals (child path 1) h) ty
+      EActionBlock stmts ty -> EActionBlock
+          [goStmt locals (child path i) stmt | (i, stmt) <- zip [0..] stmts] ty
+      ETargetSwitch branches ty -> ETargetSwitch
+          [(target, go locals (child path i) e) | (i, (target, e)) <- zip [0..] branches] ty
+      EOverrideCall f overrides args ty -> EOverrideCall
+          (go locals (child path 0) f)
+          [(mn, go locals (child path (i + 1)) e) | (i, (mn, e)) <- zip [0..] overrides]
+          [a { elabArgExpr = go locals (child path (i + Prelude.length overrides + 1)) (elabArgExpr a) }
+            | (i, a) <- zip [0..] args] ty
+      EError msg -> EError msg
+      EDeclaration e -> EDeclaration e
+      EMarker marker -> EMarker marker
+
+    goList locals path es = [go locals (child path i) e | (i, e) <- zip [0..] es]
+    goFields locals path fields =
+      [(n, go locals (child path i) e) | (i, (n, e)) <- zip [0..] fields]
+    goStmt locals path (EActionBind n e) = EActionBind n (go locals path e)
+    goStmt locals path (EActionLet n e) = EActionLet n (go locals path e)
+    goStmt locals path (EActionExpr e) = EActionExpr (go locals path e)
+
+    scopedBinders locals path binders = Prelude.foldl add ([], locals) (zip [0..] binders)
+      where
+        add (done, current) (i, binder) =
+          let bid = at (child path i) BinderIdentity (elabBinderName binder)
+              binder' = binder { elabBinderId = bid, elabBinderOrigin = childOrigin origin owner }
+              ref = ElabRef bid (elabBinderName binder) (elabBinderOrigin binder')
+          in (done ++ [binder'], Map.insert (elabBinderName binder) ref current)
+
+    scopedLets locals path index [] = ([], locals)
+    scopedLets locals path index ((binder, rhs) : rest) =
+      let rhs' = go locals (child path index) rhs
+          bid = at (child path index) BinderIdentity (elabBinderName binder)
+          binder' = binder { elabBinderId = bid, elabBinderOrigin = childOrigin origin owner }
+          ref = ElabRef bid (elabBinderName binder) (elabBinderOrigin binder')
+          locals' = Map.insert (elabBinderName binder) ref locals
+          (rest', finalLocals) = scopedLets locals' path (index + 1) rest
+      in ((binder', rhs') : rest', finalLocals)
 
 toStageRLambda :: Environment -> HashMap Name SemanticWitness -> (Name, Lambda) -> Maybe (Name, ElabLambda)
 toStageRLambda env wmap (n, lam) =
-  let binders = Prelude.map toStageRBinder (params lam)
-      bodyR = toStageRExpr env wmap (body lam)
-  in Just (n, ElabLambda n binders bodyR (lamType lam) lam)
+  let source = lamSrcInfo lam
+      origin = rootOrigin source
+      declId = mkSemanticId DeclarationIdentity Nothing source n 0
+      binderOrigin = childOrigin origin declId
+      binders = [ElabBinder (mkSemanticId BinderIdentity (Just declId) source (name v) i)
+                    (name v) (typ v) (binderInfoFromVar v) binderOrigin
+                | (i, v) <- zip [0..] (params lam)]
+      localRefs = Map.fromList
+        [(elabBinderName b, ElabRef (elabBinderId b) (elabBinderName b) (elabBinderOrigin b))
+        | b <- binders]
+      bodyR = scopeStageR declId origin localRefs (toStageRExpr env wmap (body lam))
+  in Just (n, ElabLambda declId n binders bodyR (lamType lam) lam origin)
 
 buildTCEnvFromEnvironment :: Environment -> TCEnv
 buildTCEnvFromEnvironment env = emptyTCEnv { envCompiler = Just env }
@@ -2823,7 +3043,9 @@ resolveConstraints = resolveLoop 100
                  Just (Structure structLam _) -> case body structLam of
                    DeclBlock exs ->
                      let funcNames = [lamName l | Function l <- exs]
-                         witnessFor fn = InstanceWitness fn (mkInstanceKey fn typeNames mTag) typeNames mTag
+                         witnessFor fn =
+                           let key = mkInstanceKey fn typeNames mTag
+                           in InstanceWitness fn (witnessSemanticId fn key typeNames) key typeNames mTag
                      in case mMethod of
                           Just methodName | instanceExistsTagged cenv methodName typeNames mTag ->
                             tcModify (\s -> s { witnessMap = Map.insert methodName (witnessFor methodName) (witnessMap s) })

@@ -184,8 +184,8 @@ calleeHeadName _ = Nothing
 lowerStageRExpr :: Bool -> MonomorphLevel -> Environment -> NameMap Lambda -> HashMap Name Lambda -> TypeEnv -> Maybe Name -> ElabExpr -> Expr
 lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lower
   where
-    lower (EVar n) = Id n
-    lower (EGlobal n) = Id n
+    lower (EVar ref) = Id (elabRefName ref)
+    lower (EGlobal ref) = Id (elabRefName ref)
     lower (ELit l) = Lit l
     lower (EType e) = e
     lower (EAnn e ty) = Typed (lower e) ty
@@ -194,8 +194,13 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
             innerTypeEnv = Map.union (Map.fromList [(name v, tn) | v <- vars, Just tn <- [exprToTypeName (typ v)]]) typeEnv
             loweredBody = lowerStageRExpr debug monoLevel env tInstances handlerOps innerTypeEnv (exprToTypeName retTy <|> mLamRet) bodyExpr
         in Function (mkLambda "<stage-r-lam>" vars loweredBody retTy)
+    lower (EAction binders bodyExpr retTy) =
+        let vars = [Var (elabBinderName b) (elabBinderType b) UNDEFINED | b <- binders]
+            innerTypeEnv = Map.union (Map.fromList [(name v, tn) | v <- vars, Just tn <- [exprToTypeName (typ v)]]) typeEnv
+            loweredBody = lowerStageRExpr debug monoLevel env tInstances handlerOps innerTypeEnv (exprToTypeName retTy <|> mLamRet) bodyExpr
+        in Action (mkLambda "<stage-r-action>" vars loweredBody retTy)
     lower (ELet binds bodyExpr) =
-        let binds' = [(Var n UNDEFINED UNDEFINED, lower e) | (n, e) <- binds]
+        let binds' = [(Var (elabBinderName b) (elabBinderType b) UNDEFINED, lower e) | (b, e) <- binds]
             inferredEnv = buildTypeEnvFromLetPairs env typeEnv binds'
             letTypeEnv = Map.union inferredEnv typeEnv
         in LetIn binds' (lowerStageRExpr debug monoLevel env tInstances handlerOps letTypeEnv mLamRet bodyExpr)
@@ -225,8 +230,44 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                     UNDEFINED -> e
                     _ -> Typed e retTy
     lower (EPatternGuard check e) = PatternGuard check (lower e)
-    lower (ESurface e) = resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet e
-    lower (ECall kind headExpr args retTy) =
+    lower (EArray es retTy) =
+        let arr = ArrayLit (Prelude.map lower es)
+        in case retTy of
+            UNDEFINED -> arr
+            _ -> Typed arr retTy
+    lower (EList es) = Lit (LList (Prelude.map lower es))
+    lower (EVector es) = Lit (LVec (Prelude.map lower es))
+    lower (ETuple fields retTy) = annotate retTy $ NTuple
+        [(mn, lower e) | (mn, e) <- fields]
+    lower (EConstructor tag es retTy) = annotate retTy $
+        ConTuple tag (Prelude.map lower es)
+    lower (ESequence es) = Statements (Prelude.map lower es)
+    lower (EBinding v e) = Binding (v { val = lower e })
+    lower (EUnary op e retTy) = annotate retTy $ UnaryOp op (lower e)
+    lower (EBinary op l r retTy) = annotate retTy $ BinaryOp op (lower l) (lower r)
+    lower (EReprCast e targetTy retTy) = annotate retTy $ ReprCast (lower e) targetTy
+    lower (ERecordConstruct n fields retTy) = annotate retTy $
+        RecordConstruct n [(fn, lower e) | (fn, e) <- fields]
+    lower (ERecordUpdate base fields retTy) = annotate retTy $
+        RecordUpdate (lower base) [(fn, lower e) | (fn, e) <- fields]
+    lower (ERecordPattern n fields) =
+        RecordPattern n [(fn, lower e) | (fn, e) <- fields]
+    lower (EHandleWith e handler retTy) = annotate retTy $
+        HandleWith (lower e) (lower handler)
+    lower (EActionBlock stmts retTy) = annotate retTy $
+        ActionBlock (Prelude.map lowerActionStmt stmts)
+    lower (ETargetSwitch branches retTy) = annotate retTy $
+        TargetSwitch [(target, lower e) | (target, e) <- branches]
+    lower (EOverrideCall f overrides args retTy) = annotate retTy $
+        OverrideApp (lower f)
+          [(mn, lower e) | (mn, e) <- overrides]
+          (Prelude.map (lower . elabArgExpr) args)
+    lower (EError msg) = ERROR msg
+    lower (EDeclaration e) = e
+    lower (EMarker UndefinedMarker) = UNDEFINED
+    lower (EMarker IntrinsicMarker) = Intrinsic
+    lower (EMarker DeriveMarker) = Derive
+    lower (ECall _ _ kind headExpr args retTy) =
         let -- Lower arguments with callee parameter type context for morphism dispatch.
             -- For DirectCall to a known function, propagate param types as mLamRet context
             -- so that nested SemanticCalls (e.g., convert(True) inside nat_to_int) can
@@ -263,9 +304,13 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                       inferredOblArgs = catMaybes (map (inferExprTypeName env typeEnv) (oblExprArgs obl))
                       -- Only use oblTypeArgs if they contain concrete types (not type variables like "a", "b")
                       concreteOblTypes = filter isConcreteTypeName (oblTypeArgs obl)
-                      types1 = if not (null concreteOblTypes) then concreteOblTypes
-                               else if not (null inferredArgs) then inferredArgs
-                               else inferredOblArgs
+                      -- A morphism obligation can be only partially concrete
+                      -- (for convert(n) : Float64, the return contributes
+                      -- Float64 while the value environment contributes Int).
+                      -- Preserve both sources in parameter order instead of
+                      -- letting one concrete return type discard argument
+                      -- evidence.
+                      types1 = nub' (inferredArgs ++ concreteOblTypes ++ inferredOblArgs)
                       -- Morphism fallback: append return type from ECall retTy for multi-param dispatch
                       typesWithRet = case callRetTypeName of
                           Just r | r `notElem` types1 -> types1 ++ [r]
@@ -291,18 +336,47 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                                      wrapRet (App (Id funcName) loweredArgs)
             semanticNow funcName = Map.member funcName handlerOps
                 || maybe False hasImplicit (lookupLambdaRep ElabLambdaRep funcName env)
+            resolveTypedTarget funcName =
+                let argTypes = catMaybes (map (inferExprTypeName env typeEnv) loweredArgs)
+                in case resolveTargetInstanceMulti tInstances funcName argTypes of
+                    Just targetLam -> Just $ wrapRet $ goSurface
+                        (substituteInstanceBody targetLam loweredArgs)
+                    Nothing -> Nothing
         in case (kind, calleeHeadName loweredHead) of
+            (DirectCall, Just funcName)
+                | hasAnyTargetInstance funcName tInstances
+                    || hasAnyInstanceLambda funcName env ->
+                    -- Some legacy declarations lack semantic binder metadata.
+                    -- Re-enter the typed Surface resolver for those calls; the
+                    -- ECall return annotation preserves return-directed cases
+                    -- such as toEnum(65) : Char.
+                    goSurface (wrapRet (App loweredHead loweredArgs))
             (DirectCall, Just funcName) | semanticNow funcName ->
                 goSurface (App loweredHead loweredArgs)
+            (DirectCall, Just _) -> wrapRet (App loweredHead loweredArgs)
             (DirectCall, _) -> wrapRet (App loweredHead loweredArgs)
-            (IntrinsicCall _, _) -> wrapRet (App loweredHead loweredArgs)
+            (MethodCall _, _) -> wrapRet (App loweredHead loweredArgs)
+            (SuperCall _, _) -> wrapRet (App loweredHead loweredArgs)
+            (IntrinsicCall funcName, _) ->
+                -- `intrinsic` marks implementation ownership, not necessarily
+                -- a single backend symbol.  Algebra intrinsics still select a
+                -- target implementation by their elaborated argument types.
+                case resolveTypedTarget funcName of
+                    Just resolved -> resolved
+                    Nothing -> wrapRet (App loweredHead loweredArgs)
             (EvidenceCall wit, _) ->
               case wit of
                 InstanceWitness{witnessKey=instKey} ->
                   case Map.lookup instKey tInstances of
                     Just targetLam -> wrapRet $ goSurface
                         (substituteInstanceBody targetLam loweredArgs)
-                    Nothing -> wrapRet (App (Id instKey) loweredArgs)
+                    Nothing
+                      | Map.member instKey (instanceLambdas env) ->
+                          wrapRet (App (Id instKey) loweredArgs)
+                      | Just resolved <- resolveTypedTarget (witnessMethod wit) ->
+                          resolved
+                      | otherwise ->
+                          goSurface (wrapRet (App (Id (witnessMethod wit)) loweredArgs))
                 HandlerWitness{} ->
                   case Map.lookup (witnessMethod wit) handlerOps of
                     Just handlerLam -> wrapRet (substituteInstanceBody handlerLam loweredArgs)
@@ -310,6 +384,13 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
             (SemanticCall obl, Just funcName) -> resolveByObligation funcName obl
             (HandlerCall obl, Just funcName) -> resolveByObligation funcName obl
             _ -> wrapRet (App loweredHead loweredArgs)
+
+    annotate UNDEFINED e = e
+    annotate ty e = Typed e ty
+
+    lowerActionStmt (EActionBind n e) = ActionBind n (lower e)
+    lowerActionStmt (EActionLet n e) = ActionLet n (lower e)
+    lowerActionStmt (EActionExpr e) = ActionExpr (lower e)
 
     goSurface = resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet
 
@@ -691,11 +772,11 @@ resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet =
                     _ -> case tryTarget types of
                         Just rb | instanceRetMatchesFn funcName ret ->
                             applyTarget types rb
-                        _ -> case tryTarget [ret] of
-                            Just rb -> applyTarget [ret] rb
-                            _ -> case tryTarget types of
-                                Just rb -> applyTarget types rb
+                        _ | dispatchesOnReturnType funcName ->
+                              case tryTarget [ret] of
+                                Just rb -> applyTarget [ret] rb
                                 Nothing -> tryInstanceLambdaFallback funcName types args'
+                          | otherwise -> tryInstanceLambdaFallback funcName types args'
             _ ->
                 case tryTarget types of
                     Just rb -> applyTarget types rb

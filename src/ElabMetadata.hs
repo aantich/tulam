@@ -2,6 +2,12 @@
 
 module ElabMetadata
   ( Visibility(..)
+  , SemanticKind(..)
+  , SemanticId(..)
+  , ElabOrigin(..)
+  , mkSemanticId
+  , rootOrigin
+  , childOrigin
   , Relevance(..)
   , Role(..)
   , BinderInfo(..)
@@ -19,6 +25,51 @@ import GHC.Generics (Generic)
 import Data.Binary (Binary)
 import qualified Surface as S
 import Surface (Var(..), Expr, Name)
+import Logs (SourceInfo(..))
+
+data SemanticKind
+  = BinderIdentity
+  | DeclarationIdentity
+  | InstanceIdentity
+  | EffectIdentity
+  | OperationIdentity
+  | ClassIdentity
+  | MethodIdentity
+  | ReprIdentity
+  | TargetImplementationIdentity
+  | CallSiteIdentity
+  deriving (Show, Eq, Ord, Enum, Generic)
+
+instance Binary SemanticKind
+
+newtype SemanticId = SemanticId { semanticIdText :: String }
+  deriving (Show, Eq, Ord, Generic)
+
+instance Binary SemanticId
+
+data ElabOrigin = ElabOrigin
+  { originSource :: SourceInfo
+  , originChain :: [SemanticId]
+  } deriving (Show, Eq, Generic)
+
+instance Binary ElabOrigin
+
+-- | Deterministic identity used before content-addressed module artifacts
+-- exist. Target/provider choices are intentionally absent from this key.
+mkSemanticId :: SemanticKind -> Maybe SemanticId -> SourceInfo -> Name -> Int -> SemanticId
+mkSemanticId kind owner source name ordinal = SemanticId $
+  sourceKey source ++ "|" ++ show kind ++ "|" ++ ownerKey ++ "|"
+    ++ name ++ "|" ++ show ordinal
+  where
+    ownerKey = maybe "<root>" semanticIdText owner
+    sourceKey SourceInteractive = "<generated>"
+    sourceKey (SourceInfo _ _ file _) = if null file then "<interactive>" else file
+
+rootOrigin :: SourceInfo -> ElabOrigin
+rootOrigin source = ElabOrigin source []
+
+childOrigin :: ElabOrigin -> SemanticId -> ElabOrigin
+childOrigin parent owner = ElabOrigin (originSource parent) (originChain parent ++ [owner])
 
 data Visibility = Explicit | Implicit
   deriving (Show, Eq, Ord, Generic)

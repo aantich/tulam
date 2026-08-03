@@ -385,6 +385,9 @@ section .inner {
   gap: 0.4rem;
   flex-wrap: wrap;
 }
+.bench-note + .status-grid {
+  margin-top: 2rem;
+}
 .bench-win-dot {
   display: inline-block;
   width: 10px;

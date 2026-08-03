@@ -27,8 +27,11 @@ import Pipeline (installDefaultHandlers)
 import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
 import LLVMSpec (llvmTests)
 import BytecodeSpec (bytecodeTests)
-import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), countESurface, findStageRHoles)
+import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName, rewriteClassCalls)
+import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabRef(..), ElabCallKind(..), validateStageRExpr)
 import ElabMetadata (defaultExplicitBinderInfo)
+import ElabObligation (SemanticWitness(..), witnessSemanticId)
+import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -98,16 +101,29 @@ main = do
                     residuals = findResidualMetas env
                 residuals `shouldBe` []
 
-            it "T1.5: reports Stage-R surface fallback coverage for the stdlib" $ do
+            it "T1.5: stdlib has closed, valid executable Stage-R" $ do
                 let env = currentEnvironment st
                     stageRLams = Map.toList (topLambdasR env)
                         ++ Map.toList (instanceLambdasR env)
-                    holes = findStageRHoles stageRLams
+                    issues = [(n, issue) | (n, lam) <- stageRLams
+                        , issue <- validateStageRExpr (elabLamBody lam)]
                 stageRLams `shouldSatisfy` (not . null)
-                holes `shouldBe` []
+                issues `shouldBe` []
 
         llvmTests
         bytecodeTests
+        describe "Class dispatch lowering" $ do
+            it "rewrites type-wrapped field calls to the dynamic dispatcher" $ do
+                let dispatcher = methodDispatcherName "speak"
+                    plan = ClassDispatchPlan
+                        (Map.singleton dispatcher (CLMLam [] CLMEMPTY))
+                        Map.empty
+                    input = CLMLam [] $ CLMAPP
+                        (CLMTYPED (CLMFieldAccess ("speak", 0) (CLMID "animal")) CLMEMPTY)
+                        [CLMID "volume"]
+                    expected = CLMLam [] $ CLMAPP (CLMID dispatcher)
+                        [CLMID "animal", CLMID "volume"]
+                rewriteClassCalls plan input `shouldBe` expected
         describe "Parser" $ do
             it "parses simple Id" $ do
                 res <- runFresh $ parseExpr (T.pack "Z")
@@ -801,26 +817,76 @@ main = do
                         Right ((a, b), _) -> a `shouldNotBe` b
                         Left errs -> expectationFailure $ show errs
 
-            -- T1.5: Stage-R hole counting. Known-bad and known-good ElabExprs.
-            describe "T1.5 countESurface (Stage-R coverage)" $ do
-                it "returns 0 for fully-elaborated expression" $ do
-                    countESurface (ELit (LInt 1)) `shouldBe` 0
+            describe "T1.5 Stage-R invariants" $ do
+                it "accepts closed executable expressions" $ do
+                    validateStageRExpr (ETuple [(Just "x", ELit (LInt 1))] (Id "Point"))
+                        `shouldBe` []
 
-                it "counts ESurface at top level" $ do
-                    countESurface (ESurface (Id "foo")) `shouldBe` 1
+                it "rejects declarations in executable bodies" $ do
+                    validateStageRExpr (EDeclaration (ModuleDecl ["Bad"]))
+                        `shouldSatisfy` (not . null)
 
-                it "counts ESurface inside ELam body" $ do
-                    let b = ElabBinder "x" (Id "Int") defaultExplicitBinderInfo
-                        body' = ESurface (Id "unresolved")
-                    countESurface (ELam [b] body' (Id "Int")) `shouldBe` 1
+                it "resolves a shadowed reference to the innermost binder identity" $ do
+                    let inner = mkLambda "inner" [Var "x" (Id "Int") UNDEFINED]
+                                  (Id "x") (Id "Int")
+                        outer = mkLambda "outer" [Var "x" (Id "Int") UNDEFINED]
+                                  (Function inner) (Pi Nothing (Id "Int") (Id "Int"))
+                    case toStageRLambda initialEnvironment Map.empty ("outer", outer) of
+                        Just (_, rlam) -> case elabLamBody rlam of
+                            ELam [innerBinder] (EVar ref) _ ->
+                                elabRefId ref `shouldBe` elabBinderId innerBinder
+                            other -> expectationFailure $ "Unexpected Stage-R body: " ++ show other
+                        Nothing -> expectationFailure "Expected Stage-R lambda"
 
-                it "findStageRHoles reports per-lambda counts" $ do
-                    let b = ElabBinder "x" (Id "Int") defaultExplicitBinderInfo
-                        good = ElabLambda "gf" [b] (EGlobal "x") (Id "Int")
-                                 (mkLambda "gf" [] (Id "x") (Id "Int"))
-                        bad  = ElabLambda "bf" [b] (ESurface (Id "x")) (Id "Int")
-                                 (mkLambda "bf" [] (Id "x") (Id "Int"))
-                    findStageRHoles [("gf", good), ("bf", bad)] `shouldBe` [("bf", 1)]
+                it "assigns distinct stable identities to distinct call sites" $ do
+                    let lam = mkLambda "calls" []
+                                (NTuple [(Nothing, App (Id "f") []), (Nothing, App (Id "f") [])])
+                                (NTuple [(Nothing, Id "Int"), (Nothing, Id "Int")])
+                    case toStageRLambda initialEnvironment Map.empty ("calls", lam) of
+                        Just (_, rlam) -> case elabLamBody rlam of
+                            ETuple [(Nothing, ECall first _ _ _ _ _),
+                                    (Nothing, ECall second _ _ _ _ _)] _ ->
+                                first `shouldNotBe` second
+                            other -> expectationFailure $ "Unexpected Stage-R body: " ++ show other
+                        Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                it "records method and super call intent explicitly" $ do
+                    let calls = NTuple
+                            [ (Nothing, App (RecFieldAccess ("speak", 0) (Id "animal")) [])
+                            , (Nothing, App (RecFieldAccess ("speak", 0) (Id "super")) [])
+                            ]
+                        lam = mkLambda "methodCalls"
+                            [Var "animal" (Id "Animal") UNDEFINED]
+                            calls (NTuple [(Nothing, Id "String"), (Nothing, Id "String")])
+                    case toStageRLambda initialEnvironment Map.empty ("methodCalls", lam) of
+                        Just (_, rlam) -> case elabLamBody rlam of
+                            ETuple [(Nothing, ECall _ _ (MethodCall "speak") _ _ _),
+                                    (Nothing, ECall _ _ (SuperCall "speak") _ _ _)] _ -> pure ()
+                            other -> expectationFailure $ "Unexpected Stage-R calls: " ++ show other
+                        Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                it "resolves morphism evidence per call site, including the return type" $ do
+                    let env = currentEnvironment st
+                        wrongKey = mkInstanceKey "convert" ["Bool", "Int"] Nothing
+                        wrongWitness = InstanceWitness "convert"
+                            (witnessSemanticId "convert" wrongKey ["Bool", "Int"])
+                            wrongKey ["Bool", "Int"] Nothing
+                        staleMethodMap = Map.singleton "convert" wrongWitness
+                        lam = mkLambda "toFloat" [Var "n" (Id "Int") UNDEFINED]
+                            (Typed (App (Id "convert") [Id "n"]) (Id "Float64"))
+                            (Id "Float64")
+                        targetMap = maybe Map.empty id
+                            (Map.lookup "native" (targetInstances env))
+                        peel (Typed e _) = peel e
+                        peel e = e
+                    case toStageRLambda env staleMethodMap ("toFloat", lam) of
+                        Just (_, rlam) ->
+                            let lowered = lowerStageRExpr False MonoFull env targetMap
+                                    (buildHandlerOpsMap "native" env)
+                                    (Map.singleton "n" "Int") (Just "Float64")
+                                    (elabLamBody rlam)
+                            in peel lowered `shouldBe` App (Id "__sitofp_i64") [Id "n"]
+                        Nothing -> expectationFailure "Expected Stage-R lambda"
 
             -- T1.4: countCLMIAP surfaces residual implicit-param dispatch.
             describe "T1.4 countCLMIAP (residual dispatch detection)" $ do
@@ -1447,6 +1513,14 @@ main = do
                         Right _ -> expectationFailure "Row occurs check should fail"
 
             describe "inferApp edge cases" $ do
+                it "preserves explicit nullary application during elaboration" $ do
+                    let env1 = env0 { varTypes = Map.fromList [("f", Id "Int")] }
+                        Right ((elab, ty), _) = runTC (inferElab (App (Id "f") [])) env1 st0
+                    ty `shouldBe` Id "Int"
+                    case elab of
+                        Typed (App _ []) (Id "Int") -> pure ()
+                        other -> expectationFailure $ "Expected typed nullary App, got: " ++ show other
+
                 it "too many args for arrow type returns fresh var" $ do
                     -- Int -> Bool applied to (1, 2) — second arg has no matching param
                     let env1 = env0 { varTypes = Map.fromList [("f", Pi Nothing (Id "Int") (Id "Bool"))] }

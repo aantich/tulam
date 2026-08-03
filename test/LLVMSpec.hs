@@ -7,13 +7,14 @@ import System.Directory (doesFileExist, removeFile)
 import Control.Exception (bracket_)
 import qualified Data.HashMap.Strict as Map
 
-import Surface (ConsTag(..), Literal(..))
+import Surface (Expr(Id, Typed, U, Pi), ConsTag(..), Literal(LInt, LFloat), Level(LConst))
 import CLM
 import Backends.LLVM.LIR
 import Backends.LLVM.LIRToLLVM (emitModule, addRuntimeExterns)
 import qualified Data.HashSet as HSet
 import Backends.LLVM.CLMToLIR (lowerFunction, LowerError(..), sanitizeName,
-                                ExternInfo(..), ExternKind(..), ExternMap)
+                                ExternInfo(..), ExternKind(..), ExternMap,
+                                surfaceTypeToLType, surfaceRetTypeToLType)
 
 -- | All LLVM backend tests.
 llvmTests :: Spec
@@ -32,6 +33,14 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       isIntType LTFloat64 `shouldBe` False
       isFloatType LTInt64 `shouldBe` False
       isIntType LTPtr `shouldBe` False
+
+    it "ignores elaboration annotations in backend signatures" $ do
+      let annotatedBool = Typed (Id "Bool") (U (LConst 0))
+          annotatedUnit = Typed (Id "Unit") (U (LConst 0))
+          boolFunction = Pi Nothing (Id "Int") annotatedBool
+      surfaceTypeToLType annotatedBool `shouldBe` LTBool
+      surfaceRetTypeToLType annotatedUnit `shouldBe` LTVoid
+      surfaceRetTypeToLType boolFunction `shouldBe` LTBool
 
   describe "LLVM IR emission" $ do
     it "emits valid fibonacci module" $ do
@@ -172,6 +181,24 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           ir = emitModule lmod
       out <- compileAndRun ir
       out `shouldBe` Right "42\n"
+
+    it "does not emit null as an integer guarded-case result" $ do
+      let pointSumLam = CLMLam [("p", CLMEMPTY)] $
+            CLMCASE
+              [CLMCheckTag (ConsTag "Point" 0) (CLMID "p")]
+              (CLMAPP (CLMID "add\0Int")
+                [ CLMFieldAccess ("x", 0) (CLMID "p")
+                , CLMFieldAccess ("y", 1) (CLMID "p")
+                ])
+          funcMap = Map.fromList
+            [("pointSum", ("tulam_pointSum", [LTPtr], LTInt64))]
+      result <- lowerFunction "pointSum" pointSumLam funcMap Map.empty HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "Guarded-case lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          let ir = emitModule (addRuntimeExterns (LModule "guarded_case" globals funcs []))
+          ir `shouldNotContain` "[ null,"
+          ir `shouldContain` "call void @tlm_error"
 
     it "sanitizes operator names correctly" $ do
       sanitizeName "+" `shouldBe` "_plus_"

@@ -169,6 +169,14 @@ rewriteOwnedMethod env knownMethods owner = mapLam (rewriteExpr rewrite)
     rewrite (CLMMCALL obj method args)
         | Set.member method knownMethods =
             CLMAPP (CLMID (methodDispatcherName method)) (obj : args)
+    rewrite (CLMAPP callee args)
+        | Just (method, CLMID "super") <- fieldCallee callee =
+            case parentMethodTarget env owner method of
+                Just target -> CLMAPP (CLMID target) (CLMID "self" : args)
+                Nothing -> CLMERR ("no parent implementation for super." ++ method) SourceInteractive
+        | Just (method, obj) <- fieldCallee callee
+        , Set.member method knownMethods =
+            CLMAPP (CLMID (methodDispatcherName method)) (obj : args)
     rewrite other = other
 
 rewriteClassCalls :: ClassDispatchPlan -> CLMLam -> CLMLam
@@ -177,7 +185,16 @@ rewriteClassCalls plan = mapLam (rewriteExpr rewrite)
     rewrite (CLMMCALL obj method args)
         | Map.member (methodDispatcherName method) (cdpFunctions plan) =
             CLMAPP (CLMID (methodDispatcherName method)) (obj : args)
+    rewrite (CLMAPP callee args)
+        | Just (method, obj) <- fieldCallee callee
+        , Map.member (methodDispatcherName method) (cdpFunctions plan) =
+            CLMAPP (CLMID (methodDispatcherName method)) (obj : args)
     rewrite other = other
+
+fieldCallee :: CLMExpr -> Maybe (Name, CLMExpr)
+fieldCallee (CLMFieldAccess (method, _) obj) = Just (method, obj)
+fieldCallee (CLMTYPED callee _) = fieldCallee callee
+fieldCallee _ = Nothing
 
 parentMethodTarget :: Environment -> Name -> Name -> Maybe Name
 parentMethodTarget env owner method = do

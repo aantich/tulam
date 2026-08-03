@@ -260,8 +260,34 @@
 
 <section id="benchmarks">
   <div class="inner">
-    <h2 class="section-title">Performance Direction</h2>
-    <p class="section-sub">High performance is a semantic requirement, but current results are reported only when the correctness and benchmark harnesses are green.</p>
+    <h2 class="section-title">AWFY Performance</h2>
+    <p class="section-sub">All nine Are We Fast Yet workloads pass their correctness checks on both the bytecode VM and native LLVM backend.</p>
+
+    <div class="bench-table-wrap">
+      <table class="bench-table">
+        <thead>
+          <tr>
+            <th>Benchmark</th>
+            <th>Bytecode VM</th>
+            <th>Native LLVM</th>
+            <th>Native speedup</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr><td>Sieve</td><td>12.2 ms</td><td class="col-tulam">14 us</td><td class="col-ratio">871x</td></tr>
+          <tr><td>Queens</td><td>16.4 ms</td><td class="col-tulam">9 us</td><td class="col-ratio">1,822x</td></tr>
+          <tr><td>Bounce</td><td>35.4 ms</td><td class="col-tulam">20 us</td><td class="col-ratio">1,769x</td></tr>
+          <tr><td>Permute</td><td>2.9 ms</td><td class="col-tulam">4 us</td><td class="col-ratio">736x</td></tr>
+          <tr><td>Storage</td><td>44.9 ms</td><td class="col-tulam">186 us</td><td class="col-ratio">242x</td></tr>
+          <tr><td>Towers</td><td>19.3 ms</td><td class="col-tulam">78 us</td><td class="col-ratio">248x</td></tr>
+          <tr><td>List</td><td>35.6 ms</td><td class="col-tulam">27 us</td><td class="col-ratio">1,318x</td></tr>
+          <tr><td>Mandelbrot</td><td>10.26 s</td><td class="col-tulam">18.5 ms</td><td class="col-ratio">555x</td></tr>
+          <tr><td>NBody</td><td>39.30 s</td><td class="col-tulam">14.9 ms</td><td class="col-ratio">2,631x</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <p class="bench-note"><span class="bench-win-dot"></span>Verified local run on 2026-08-03. Times are workload-reported averages from <code>tests/run_awfy.sh</code>; lower is better, startup is excluded, and speedup is bytecode time divided by native time.</p>
 
     <div class="status-grid">
       <div class="status-card">
@@ -269,7 +295,7 @@
         <ul class="status-list">
           <li class="done">Strict evaluation by default</li>
           <li class="done">Bytecode and LLVM pipelines exist</li>
-          <li class="wip">Closed typed Stage-R</li>
+          <li class="done">Closed typed Stage-R</li>
           <li class="wip">Production ownership and reuse</li>
         </ul>
       </div>
@@ -285,15 +311,13 @@
       <div class="status-card">
         <h3>Benchmark Discipline</h3>
         <ul class="status-list">
-          <li class="wip">Restore multi-backend correctness</li>
-          <li class="wip">Repair AWFY failure detection</li>
+          <li class="done">120/120 backend parity checks</li>
+          <li class="done">Strict AWFY failure detection</li>
+          <li class="done">Positive timing and verification gates</li>
           <li class="planned">Record toolchain and target profile</li>
-          <li class="planned">Include transfer and startup costs</li>
         </ul>
       </div>
     </div>
-
-    <p class="bench-note">The previous benchmark table was removed because the current worktree cannot reproduce it reliably. The live test snapshot is maintained in the implementation plan.</p>
   </div>
 </section>
 
@@ -313,19 +337,19 @@
         </ul>
       </div>
       <div class="status-card">
-        <h3>Current Blockers</h3>
+        <h3>Verified Test Gates</h3>
         <ul class="status-list">
-          <li class="wip">559 of 560 Haskell tests pass</li>
-          <li class="wip">Stage-R still contains surface fallbacks</li>
-          <li class="wip">Multi-backend correctness currently fails</li>
-          <li class="wip">AWFY harness currently produces invalid results</li>
+          <li class="done">566 of 566 Haskell tests pass</li>
+          <li class="done">Stage-R has no surface fallback nodes</li>
+          <li class="done">120/120 assertions on each backend</li>
+          <li class="done">Nine verified AWFY workloads</li>
         </ul>
       </div>
       <div class="status-card">
         <h3>Roadmap Order</h3>
         <ul class="status-list">
-          <li class="planned">Close typed elaboration</li>
           <li class="planned">Complete proper Pi and Sigma semantics</li>
+          <li class="planned">Lower Stage-R directly to CLM</li>
           <li class="planned">Evidence, laws, repr, effects, and laziness</li>
           <li class="planned">Targets, acceleration, interop, and concurrency</li>
         </ul>

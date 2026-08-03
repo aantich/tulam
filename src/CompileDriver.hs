@@ -92,11 +92,19 @@ buildCompilationPlan debug entryPoints targetName monoLevel specLvl env state =
             SpecNone -> (monoLams, monoInsts)
             SpecFull -> specializeLambdas debug targetName env monoLams monoInsts
 
+        -- Pre-monomorphization reachability conservatively discovers every
+        -- candidate instance for a semantic method.  Once calls have concrete
+        -- keys, keep only the transitive instance closure those functions
+        -- actually reference.  Sending unrelated generic templates to a
+        -- backend reintroduces unresolved dispatch that is not part of the
+        -- requested program.
+        (usedLams, usedInsts) = pruneCompilationClosure env entryPoints specLams specInsts
+
         -- Phase B: Collect extern refs from specialized bodies
         targetExts = case Map.lookup targetName (targetExterns env) of
             Just te -> te
             Nothing -> Map.empty
-        externRefs = collectExternRefs specLams specInsts targetExts
+        externRefs = collectExternRefs usedLams usedInsts targetExts
 
         -- Module provenance
         allReachableNames = Map.keys reachableLams ++ Map.keys reachableInsts
@@ -108,8 +116,8 @@ buildCompilationPlan debug entryPoints targetName monoLevel specLvl env state =
         -- should have zero unresolved calls. Generic instances may still have
         -- some if specialization couldn't resolve all type params.
         compiledFuncs = Map.filterWithKey (\n lam -> not
-            (hasImplicit lam || lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo n env))) specLams
-        specializedInsts = Map.filterWithKey (\k _ -> '$' `elem` k) specInsts
+            (hasImplicit lam || lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo n env))) usedLams
+        specializedInsts = Map.filterWithKey (\k _ -> '$' `elem` k) usedInsts
         checkSet = Map.union compiledFuncs specializedInsts
         unresolvedWithSource = [(fname ++ " (" ++ show (lamSrcInfo lam) ++ ")", u)
                                | (fname, lam) <- Map.toList checkSet
@@ -127,22 +135,19 @@ buildCompilationPlan debug entryPoints targetName monoLevel specLvl env state =
             ++ concatMap checkExistingStageR (Map.toList reachableInsts)
         requireStageR item@(key, _) = case stageRFor item of
             Nothing -> ["missing Stage-R for " ++ key]
-            Just rlam -> holesFor key rlam
+            Just rlam -> prefixIssues key rlam
         -- Instance templates are not yet all stored by instance key. Enforce
         -- opacity when Stage-R exists, without misclassifying erased templates.
         checkExistingStageR item@(key, lam)
             | not (isRuntimeInstance lam) = []
             | otherwise = case stageRFor item of
                 Nothing -> []
-                Just rlam -> holesFor key rlam
+                Just rlam -> prefixIssues key rlam
         stageRFor (key, lam) = case lookupStageR key of
             Just rlam -> Just rlam
             Nothing -> lookupStageR (lamName lam)
-        holesFor key rlam = case countESurface (elabLamBody rlam) of
-            0 -> []
-            n -> ["opaque Stage-R fallback(s) in " ++ key ++ ": " ++ show n
-                ++ " (" ++ summarizeFallbacks (collectESurface (elabLamBody rlam)) ++ ")"]
-        summarizeFallbacks = unwords . Prelude.map (Prelude.take 80 . show) . Prelude.take 3
+        prefixIssues key rlam =
+            [key ++ ": " ++ issue | issue <- validateStageRExpr (elabLamBody rlam)]
         isRuntimeInstance lam = body lam /= Intrinsic
             && body lam /= Derive && body lam /= UNDEFINED
         lookupStageR n = case Map.lookup n (topLambdasR env) of
@@ -151,7 +156,7 @@ buildCompilationPlan debug entryPoints targetName monoLevel specLvl env state =
 
     in CompilationPlan
         { cpFunctions    = compiledFuncs
-        , cpInstances    = specInsts
+        , cpInstances    = usedInsts
         , cpExternRefs   = externRefs
         , cpConstructors = reachCons
         , cpTypes        = reachTypes
@@ -188,6 +193,17 @@ computeReachableSet entryPoints targetName monoLevel env =
     go funcs insts cons typs (name:rest)
         | HSet.member name funcs = go funcs insts cons typs rest
         | HSet.member name insts = go funcs insts cons typs rest
+        | Just (lam, _) <- lookupConstructor name env =
+            -- Sum-type processing also installs a type-level lambda, and an
+            -- implicit constructor may share the type's name (NonEmpty is a
+            -- concrete example).  A value reference to that name denotes the
+            -- constructor, so classify it before consulting topLambdas.
+            let cons' = HSet.insert name cons
+                typs' = case lamType lam of
+                    Id tn -> HSet.insert tn typs
+                    App (Id tn) _ -> HSet.insert tn typs
+                    _ -> typs
+            in go funcs insts cons' typs' rest
         | otherwise =
             case lookupLambda name env of
                 Just lam | not (hasImplicit lam) ->
@@ -239,20 +255,35 @@ computeReachableSet entryPoints targetName monoLevel env =
                                 newWork = filter (notVisited funcs insts') refs
                             in go funcs insts' cons typs (newWork ++ rest)
                         Nothing ->
-                            -- Check if it's a constructor
-                            case lookupConstructor name env of
-                                Just (lam, _) ->
-                                    let cons' = HSet.insert name cons
-                                        typName = case lamType lam of
-                                            Id tn -> HSet.insert tn typs
-                                            App (Id tn) _ -> HSet.insert tn typs
-                                            _ -> typs
-                                    in go funcs insts cons' typName rest
-                                Nothing ->
-                                    -- Unknown name (extern, builtin, etc.) — skip
-                                    go funcs insts cons typs rest
+                            -- Unknown name (extern, builtin, etc.) — skip
+                            go funcs insts cons typs rest
 
     notVisited funcs insts n = not (HSet.member n funcs) && not (HSet.member n insts)
+
+-- | Recompute the executable closure after monomorphization has replaced
+-- candidate semantic calls with concrete function/instance keys.
+pruneCompilationClosure :: Environment -> [Name] -> HashMap Name Lambda
+                        -> HashMap Name Lambda
+                        -> (HashMap Name Lambda, HashMap Name Lambda)
+pruneCompilationClosure env roots funcs insts =
+    ( Map.filterWithKey (\k _ -> HSet.member k usedFuncs) funcs
+    , Map.filterWithKey (\k _ -> HSet.member k usedInsts) insts
+    )
+  where
+    (usedFuncs, usedInsts) = visit HSet.empty HSet.empty roots
+
+    visit seenF seenI [] = (seenF, seenI)
+    visit seenF seenI (n:rest)
+        | HSet.member n seenF || HSet.member n seenI = visit seenF seenI rest
+        | Just lam <- Map.lookup n funcs =
+            let seenF' = HSet.insert n seenF
+                refs = collectSurfaceRefs env (body lam)
+            in visit seenF' seenI (refs ++ rest)
+        | Just lam <- Map.lookup n insts =
+            let seenI' = HSet.insert n seenI
+                refs = collectSurfaceRefs env (body lam)
+            in visit seenF seenI' (refs ++ rest)
+        | otherwise = visit seenF seenI rest
 
 -- | Find all instance keys in a map that are for a given function name.
 -- Instance keys are "funcName\0type1\0type2", so we check the prefix.
@@ -278,6 +309,9 @@ collectSurfaceRefs env = go
     go (ConTuple (ConsTag cn _) args) = cn : concatMap go args
     go (NTuple fields) = concatMap (go . snd) fields
     go (DeclBlock exprs) = concatMap go exprs
+    go (Statements exprs) = concatMap go exprs
+    go (Binding v) = go (val v)
+    go (Action lam) = go (body lam)
     go (ActionBlock stmts) = concatMap goAS stmts
     go (IfThenElse c t e) = go c ++ go t ++ go e
     go (BinaryOp _ l r) = go l ++ go r
@@ -402,42 +436,44 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
     go (EType _) = []
     go (EAnn e _) = go e
     go (ELam _ body _) = go body
+    go (EAction _ body _) = go body
     go (ELet binds bodyExpr) = concatMap (go . snd) binds ++ go bodyExpr
     go (EProject _ e _) = go e
     go (EIf c t f _) = go c ++ go t ++ go f
     go (ECase alts _) = concatMap
         (\alt -> concatMap go (elabAltChecks alt) ++ go (elabAltBody alt)) alts
     go (EPatternGuard _ e) = go e
-    go (ECall kind headExpr args _) =
+    go (EArray es _) = concatMap go es
+    go (EList es) = concatMap go es
+    go (EVector es) = concatMap go es
+    go (ETuple fields _) = concatMap (go . snd) fields
+    go (EConstructor _ es _) = concatMap go es
+    go (ESequence es) = concatMap go es
+    go (EBinding _ e) = go e
+    go (EUnary _ e _) = go e
+    go (EBinary _ l r _) = go l ++ go r
+    go (EReprCast e _ _) = go e
+    go (ERecordConstruct _ fields _) = concatMap (go . snd) fields
+    go (ERecordUpdate base fields _) = go base ++ concatMap (go . snd) fields
+    go (ERecordPattern _ fields) = concatMap (go . snd) fields
+    go (EHandleWith e handler _) = go e ++ go handler
+    go (EActionBlock stmts _) = concatMap goActionStmt stmts
+    go (ETargetSwitch branches _) = concatMap (go . snd) branches
+    go (EOverrideCall f overrides args _) =
+        go f ++ concatMap (go . snd) overrides ++ concatMap (go . elabArgExpr) args
+    go (EError _) = []
+    go (EDeclaration _) = []
+    go (EMarker _) = []
+    go (ECall _ _ kind headExpr args _) =
         let self = case kind of
                 SemanticCall obl -> [oblMethod obl]
+                MethodCall _ -> []
+                SuperCall _ -> []
                 HandlerCall obl -> if Map.member (oblMethod obl) handlerOps then [] else [oblMethod obl]
                 EvidenceCall _ -> []
                 DirectCall -> []
                 IntrinsicCall _ -> []
         in self ++ go headExpr ++ concatMap (go . elabArgExpr) args
-    go (ESurface e) = goSurface e
-
-    goSurface (App f args) = goSurface f ++ concatMap goSurface args
-    goSurface (Function inner) = goSurface (body inner)
-    goSurface (LetIn binds bodyExpr) = concatMap (goSurface . snd) binds ++ goSurface bodyExpr
-    goSurface (ExpandedCase checks bodyExpr _) = concatMap goPC checks ++ goSurface bodyExpr
-    goSurface (PatternMatches cases) = concatMap goSurface cases
-    goSurface (CaseOf cv ex _) = concatMap (goSurface . val) cv ++ goSurface ex
-    goSurface (ConTuple _ args) = concatMap goSurface args
-    goSurface (NTuple fields) = concatMap (goSurface . snd) fields
-    goSurface (IfThenElse c t e) = goSurface c ++ goSurface t ++ goSurface e
-    goSurface (BinaryOp _ l r) = goSurface l ++ goSurface r
-    goSurface (ActionBlock stmts) = concatMap goAS stmts
-    goSurface (RecFieldAccess _ e) = goSurface e
-    goSurface (ArrayLit es) = concatMap goSurface es
-    goSurface (Typed e _) = goSurface e
-    goSurface (ReprCast e _) = goSurface e
-    goSurface _ = []
-
-    goPC (PatternGuard _ e) = goSurface e
-    goPC _ = []
-
-    goAS (ActionExpr e) = goSurface e
-    goAS (ActionBind _ e) = goSurface e
-    goAS (ActionLet _ e) = goSurface e
+    goActionStmt (EActionExpr e) = go e
+    goActionStmt (EActionBind _ e) = go e
+    goActionStmt (EActionLet _ e) = go e

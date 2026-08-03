@@ -1,0 +1,50 @@
+{
+  "schemaVersion": 1,
+  "suites": [
+    {
+      "name": "unit",
+      "kind": "semantic",
+      "command": ["stack", "test"],
+      "backends": ["frontend", "bytecode", "llvm"],
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 566},
+      "timeoutSeconds": 600,
+      "requires": ["stack", "ghc", "clang++"]
+    },
+    {
+      "name": "core-backend-parity",
+      "kind": "differential",
+      "command": ["./tests/run_backends.sh"],
+      "backends": ["bytecode", "llvm"],
+      "expected": {"policy": "exact-pass-count", "perBackend": 120, "failures": 0},
+      "timeoutSeconds": 180,
+      "requires": ["stack", "clang++"]
+    },
+    {
+      "name": "class-backend-parity",
+      "kind": "differential",
+      "command": ["./tests/run_classes.sh"],
+      "backends": ["bytecode", "llvm"],
+      "expected": {"policy": "exact-pass-count", "perBackend": 9, "failures": 0},
+      "timeoutSeconds": 180,
+      "requires": ["stack", "clang++"]
+    },
+    {
+      "name": "awfy",
+      "kind": "correctness-and-performance",
+      "command": ["./tests/run_awfy.sh"],
+      "backends": ["bytecode", "llvm"],
+      "expected": {"policy": "all-rows-valid", "benchmarks": 9, "verificationFailures": 0},
+      "timeoutSeconds": 900,
+      "requires": ["stack", "clang++", "awk"]
+    },
+    {
+      "name": "backend-microbenchmarks",
+      "kind": "performance",
+      "command": ["./tests/bench_backends.sh", "3"],
+      "backends": ["bytecode", "llvm"],
+      "expected": {"policy": "all-rows-valid", "benchmarks": 7},
+      "timeoutSeconds": 900,
+      "requires": ["stack", "clang++", "python3", "awk"]
+    }
+  ]
+}

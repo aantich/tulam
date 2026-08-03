@@ -7,11 +7,16 @@
 set -euo pipefail
 
 ITERS="${1:-3}"
+if ! [[ "$ITERS" =~ ^[1-9][0-9]*$ ]]; then
+    echo "iterations must be a positive integer" >&2
+    exit 2
+fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
 TULAM="stack exec tulam --"
-NATIVE_BIN="/tmp/tulam_bench_native"
+NATIVE_BIN="/tmp/tulam_native"
+RESULTS_FILE="${TULAM_RESULTS_FILE:-}"
 
 BOLD='\033[1m'
 RED='\033[0;31m'
@@ -25,6 +30,13 @@ NC='\033[0m'
 # in loops to get measurable times.
 
 BENCH_FILE="/tmp/tulam_perf_bench.tl"
+if [ -n "$RESULTS_FILE" ]; then
+    : > "$RESULTS_FILE"
+fi
+cleanup() {
+    rm -f "$NATIVE_BIN" "$BENCH_FILE" 2>/dev/null || true
+}
+trap cleanup EXIT
 cat > "$BENCH_FILE" << 'TULAM_EOF'
 /// Performance benchmarks for native vs bytecode comparison.
 /// Each benchmark runs a tight loop to get measurable time.
@@ -107,7 +119,7 @@ function bench_nats() : Int = bench_nat_loop(200, 0);
 /// --- String operations ---
 function bench_string_build(n:Int, acc:String) : String =
     if n <= 0 then acc
-    else bench_string_build(n - 1, acc ++ "x");
+    else bench_string_build(n - 1, concat(acc, "x"));
 
 function bench_string_loop(i:Int, acc:Int) : Int =
     if i <= 0 then acc
@@ -153,7 +165,12 @@ echo -e "${CYAN}${BC_BASELINE} ms${NC}"
 
 # --- Measure native startup baseline ---
 # Compile a no-op entry for baseline
-printf ':load %s\n:compile native run_bench\n:quit\n' "$BENCH_FILE" | $TULAM > /dev/null 2>&1
+BASE_COMPILE=$(printf ':load %s\n:compile native run_bench\n:quit\n' "$BENCH_FILE" | $TULAM 2>&1)
+if ! echo "$BASE_COMPILE" | grep -q 'Compiled:' || [ ! -x "$NATIVE_BIN" ]; then
+    echo -e "${RED}Native baseline compilation failed.${NC}" >&2
+    echo "$BASE_COMPILE" >&2
+    exit 1
+fi
 echo -ne "Measuring native startup baseline... "
 NAT_BASE_TOTAL=0
 for i in $(seq 1 3); do
@@ -164,7 +181,19 @@ NAT_BASELINE=$((NAT_BASE_TOTAL / 3))
 echo -e "${CYAN}${NAT_BASELINE} ms${NC}"
 echo ""
 
-BENCHMARKS="arithmetic fibonacci lists closures trees nats strings"
+BENCHMARKS="${BACKEND_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings}"
+
+expected_result() {
+    case "$1" in
+        arithmetic) echo 1001000000 ;;
+        fibonacci) echo 2178309 ;;
+        lists) echo 125250000 ;;
+        closures) echo 250250000 ;;
+        trees) echo 3276800 ;;
+        nats) echo 80000 ;;
+        strings) echo 100000 ;;
+    esac
+}
 
 printf "${BOLD}%-16s %14s %14s %10s${NC}\n" "Benchmark" "Bytecode VM" "Native LLVM" "Speedup"
 printf "%-16s %14s %14s %10s\n" "────────────────" "──────────────" "──────────────" "──────────"
@@ -173,7 +202,30 @@ for bench in $BENCHMARKS; do
     entry="run_bench_${bench}"
 
     # Compile native for this entry point
-    printf ':load %s\n:compile native %s\n:quit\n' "$BENCH_FILE" "$entry" | $TULAM > /dev/null 2>&1
+    COMPILE_OUT=$(printf ':load %s\n:compile native %s\n:quit\n' "$BENCH_FILE" "$entry" | $TULAM 2>&1)
+    if ! echo "$COMPILE_OUT" | grep -q 'Compiled:' || [ ! -x "$NATIVE_BIN" ]; then
+        echo -e "${RED}Native compilation failed for ${bench}.${NC}" >&2
+        echo "$COMPILE_OUT" >&2
+        exit 1
+    fi
+
+    expected=$(expected_result "$bench")
+    BC_CHECK=$(printf ':load %s\n:bc run %s\n:quit\n' "$BENCH_FILE" "$entry" | $TULAM 2>&1)
+    NAT_CHECK=$($NATIVE_BIN 2>&1)
+    BC_ACTUAL=$(echo "$BC_CHECK" | sed $'s/\x1b\[[0-9;]*m//g' \
+        | grep -Eo -- '-?[0-9]+[[:space:]]*$' | tail -1 | tr -d '[:space:]' || true)
+    NAT_ACTUAL=$(echo "$NAT_CHECK" | sed $'s/\x1b\[[0-9;]*m//g' \
+        | grep -Eo -- '-?[0-9]+[[:space:]]*$' | tail -1 | tr -d '[:space:]' || true)
+    if [ "$BC_ACTUAL" != "$expected" ]; then
+        echo -e "${RED}Bytecode correctness check failed for ${bench}; expected ${expected}, got ${BC_ACTUAL:-<none>}.${NC}" >&2
+        echo "$BC_CHECK" >&2
+        exit 1
+    fi
+    if [ "$NAT_ACTUAL" != "$expected" ]; then
+        echo -e "${RED}Native correctness check failed for ${bench}; expected ${expected}, got ${NAT_ACTUAL:-<none>}.${NC}" >&2
+        echo "$NAT_CHECK" >&2
+        exit 1
+    fi
 
     # Bytecode timing (subtract baseline)
     bc_total=0
@@ -221,10 +273,11 @@ for bench in $BENCHMARKS; do
     fi
 
     printf "%-16s %14s %14s ${color}%10s${NC}\n" "$bench" "$bc_str" "$nat_str" "$speedup"
+    if [ -n "$RESULTS_FILE" ]; then
+        printf '{"suite":"backend-microbenchmarks","benchmark":"%s","iterations":%s,"bytecodeMs":%s,"nativeMs":%s,"expected":"%s","status":"pass"}\n' \
+            "$bench" "$ITERS" "$bc_avg" "$nat_avg" "$expected" >> "$RESULTS_FILE"
+    fi
 done
 
 echo ""
 echo -e "Baselines subtracted: bytecode=${BC_BASELINE}ms (startup+load), native=${NAT_BASELINE}ms (process start)"
-
-# Cleanup
-rm -f "$NATIVE_BIN" "$BENCH_FILE" 2>/dev/null

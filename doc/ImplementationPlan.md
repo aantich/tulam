@@ -42,16 +42,18 @@ Snapshot taken on 2026-08-03 from the current worktree.
 
 ### 2.2 Known semantic gaps
 
-- Stage-R is not closed: many standard-library declarations still contain
-  `ESurface` fallback nodes and later passes re-interpret surface expressions.
+- Stage-R is closed and mandatory for compiled functions, but its lowering
+  currently produces the established Surface-shaped input expected by CLM.
+  Replacing that compatibility adapter with direct Stage-R -> CLM lowering is
+  architectural cleanup; it is not a semantic fallback and cannot admit an
+  unelaborated expression.
 - Dependent Pi application substitutes inferred/static types in important paths
   instead of the accepted argument term.
 - Sigma parsing and internal nodes exist, but complete dependent introduction,
   elimination, witness scope, erasure, and runtime layout do not.
-- Stable binder and declaration identity is incomplete; much elaboration still
-  depends on names.
-- Evidence selection is split across checking and monomorphization. Coherence and
-  higher-order evidence are not represented end to end.
+- Stable binder, declaration, call, obligation, and witness identities now
+  exist. First-class evidence values, coherence, and higher-order evidence are
+  Phase 4 work.
 - Laws do not yet have a sound status/evidence model.
 - Effects have useful rows and handlers, but not the normative deep-handler,
   scoped-resumption, and qualifier semantics.
@@ -60,7 +62,8 @@ Snapshot taken on 2026-08-03 from the current worktree.
   declaration placement policies and the target plan graph are not implemented.
 - Repr mappings are not yet justified and selected through explicit Iso/Embed
   evidence per target profile.
-- LLVM dynamic/super method calls and general effect handlers remain incomplete.
+- Dynamic class dispatch and lexical `super` pass bytecode/LLVM parity; general
+  effect handlers remain incomplete.
 - Structured concurrency, channels, actors, and STM are designs rather than
   implemented language facilities.
 
@@ -68,15 +71,16 @@ Snapshot taken on 2026-08-03 from the current worktree.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `stack test` | 559/560 passing | one conformance failure: Stage-R surface fallbacks remain |
+| `stack test` | 566/566 passing | includes closed Stage-R, stable identity, call-intent, class-dispatch, and backend boundary regressions |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_backends.sh` | failing | bytecode reaches a pattern-match failure; LLVM emits invalid `null` in an integer position |
-| `tests/run_classes.sh` | failing | bytecode reports 0/0 assertions; native compilation fails |
-| `tests/run_awfy.sh` | invalid result | all nine native runs report `FAILED`, bytecode reports `0 us`, but the script exits successfully |
-| `tests/bench_backends.sh 1` | completes | seven custom cases run; one-iteration native timings hit the 1 ms measurement floor |
+| `tests/run_backends.sh` | passing | 120/120 assertions on bytecode and 120/120 on LLVM |
+| `tests/run_classes.sh` | passing | 9/9 assertions on bytecode and 9/9 on LLVM |
+| `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive timings on both backends |
+| `tests/bench_backends.sh 1` | passing | all seven workloads match exact expected results on both backends and emit JSONL records |
 
-The backend failures must be rechecked against the in-progress source changes in
-the worktree. They are still release blockers regardless of origin.
+The executable suite contract is recorded in `tests/manifest.json`. Backend,
+AWFY, and custom benchmark runners fail on missing output, compilation/runtime
+failure, invalid counts, verification failure, timeout, or zero timing.
 
 ## 3. Ordering Principles
 
@@ -115,6 +119,9 @@ another. Documentation and conformance tests advance with every phase.
 
 ## 5. Phase 0: Restore and Freeze the Baseline
 
+**Status: complete (2026-08-03).** The acceptance gate is green. The manifest
+and hardened runners are the executable baseline contract.
+
 ### Goals
 
 - return unit and multi-backend correctness suites to green;
@@ -144,6 +151,13 @@ another. Documentation and conformance tests advance with every phase.
 - CI can distinguish build, semantic, differential, and performance failures.
 
 ## 6. Phase 1: Closed Typed Elaboration
+
+**Status: complete (2026-08-03).** `ESurface` has been removed, all supported
+expression families have explicit Stage-R nodes, compiled functions require
+valid Stage-R, and both backends reject unresolved dispatch before lowering.
+Calls carry deterministic IDs, origins, and explicit direct, semantic, method,
+super, handler, intrinsic, or evidence intent. The standard library has zero
+Stage-R invariant violations and zero residual metavariables.
 
 ### Goals
 
@@ -571,18 +585,19 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 20. Immediate Next Work
 
-The highest-value sequence is:
+Phases 0 and 1 are complete. The highest-value sequence now begins with Phase 2:
 
-1. fix the current bytecode and LLVM backend regressions;
-2. make the 560-test suite green except for explicitly isolated future-feature
-   conformance tests;
-3. eliminate Stage-R `ESurface` nodes, starting with intrinsics/effect operations
-   and structure methods that account for most holes;
-4. route monomorphization and both backends exclusively through closed Stage-R;
-5. implement term substitution and explicit subtype coercions;
-6. complete Sigma introduction/elimination and existential scope;
-7. only then migrate evidence, laws, effects, laziness, and targets.
+1. implement capture-avoiding term substitution for dependent Pi application;
+2. separate definitional equality, universe cumulativity, and nominal subtype
+   coercion in the checker and elaborated call representation;
+3. make strict typing the compiler default and require explicit opt-in for the
+   compatibility warning mode;
+4. complete Sigma introduction, elimination, existential escape checks, and
+   runtime representation;
+5. replace the Stage-R-to-Surface compatibility adapter with direct Stage-R to
+   CLM lowering, preserving the closed Stage-R boundary established in Phase 1;
+6. then move evidence, algebra laws, effects, laziness, and target policies onto
+   that dependent core in the order specified by Phases 4 through 9.
 
-This sequence gives every ambitious later feature a sound shared foundation and
-turns each subsequent design into an incremental compiler extension rather than
-another parallel semantic path.
+The Phase 0 manifest and the Phase 1 invariant checker remain mandatory gates
+for each later phase.

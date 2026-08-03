@@ -1478,6 +1478,11 @@ exprToCLM' :: Environment -> Set.HashSet Name -> Expr -> CLMExpr
 exprToCLM' _ _ UNDEFINED = CLMEMPTY
 exprToCLM' env scope (Binding v) = CLMBIND (name v) (exprToCLM' env scope $ val v)
 exprToCLM' env scope (Statements exs) = CLMPROG (Prelude.map (exprToCLM' env scope) exs)
+-- Elaboration annotates both callees and receivers. Canonicalize the callee
+-- before recognizing constructors, methods, and super calls; otherwise a
+-- method is mistaken for a function-valued field and invoked as a closure.
+exprToCLM' env scope (App (Typed callee _) args) =
+    exprToCLM' env scope (App callee args)
 -- Class system: ClassName.new(args) → CLMNEW. The class-name head may be
 -- wrapped by Typed from the elaborator; peel those wrappers.
 exprToCLM' env scope (App (RecFieldAccess ("new", _) classHead) args)
@@ -1533,13 +1538,16 @@ exprToCLM' env scope (Id n)
             Nothing -> case lookupLambda n env of
                 Just fun | hasImplicit fun -> CLMIAP (CLMID n) []
                 _ -> CLMID n
--- App (Id nm): check local scope FIRST for the function name
-exprToCLM' env scope e@(App (Id nm) exs)
-    | Set.member nm scope =
+-- Named applications may retain a Typed wrapper around the callee after
+-- elaboration.  Classification (local/function/constructor) is about the
+-- referenced declaration, so peel only those annotation wrappers here.
+exprToCLM' env scope e@(App callee exs)
+    | Just nm <- namedCallee callee
+    , Set.member nm scope =
         -- Local variable used as a function — direct call, never CLMIAP
         let newArgs = Prelude.map (exprToCLM' env scope) exs
         in CLMAPP (CLMID nm) newArgs
-    | otherwise =
+    | Just nm <- namedCallee callee =
         let newArgs = Prelude.map (exprToCLM' env scope) exs
             mcons = lookupConstructor nm env
         in  case mcons of
@@ -1560,6 +1568,10 @@ exprToCLM' env scope e@(App (Id nm) exs)
                                         then CLMAPP (CLMID nm) newArgs
                                         else CLMERR ("[CLM] function is given more arguments than it can handle: " ++ show e) SourceInteractive
                             Nothing -> CLMAPP (CLMID nm) newArgs
+  where
+    namedCallee (Id n) = Just n
+    namedCallee (Typed inner _) = namedCallee inner
+    namedCallee _ = Nothing
 exprToCLM' env scope (App ex exs) = CLMAPP (exprToCLM' env scope ex) (Prelude.map (exprToCLM' env scope) exs)
 -- Function: extend scope with lambda params
 exprToCLM' env scope (Function lam) = CLMLAM $ lambdaToCLMLambda' env scope lam
@@ -1729,14 +1741,17 @@ inferClassFromExpr env (Id nm) =
             Id typNm | Map.member typNm (classDecls env) -> Just typNm
             _ -> Nothing
         Nothing -> Nothing  -- can't determine from a bare Id without type info
-inferClassFromExpr env (App (Id nm) _)
-    | Map.member nm (classDecls env) = Just nm  -- constructor call e.g. Dog.new(...)
-inferClassFromExpr env (App (RecFieldAccess ("new", _) classExpr) _args) =
-    inferClassHead classExpr
+inferClassFromExpr env (App callee _args) =
+    case peelTyped callee of
+        Id nm | Map.member nm (classDecls env) -> Just nm
+        RecFieldAccess ("new", _) classExpr -> inferClassHead classExpr
+        _ -> Nothing
   where
-    inferClassHead (Id nm) | Map.member nm (classDecls env) = Just nm
-    inferClassHead (Typed e _) = inferClassHead e
-    inferClassHead _ = Nothing
+    peelTyped (Typed e _) = peelTyped e
+    peelTyped e = e
+    inferClassHead e = case peelTyped e of
+        Id nm | Map.member nm (classDecls env) -> Just nm
+        _ -> Nothing
 inferClassFromExpr _ _ = Nothing
 
 classNameFromType :: Environment -> Expr -> Maybe Name

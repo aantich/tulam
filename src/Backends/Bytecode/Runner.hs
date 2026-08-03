@@ -23,7 +23,7 @@ import Surface (Name, Lambda(..), Expr(..), Var(..), hasImplicit, mkLambda)
 import State (Environment(..), InterpreterState(..), MonomorphLevel(..), CurrentFlags(..))
 import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), buildCompilationPlan)
-import CLM (CLMLam)
+import CLM (CLMLam, findResidualCLMIAP)
 import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
 import Backends.Bytecode.Compile (compileCLMModule, compileCLMModuleWith)
 import Backends.Bytecode.Module (BytecodeModule(..), dumpModule)
@@ -103,9 +103,12 @@ compileToBytecodeWith env state funcNames =
                                 -- Step 3: Compile CLM → BytecodeModule
                                 -- Build constructor tag map from environment for CLMID → NEWCON resolution
                                 let consTagMap = Map.map snd (constructors env)
-                                case compileCLMModuleWith "tulam_bytecode" allCLM consTagMap of
-                                    Left err -> Left $ "Bytecode compilation error: " ++ show err
-                                    Right bm -> Right bm
+                                case findResidualCLMIAP allCLM of
+                                    xs@(_:_) -> Left $ "CLM boundary failed - residual implicit dispatch:\n"
+                                        ++ unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs]
+                                    [] -> case compileCLMModuleWith "tulam_bytecode" allCLM consTagMap of
+                                        Left err -> Left $ "Bytecode compilation error: " ++ show err
+                                        Right bm -> Right bm
   where
     isRuntimeInstance lam = body lam /= Intrinsic
         && body lam /= Derive && body lam /= UNDEFINED

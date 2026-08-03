@@ -4,7 +4,7 @@ import Harness;
 // AWFY Mandelbrot — Mandelbrot Set Computation
 // Escape-time iteration over a grid with bit-packed checksum.
 
-function toFloat(n:Int) : Float64 = __sitofp_i64(n);
+function toFloat(n:Int) : Float64 = (convert(n) : Float64);
 
 function mandelbrotIter(cr:Float64, ci:Float64, zr:Float64, zi:Float64, i:Int, limit:Int) : Int =
     if i >= limit then 1
