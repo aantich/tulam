@@ -61,6 +61,33 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       result <- compileAndRun ir
       result `shouldBe` Right "42\n"
 
+    -- N8 regression: CLMNEW lowering. A class with 2 int fields should lower
+    -- to an inline bump-alloc with the class's tag, and field loads should
+    -- read the stored values back.
+    it "N8: compiles and runs CLMNEW + field access" $ do
+      let pointClass = Map.fromList [("Point", (1234 :: Int, 2 :: Int))]
+          -- mkPoint(a, b) = Point.new(a, b).x  (field 0)
+          mkPointLam = CLMLam [("a", CLMEMPTY), ("b", CLMEMPTY)] $
+            CLMFieldAccess ("x", 0) (CLMNEW "Point" [CLMID "a", CLMID "b"])
+          funcMap = Map.fromList
+            [("mkPoint", ("tulam_mkPoint", [LTInt64, LTInt64], LTInt64))]
+      result <- lowerFunction "mkPoint" mkPointLam funcMap Map.empty HSet.empty pointClass
+      case result of
+        Left err -> expectationFailure $ "CLMNEW lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          let mainFunc = LFunction "main" [] LTInt32
+                [ LBlock "entry"
+                    [ ("r", LCall "tulam_mkPoint" [LLitInt 7 LTInt64, LLitInt 42 LTInt64] LTInt64)
+                    , ("_p", LCall "tlm_print_int" [LVar "r" LTInt64] LTVoid)
+                    , ("_n", LCall "tlm_print_newline" [] LTVoid)
+                    ]
+                    (LRet (LLitInt 0 LTInt32))
+                ] False []
+              lmod = addRuntimeExterns $ LModule "test_class_new" globals (funcs ++ [mainFunc]) []
+              ir = emitModule lmod
+          out <- compileAndRun ir
+          out `shouldBe` Right "7\n"
+
   describe "CLMToLIR lowering" $ do
     it "lowers simple arithmetic CLM to working native code" $ do
       -- Build a CLM function: double(n) = n + n
@@ -68,7 +95,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
             CLMAPP (CLMID "add\0Int") [CLMID "n", CLMID "n"]
           funcMap = Map.fromList
             [("double", ("tulam_double", [LTInt64], LTInt64))]
-      result <- lowerFunction "double" doubleLam funcMap Map.empty HSet.empty
+      result <- lowerFunction "double" doubleLam funcMap Map.empty HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Lower failed: " ++ show err
         Right (funcs, globals) -> do
@@ -102,7 +129,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
             CLMAPP (CLMID "add\0Int") [CLMID "a", CLMID "b"]
           funcMap = Map.fromList
             [("myAdd", ("tulam_myAdd", [LTInt64, LTInt64], LTInt64))]
-      result <- lowerFunction "myAdd" addLam funcMap Map.empty HSet.empty
+      result <- lowerFunction "myAdd" addLam funcMap Map.empty HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Lower failed: " ++ show err
         Right (funcs, globals) -> do
@@ -126,7 +153,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           funcMap = Map.fromList
             [ ("mkPair", ("tulam_mkPair", [LTInt64, LTInt64], LTPtr))
             ]
-      Right (mkPairFuncs, g1) <- lowerFunction "mkPair" mkPairLam funcMap Map.empty HSet.empty
+      Right (mkPairFuncs, g1) <- lowerFunction "mkPair" mkPairLam funcMap Map.empty HSet.empty Map.empty
       -- mkPair returns a ptr (heap object) — patch retType on the main function
       let mkPairFuncs' = case mkPairFuncs of
             (f:fs) -> f { lfuncRetType = LTPtr } : fs
@@ -161,7 +188,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           -- Declarative extern: __add_i64 = inline "add"
           extMap = Map.fromList
             [("__add_i64", ExternInfo [LTInt64, LTInt64] LTInt64 (EKInline "add"))]
-      result <- lowerFunction "double" doubleLam funcMap extMap HSet.empty
+      result <- lowerFunction "double" doubleLam funcMap extMap HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Lower failed: " ++ show err
         Right (funcs, globals) -> do
@@ -192,7 +219,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
             [ ("__add_f64", ExternInfo [LTFloat64, LTFloat64] LTFloat64 (EKInline "fadd"))
             , ("__neg_f64", ExternInfo [LTFloat64] LTFloat64 (EKInline "fneg"))
             ]
-      result <- lowerFunction "testf" testLam funcMap extMap HSet.empty
+      result <- lowerFunction "testf" testLam funcMap extMap HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Lower failed: " ++ show err
         Right (funcs, globals) -> do

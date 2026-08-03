@@ -1,695 +1,375 @@
-# Unified Type System Redesign: Eliminating the Ty/Expr Split
+# Unified Typed Elaboration Design
 
-## Table of Contents
+## 1. Purpose
 
-1. [Problem Statement](#1-problem-statement)
-2. [Design Principles](#2-design-principles)
-3. [Changes to Expr](#3-changes-to-expr)
-4. [Eliminating Ty](#4-eliminating-ty)
-5. [Type Checker Rewrite Strategy](#5-type-checker-rewrite-strategy)
-6. [Row Types in Expr](#6-row-types-in-expr)
-7. [Unification on Expr](#7-unification-on-expr)
-8. [Type Annotation Propagation](#8-type-annotation-propagation)
-9. [Impact on Other Passes](#9-impact-on-other-passes)
-10. [Migration Plan](#10-migration-plan)
-11. [What This Enables](#11-what-this-enables)
+This document defines the implementation architecture connecting tulam's rich
+surface language to backend-neutral core IR. It does not define surface syntax;
+that belongs to [LanguageReference.md](LanguageReference.md). It refines the
+semantic requirements in [LanguageDesign.md](LanguageDesign.md) into compiler
+data and pass invariants.
 
----
+The central rule is:
 
-## 1. Problem Statement
+> Type checking produces one closed, typed elaborated program. Every later pass
+> consumes that program rather than rediscovering semantics from surface AST.
 
-### 1.1 The Current Architecture (Broken)
+## 2. Why a Unified Elaboration Boundary
 
-The type system has two parallel representations for types:
+The current compiler historically spread semantic decisions across type
+checking, type annotation, monomorphization, CLM conversion, and individual
+backends. That works for simple polymorphism but becomes fragile when the same
+call may involve:
 
+- dependent Pi substitution;
+- Sigma witnesses and existential scope;
+- implicit structure evidence;
+- nominal subtype coercion;
+- dynamic method dispatch;
+- effect operations and resumptions;
+- representation conversion;
+- laziness;
+- a target implementation variant.
+
+These are not backend guesses. They must be resolved, represented, or preserved
+at one typed boundary.
+
+## 3. Compiler Layers
+
+```text
+source text
+  -> parsed surface AST with spans
+  -> canonical surface AST
+  -> name-resolved AST with stable binders
+  -> bidirectional checking + constraint solving
+  -> closed typed elaborated IR (Stage-R)
+  -> target-independent specialization
+  -> target planning and target specialization
+  -> backend-neutral runtime core
+  -> bytecode / LLVM / managed / script / accelerator backend
 ```
-Surface.hs:    Expr   — 60 constructors, the surface language
-TypeCheck.hs:  Ty     — 14 constructors, internal type checker representation
-```
 
-Conversion is **one-way and lossy**:
-```
-exprToTy :: Expr -> TC Ty     -- exists (38+ cases, hardcoded name list)
-tyToExpr :: Ty -> Expr        -- DOES NOT EXIST
-```
+The canonical surface AST may retain ergonomic constructs. Stage-R may not
+retain an `ESurface` or equivalent escape hatch in a compilable declaration.
 
-This means:
-- Type checker results **cannot flow back** to the AST
-- CLM nodes have **no type annotations** (types are erased)
-- Monomorphization is impossible without re-inferring types
-- The language claims universe polymorphism but has two incompatible type worlds
+## 4. Stable Identity
 
-### 1.2 What the Language Should Be
-
-tulam is designed as a dependently-typed language where **types are values**:
-```
-Type : Type1 : Type2 : ...    (universe hierarchy)
-(x:A) -> B(x)                 (dependent functions)
-```
-
-In such a language, there is ONE term language for everything: values, types, kinds, sorts. The type checker is a normalizer + unifier on that single representation. This is how Agda, Lean, and Idris work.
-
-### 1.3 What We Have Instead
+Names are presentation. Semantic operations use stable IDs:
 
 ```haskell
--- TypeCheck.hs — a SEPARATE type world
-data Ty
-  = TVar TyVar        -- NO Expr equivalent
-  | TRigid Name       -- maps to Id name (lossy)
-  | TCon Name         -- maps to Id name (lossy, same as TRigid!)
-  | TApp Ty [Ty]      -- maps to App (Id name) args
-  | TPi (Maybe Name) Ty Ty  -- maps to Pi (Maybe Name) Expr Expr (OK)
-  | TSigma (Maybe Name) Ty Ty  -- maps to NTuple (awkward)
-  | TId Ty Ty Ty      -- maps to App (Id "PropEq") [t,a,b]
-  | TForall Name Ty   -- maps to... nothing? (created by generalize)
-  | TRecord Row       -- maps to RecordType (but Row has no Expr equivalent)
-  | TEffect Row Ty    -- maps to EffType (but Row...)
-  | TU Level          -- maps to U Int (lossy: Level vs Int)
-  | TLevel            -- NO Expr equivalent
-  | TLit Literal      -- maps to Lit Literal (OK)
+newtype BinderId      = BinderId Word64
+newtype DeclId        = DeclId Hash
+newtype InstanceId    = InstanceId Hash
+newtype EffectId      = EffectId Hash
+newtype OperationId   = OperationId Hash
+newtype ClassId       = ClassId Hash
+newtype MethodId      = MethodId Hash
+newtype TargetImplId  = TargetImplId Hash
+newtype ReprId        = ReprId Hash
 ```
 
-50+ functions operate on `Ty`. These all need to operate on `Expr` instead.
+Local binder IDs are unique within a module elaboration. Exported IDs are based
+on canonical module identity and declaration identity, not source-map offsets.
+Artifact hashes additionally include implementation, target profile, ABI, and
+compiler-version inputs.
 
----
+## 5. Binder Model
 
-## 2. Design Principles
-
-### 2.1 One Term Language
-
-Every type, kind, sort, value, and computation is an `Expr`. The type checker operates on `Expr` directly. No `Ty` type exists.
-
-### 2.2 MetaVars in Expr
-
-Unification variables (currently `TVar Int`) become a constructor in `Expr`:
-```haskell
-| Meta !Int          -- Unification metavariable (created during type checking)
-```
-
-This is the standard approach in elaboration-based type checkers (Agda, Lean, Idris all have metavariables in their core term language).
-
-### 2.3 Normalization = Evaluation
-
-Type checking IS evaluation (at the type level). `normalizeTy` already does this via `evalCLMPure`. In the unified system, the type checker normalizes `Expr` directly — no conversion to CLM needed for type-level computation because `Expr` IS the computation language.
-
-### 2.4 Annotations Persist
-
-When the type checker infers a type, it annotates the AST node with a `Typed expr type` wrapper (or stores it in a side-table keyed by node identity). These annotations survive through to CLM conversion and beyond.
-
----
-
-## 3. Changes to Expr
-
-### 3.1 New Constructors
+Every binder records:
 
 ```haskell
-data Expr =
-    -- ... existing constructors unchanged ...
-
-    -- NEW: Unification metavariable (type checking only)
-    | Meta !Int
-
-    -- NEW: Row type constructors (for structural records)
-    | RowEmpty                    -- closed row: no more fields
-    | RowExtend Name Expr Expr   -- field extension: {name:Type | rest}
-    -- (RowVar is just Meta, RowRigid is just Id)
-```
-
-That's it. **Three new constructors.**
-
-### 3.2 Constructors That Become Unnecessary
-
-| Old Ty | Expr Equivalent | Notes |
-|--------|-----------------|-------|
-| `TVar n` | `Meta n` | Direct replacement |
-| `TRigid name` | `Id name` | Already works (rigid = bound name in scope) |
-| `TCon name` | `Id name` | Already works (type constructor = identifier) |
-| `TApp ty args` | `App expr args` | Already works |
-| `TPi mn a b` | `Pi mn a b` | Already works (1:1) |
-| `TSigma mn a b` | `NTuple [(mn, a), ...]` or new `Sigma mn a b` | See §3.3 |
-| `TId t a b` | `App (Id "PropEq") [t, a, b]` | Already works |
-| `TForall n t` | `Pi (Just n) (U 0) t` | Forall = Pi over Type |
-| `TRecord row` | `RecordType` with row Expr | See §3.4 |
-| `TEffect row ty` | `EffType rowExpr ty` | Row becomes Expr |
-| `TU level` | `U level` but with `Level` not `Int` | See §3.5 |
-| `TLevel` | `Id "Level"` or dedicated constructor | Minor |
-| `TLit lit` | `Lit lit` | Already works (1:1) |
-
-### 3.3 Sigma Types
-
-Currently `TSigma` exists in `Ty` but `Expr` uses `NTuple` for both value-level tuples and type-level products. This is OK for now — `NTuple` with two elements is a sigma type. But for clarity, we should add:
-
-```haskell
-| Sigma (Maybe Name) Expr Expr   -- Dependent pair type: (x:A) * B(x)
-```
-
-This mirrors `Pi` and makes the AST self-documenting. `NTuple` remains for value-level tuples.
-
-### 3.4 Record Types with Row Variables
-
-Currently `RecordType [(Name, Expr)] Bool` uses a Bool for "is open". In the unified system, open rows are represented structurally:
-
-```haskell
--- Closed: RecordType [("x", Int), ("y", Bool)] False
---   → RowExtend "x" (Id "Int") (RowExtend "y" (Id "Bool") RowEmpty)
-
--- Open: RecordType [("x", Int)] True
---   → RowExtend "x" (Id "Int") (Meta 42)   -- Meta is the row variable
-```
-
-`RecordType` can remain as syntactic sugar that desugars to `RowExtend` chains during type checking.
-
-### 3.5 Universe Levels
-
-Change `U Int` to `U Level`:
-```haskell
-| U Level    -- Universe: U (LConst 0) = Type, U (LConst 1) = Type1, etc.
-```
-
-This is already partially done in CLM (`CLMU Level`). The Surface `Expr` just needs to catch up.
-
-### 3.6 Summary of Expr Changes
-
-```haskell
-data Expr =
-    -- CHANGED:
-    | U Level                    -- was: U Int
-    | Sigma (Maybe Name) Expr Expr  -- NEW (was only in Ty)
-
-    -- NEW (for type checking):
-    | Meta !Int                  -- Unification metavariable
-    | RowEmpty                   -- Closed row
-    | RowExtend Name Expr Expr   -- Row field extension
-
-    -- everything else unchanged
-```
-
-**Total: 3 new constructors, 1 changed constructor, 1 new constructor for clarity.**
-
----
-
-## 4. Eliminating Ty
-
-### 4.1 Delete List
-
-Once the type checker operates on `Expr`, delete from TypeCheck.hs:
-- `data Ty` (all 14 constructors)
-- `data Row` (all 4 constructors)
-- `exprToTy` (the 38+ case bridge function)
-- `lamToTy` (replaced by working directly on Lambda)
-- `tyToCLM` and `clmToTy` (no longer needed — Expr IS the language)
-- All `replaceTVar`, `replaceTVarRow`, `substTyVarRow` — replaced by `traverseExpr`-based substitution
-- Pattern synonyms: `TArrow`, `TProd` — replaced by `ArrowType`, `Sigma`
-
-### 4.2 Keep (but rewrite to use Expr)
-
-All these functions keep their semantics but operate on `Expr` instead of `Ty`:
-
-| Function | Current Signature | New Signature |
-|----------|-------------------|---------------|
-| `unify` | `Ty -> Ty -> TC ()` | `Expr -> Expr -> TC ()` |
-| `unify'` | `Ty -> Ty -> TC ()` | `Expr -> Expr -> TC ()` |
-| `bind` | `TyVar -> Ty -> TC ()` | `Int -> Expr -> TC ()` |
-| `occursIn` | `TyVar -> Ty -> Bool` | `Int -> Expr -> Bool` |
-| `applySubst` | `Ty -> TC Ty` | `Expr -> TC Expr` |
-| `substTyVar` | `Name -> Ty -> Ty -> Ty` | `Name -> Expr -> Expr -> Expr` |
-| `freeTyVars` | `Ty -> [TyVar]` | `Expr -> [Int]` |
-| `freeRigidVars` | `Ty -> [Name]` | `Expr -> [Name]` |
-| `instantiate` | `Ty -> TC Ty` | `Expr -> TC Expr` |
-| `generalize` | `Ty -> TC Ty` | `Expr -> TC Expr` |
-| `infer` | `Expr -> TC Ty` | `Expr -> TC Expr` |
-| `check` | `Expr -> Ty -> TC ()` | `Expr -> Expr -> TC ()` |
-| `inferApp` | `Ty -> [Expr] -> TC Ty` | `Expr -> [Expr] -> TC Expr` |
-| `normalizeTy` | `Environment -> Ty -> Ty` | `Environment -> Expr -> Expr` |
-| `tyToName` | `Ty -> Name` | `Expr -> Name` |
-
-### 4.3 TCState Changes
-
-```haskell
--- BEFORE:
-data TCState = TCState
-  { nextVar      :: !Int
-  , substitution :: HashMap Int Ty    -- metavar → Ty
-  , rowSubst     :: HashMap Int Row   -- row var → Row
-  , constraints  :: [Constraint]
-  , tcErrors     :: [TCError]
-  , tcMode       :: TCMode
-  }
-
--- AFTER:
-data TCState = TCState
-  { nextMeta     :: !Int
-  , substitution :: HashMap Int Expr  -- metavar → Expr (unified!)
-  -- rowSubst is gone — row variables are just Metas
-  , constraints  :: [Constraint]
-  , tcErrors     :: [TCError]
-  , tcMode       :: TCMode
+data Binder = Binder
+  { binderId           :: BinderId
+  , binderName         :: Maybe Name
+  , binderType         :: ElabType
+  , binderExplicitness :: Explicitness   -- Explicit | Implicit
+  , binderRelevance    :: Relevance      -- Runtime | Erased
+  , binderMultiplicity :: Multiplicity   -- One | Affine | Many
+  , binderSpan         :: SourceSpan
   }
 ```
 
-Row variables and type variables share the same `Meta` namespace. `rowSubst` is eliminated.
+Explicitness controls source application, relevance controls runtime retention,
+and multiplicity controls use. These axes must not be encoded in binder names or
+collapsed into a Boolean.
 
-### 4.4 TCEnv Changes
+## 6. Unified Type Representation
+
+The checker needs at least:
 
 ```haskell
--- BEFORE:
-data TCEnv = TCEnv
-  { varTypes    :: HashMap Name Ty
-  , tyVarScope  :: [Name]
-  , envCompiler :: Maybe Environment
-  , tcContext   :: [String]
+data ElabType
+  = TUniverse Level
+  | TVar BinderId
+  | TMeta MetaVar
+  | TCon DeclId [ElabTerm]
+  | TPi Binder ElabType
+  | TSigma Binder ElabType
+  | TRecord Row
+  | TEffect Row ElabType
+  | TLazy ElabType
+  | TClass ClassId [ElabTerm]
+  | TEq ElabTerm ElabTerm ElabType
+```
+
+Types contain terms because dependent types require them. A separate
+`type -> type` substitution is insufficient. Rows, levels, and term
+metavariables may use specialized solvers, but all substitutions feed one
+zonking/finalization operation.
+
+## 7. Terms and Calls
+
+Representative Stage-R terms:
+
+```haskell
+data ElabTerm
+  = EVar BinderId ElabType
+  | EGlobal DeclId ElabType
+  | ELam Binder ElabTerm ElabType
+  | EApp ElabCall [ElabArg] ElabType
+  | ELet Binder ElabTerm ElabTerm ElabType
+  | ECon DeclId [ElabArg] ElabType
+  | ECase ElabTerm [ElabAlternative] ElabType
+  | ESigmaPack Binder ElabTerm ElabTerm ElabType
+  | ESigmaUnpack Binder Binder ElabTerm ElabTerm ElabType
+  | ERecord [(Label, ElabTerm)] ElabType
+  | EProject ElabTerm Label ElabType
+  | ECoerce Coercion ElabTerm ElabType
+  | EEffect OperationId [ElabArg] ElabType
+  | EHandle HandlerRef ElabTerm ElabType
+  | EResume ElabTerm ElabType
+  | EDelay ElabTerm ElabType
+  | EForce ElabTerm ElabType
+  | ERepr ReprId Direction ElabTerm ElabType
+```
+
+Every node carries its checked type. Important coercions and operations are
+explicit nodes so optimization cannot mistake them for definitional equality.
+
+Calls carry semantic intent:
+
+```haskell
+data ElabCall
+  = DirectCall DeclId
+  | EvidenceCall DeclId [EvidenceRef]
+  | MethodCall MethodId DispatchMode
+  | HandlerCall OperationId
+  | IntrinsicCall IntrinsicId
+```
+
+Target selection is deliberately absent. Stage-R describes the canonical
+program. Target planning later chooses an implementation for canonical IDs.
+
+## 8. Proper Pi Elaboration
+
+For `f : (x:A) -> B(x)` and argument `u`:
+
+1. infer or check `u : A'`;
+2. solve definitional equality between `A'` and `A`, or construct an explicit
+   subtype coercion `c : A' -> A`;
+3. use the accepted argument term `u'` (`u` or `c(u)`);
+4. compute the result type as capture-avoiding `B[x := u']`;
+5. normalize as required by checking, not by unbounded eager reduction.
+
+Substituting `typeOf(u)` is invalid. Substituting the static supertype in place
+of the term is also invalid. OOP ergonomics come from the explicit coercion term.
+
+Implicit Pi binders are solved using metavariables/evidence search. Erased Pi
+arguments remain present in Stage-R until all dependent uses have been resolved;
+runtime lowering may then erase them.
+
+## 9. Proper Sigma Elaboration
+
+For `(x:A) * B(x)`, introduction checks a witness `u:A`, then checks the second
+component against `B[x := u]`. Elimination introduces both the witness binder and
+the dependent value binder into the body scope.
+
+The escape check rejects a result whose type mentions an existential witness
+outside its scope. Retained witnesses are laid out in flat telescopes; erased
+witnesses have no runtime field but remain available during elaboration and
+specialization.
+
+Existential target discovery and first-class evidence use this same mechanism.
+There is no special opaque package node after elaboration beyond Sigma.
+
+## 10. Equality, Unification, and Subtyping
+
+These relations remain distinct:
+
+### Definitional equality
+
+Normalization, alpha-equivalence, beta reduction, projection, and explicitly
+approved transparent unfolding. It can discharge conversion without runtime
+code.
+
+### Unification
+
+Solves metavariables subject to scope, occurs, level, row, and relevance checks.
+It is an implementation technique used by inference, not the definition of
+subtyping.
+
+### Nominal subtyping
+
+Uses the class inheritance graph and variance rules. Success emits a
+`Coercion`; it does not rewrite the argument's identity or make unrelated types
+definitionally equal.
+
+### Representation conversion
+
+Uses selected `repr` evidence and emits `ERepr`. It may allocate or compute and
+is never part of unification.
+
+## 11. Universes and Normalization
+
+Universe inference generates inequalities such as `l1 < l2` and
+`max(l1,l2) <= l3`. Cumulativity permits a term in `U l` where `U (l+1)` or a
+higher universe is expected, represented as a checked lift rather than arbitrary
+unification of universe constants.
+
+Normalization should use a typed normalization-by-evaluation or equivalent
+engine with:
+
+- stable binder environments;
+- transparency controls for opaque declarations;
+- memoization;
+- fuel/diagnostics for non-normalizing erroneous input;
+- no execution of general runtime effects;
+- target-independent semantics.
+
+Termination checking governs which definitions may unfold during type checking.
+A partial runtime function is not automatically available to definitional
+equality.
+
+## 12. Evidence Elaboration
+
+Each structure instance elaborates to a typed evidence value with an
+`InstanceId`. A declaration with `requires C(a)` receives an implicit Pi binder
+for that evidence. Resolution produces explicit evidence references before
+Stage-R closes.
+
+Coherence rules:
+
+1. one most-specific visible instance per obligation and target context;
+2. lexical instances shadow only under explicit language rules;
+3. target variants refine canonical instance IDs rather than introducing a
+   competing semantic instance;
+4. overlapping or ambiguous candidates are errors;
+5. specialization preserves which evidence was selected.
+
+Evidence can be passed, stored, returned, or packed with a hidden type in Sigma.
+Monomorphization may erase or inline evidence only after its identity is fixed.
+
+## 13. Laws
+
+A law elaborates to:
+
+```haskell
+data LawRecord = LawRecord
+  { lawDecl       :: DeclId
+  , lawProposition :: ElabType
+  , lawEvidence   :: Maybe ElabTerm
+  , lawStatus     :: LawStatus
   }
-
--- AFTER:
-data TCEnv = TCEnv
-  { varTypes    :: HashMap Name Expr  -- Expr instead of Ty
-  , tyVarScope  :: [Name]
-  , envCompiler :: Maybe Environment
-  , tcContext   :: [String]
-  }
 ```
 
----
-
-## 5. Type Checker Rewrite Strategy
-
-### 5.1 The Key Insight
-
-Most of the type checker's logic doesn't care whether it's operating on `Ty` or `Expr`. The unification algorithm is:
-1. Apply substitution
-2. Match constructors
-3. Bind metavariables
-4. Recurse on children
-
-This works the same regardless of the representation. The 50+ functions are mostly mechanical — same algorithm, different data constructors.
-
-### 5.2 Unification on Expr
-
-The current `unify'` has ~40 pattern cases on `Ty`. The new one has pattern cases on `Expr`:
-
-```haskell
-unify' :: Expr -> Expr -> TC ()
--- Meta variable binding (was TVar)
-unify' (Meta v) t = bind v t
-unify' t (Meta v) = bind v t
-
--- Rigid/skolem variables (was TRigid)
--- Uppercase identifiers are type constructors, lowercase are rigid vars
--- We distinguish by checking if the name is in tyVarScope
-unify' (Id a) (Id b) | a == b = pure ()
-
--- Universe cumulativity (was TU)
-unify' (U l1) (U l2) | levelLeq l1 l2 = pure ()
-unify' (U l1) (U l2) | levelLeq l2 l1 = pure ()
-
--- Pi types (was TPi) — already identical
-unify' (Pi mn1 a1 b1) (Pi mn2 a2 b2) = do
-    unify a1 a2
-    -- alpha-rename if names differ
-    case (mn1, mn2) of
-        (Just n1, Just n2) | n1 /= n2 -> do
-            fresh <- freshRigidName
-            unify (substName n1 (Id fresh) b1) (substName n2 (Id fresh) b2)
-        _ -> unify b1 b2
-
--- Sigma types (NEW — was TSigma)
-unify' (Sigma mn1 a1 b1) (Sigma mn2 a2 b2) = ... -- same as Pi
-
--- Type application (was TApp)
-unify' (App f1 args1) (App f2 args2) = do
-    unify f1 f2
-    zipWithM_ unify args1 args2
-
--- Record rows
-unify' (RowExtend l1 t1 r1) row2 = do
-    (t2, r2) <- rowExtract l1 row2
-    unify t1 t2
-    unify r1 r2
-unify' RowEmpty RowEmpty = pure ()
-
--- Literals at type level
-unify' (Lit l1) (Lit l2) | l1 == l2 = pure ()
-
--- PropEq: Id(A, x, y)
-unify' (App (Id "PropEq") [t1,a1,b1]) (App (Id "PropEq") [t2,a2,b2]) = do
-    unify t1 t2; unify a1 a2; unify b1 b2
-
--- Effect types (via EffType constructor)
-unify' (EffType r1 t1) (EffType r2 t2) = do
-    unify r1 r2; unify t1 t2
-
--- Failure
-unify' t1 t2 = tcError $ "Cannot unify " ++ show t1 ++ " with " ++ show t2
-```
-
-### 5.3 Substitution Application
-
-```haskell
-applySubst :: Expr -> TC Expr
-applySubst (Meta v) = do
-    st <- tcGet
-    case Map.lookup v (substitution st) of
-        Just e  -> applySubst e   -- chase chains
-        Nothing -> pure (Meta v)
-applySubst (Pi mn a b) = Pi mn <$> applySubst a <*> applySubst b
-applySubst (Sigma mn a b) = Sigma mn <$> applySubst a <*> applySubst b
-applySubst (App f args) = App <$> applySubst f <*> mapM applySubst args
-applySubst (RowExtend n t r) = RowExtend n <$> applySubst t <*> applySubst r
-applySubst (EffType r t) = EffType <$> applySubst r <*> applySubst t
-applySubst (U l) = pure (U l)
-applySubst e = pure e  -- Id, Lit, RowEmpty, UNDEFINED, etc. are ground
-```
-
-### 5.4 Inference Returns Expr
-
-```haskell
-infer :: Expr -> TC Expr
-infer (Lit (LInt _))    = pure (Id "Int")
-infer (Lit (LFloat _))  = pure (Id "Float64")
-infer (Lit (LString _)) = pure (Id "String")
-infer (Lit (LChar _))   = pure (Id "Char")
-infer (Id name)          = lookupVarType name >>= instantiate
-infer (App f args)       = do
-    fTy <- infer f
-    inferApp fTy args
-infer (Function lam)     = inferLambda lam
-infer (Typed e ty)       = do
-    check e ty
-    pure ty
--- ... etc.
-```
-
-### 5.5 No More exprToTy
-
-The entire `exprToTy` function (38+ cases, hardcoded type name list) disappears. When the type checker encounters a type expression, it just... uses it as an `Expr`. Because types ARE expressions.
-
-Where `exprToTy` was doing real work (like converting `UNDEFINED` to a fresh metavar), that logic moves into `infer`/`check`:
-
-```haskell
--- In Lambda type checking:
-inferLambda lam = do
-    paramTypes <- forM (params lam) $ \(Var n tp _) ->
-        case tp of
-            UNDEFINED -> Meta <$> freshMeta  -- was: exprToTy UNDEFINED → freshTyVar
-            _         -> pure tp             -- type annotation IS the type
-    retTy <- case lamType lam of
-        UNDEFINED -> Meta <$> freshMeta
-        _         -> pure (lamType lam)
-    -- ... check body against retTy
-```
-
----
-
-## 6. Row Types in Expr
-
-### 6.1 Representation
-
-Row types are now built from `Expr` constructors:
-
-```haskell
--- {x:Int, y:Bool}  (closed record type)
-RecordType [("x", Id "Int"), ("y", Id "Bool")] False
--- desugars during type checking to:
-RowExtend "x" (Id "Int") (RowExtend "y" (Id "Bool") RowEmpty)
-
--- {x:Int, ..r}  (open record type)
-RecordType [("x", Id "Int")] True
--- desugars during type checking to:
-RowExtend "x" (Id "Int") (Meta 42)    -- Meta 42 is the row variable
-```
-
-### 6.2 Row Unification
-
-Row unification works exactly as before (Remy-style), but on `Expr`:
-
-```haskell
-rowExtract :: Name -> Expr -> TC (Expr, Expr)
-rowExtract label (RowExtend l t r)
-    | label == l = pure (t, r)
-    | otherwise  = do
-        (t', r') <- rowExtract label r
-        pure (t', RowExtend l t r')
-rowExtract label (Meta v) = do
-    fieldTy <- Meta <$> freshMeta
-    restRow <- Meta <$> freshMeta
-    bind v (RowExtend label fieldTy restRow)
-    pure (fieldTy, restRow)
-rowExtract label RowEmpty = tcError $ "Field " ++ label ++ " not found in closed row"
-rowExtract label other = tcError $ "Expected row type, got " ++ show other
-```
+`LawStatus` distinguishes declaration, tested evidence, proof, trusted axiom, and
+compiler-validated intrinsic evidence. Property-test generators and test budgets
+are artifact metadata, not terms in definitional equality.
 
----
+The optimizer queries a policy such as `mayAssume lawStatus optimizationClass`.
+It never treats every parsed `law` as `Refl`.
 
-## 7. Unification on Expr
+## 14. Effects and Resumptions
 
-### 7.1 Handling Non-Type Expr Constructors
+Effectful types carry normalized rows. Operations elaborate to `EEffect`; handler
+scope elaborates to `EHandle`; a handler clause receives a scoped resumption
+binder whose multiplicity follows the effect qualifier.
 
-The current `Ty` only has type-level constructors. `Expr` has 60 constructors including value-level ones (`Function`, `Statements`, `IfThenElse`, etc.). Do we need unification cases for all of them?
+After typing, an effect analysis chooses among:
 
-**No.** Unification only runs on **type-level expressions**. Value-level constructors like `Function`, `Statements`, `ArrayLit` will never appear in type position during normal type checking. If they do (e.g., in dependent types where a value appears at type level), they're handled by normalization first.
+- direct calls for fully known target handlers;
+- local jumps/state machines for non-escaping affine handlers;
+- selective CPS for general resumptions;
+- runtime handler frames where dynamic handling remains necessary.
 
-The unification function needs cases for:
-- `Meta` — binding
-- `Id` — name equality
-- `Pi`, `Sigma` — structural with alpha-renaming
-- `App` — head + args
-- `U` — level comparison
-- `Lit` — equality (for type-level literals)
-- `RowEmpty`, `RowExtend` — row unification
-- `EffType` — structural
-- `RecordType` — desugar to row, then unify
-- `NTuple` — desugar to sigma chain
-- Catch-all for value-level constructors: normalize first, then compare
+All choices preserve deep-handler semantics. The backend may not silently switch
+to shallow handling.
 
-That's ~15 cases vs the current ~40 cases on `Ty` (because many `Ty` cases were redundant distinctions like `TCon` vs `TRigid` vs `TForall` that all become just `Id` or `Pi`).
+## 15. Classes and Methods
 
-### 7.2 Normalization Before Unification
+Class values use nominal `ClassId` identity in Stage-R. Field projection and
+method dispatch refer to stable field/method IDs, not source strings. Override
+checking resolves one canonical virtual slot. `Self` is elaborated relative to
+the class binder and method receiver.
 
-The current two-phase approach stays:
-```haskell
-unify :: Expr -> Expr -> TC ()
-unify t1 t2 = do
-    t1' <- applySubst t1
-    t2' <- applySubst t2
-    unify' t1' t2' `catchTC` \_ -> do
-        -- Normalize (evaluate type-level functions) and retry
-        env <- getCompilerEnv
-        let t1n = normalize env t1'
-            t2n = normalize env t2'
-        unify' t1n t2n
-```
+The same typed method contract can lower to:
 
-But now `normalize` works on `Expr` directly — no `tyToCLM`/`clmToTy` round-trip needed. It can evaluate `App (Id "add") [Lit (LInt 2), Lit (LInt 3)]` → `Lit (LInt 5)` at the type level.
+- a native/managed virtual method;
+- a JavaScript/TypeScript class method;
+- a C++ class method;
+- a portable object layout and dispatch table;
+- a closed-world tag switch in the bytecode/native runtime.
 
----
+The selected representation is a target concern. Public nominal identity,
+subtyping, method types, visibility, and effects are not.
 
-## 8. Type Annotation Propagation
+## 16. Laziness
 
-### 8.1 The Goal
+`~expr` has already desugared to `delay`; Stage-R records `EDelay` and `EForce`.
+Demand analysis may remove redundant thunks or forces only when it preserves
+observable effects, exception memoization, sharing, and termination behavior.
 
-After type checking, every binding in the AST has a known type. This information must be available to:
-- Monomorphization pass (to resolve implicit dispatch)
-- CLM conversion (to annotate CLM nodes)
-- LLVM backend (to generate correct native types)
+The runtime core needs a thunk operation with states equivalent to unevaluated,
+evaluating, evaluated, and failed. Multithreaded targets add atomic ownership and
+waiter coordination without changing the Stage-R type.
 
-### 8.2 Approach: Annotated Environment
+## 17. Target Planning Boundary
 
-After Pass 3, store inferred types back into the `Environment`:
+Placement clauses and module defaults elaborate to metadata attached to
+canonical declarations, not term-level target switches. After Stage-R closes,
+the target planner:
 
-```haskell
-data Environment = Environment {
-    -- ... existing fields ...
-    , inferredTypes :: HashMap Name Expr   -- NEW: name → inferred type (fully resolved)
-}
-```
+1. infers capability/effect/representation requirements;
+2. enumerates permitted target profiles and live-discovery paths;
+3. selects target implementation refinements for canonical IDs;
+4. partitions the call graph into target regions;
+5. inserts explicit transfer and residence operations;
+6. builds fallback paths only at legal replay boundaries;
+7. emits a typed `CompilationPlan` for backend lowering.
 
-At the end of `typeCheckPass`, apply the final substitution to all inferred types and persist them:
+Target variants are type-checked against the canonical elaborated contract.
+Their implementation IDs affect artifact identity but not the declaration's
+semantic ID.
 
-```haskell
-typeCheckPass = do
-    -- ... run type checking ...
-    -- Persist resolved types
-    let resolvedTypes = Map.map (applyFinalSubst finalSubst) allInferredTypes
-    modifyEnv $ \env -> env { inferredTypes = resolvedTypes }
-```
+## 18. Finalization Invariants
 
-### 8.3 CLM Type Annotations
+A declaration is ready to leave typed elaboration only if:
 
-`CLMExpr` gains an optional type annotation:
+1. all term, type, row, universe, and effect metavariables are solved or validly
+   generalized;
+2. all binders have stable IDs and complete metadata;
+3. every node has a checked type and source origin;
+4. Pi applications contain the accepted argument term;
+5. Sigma scope and escape checks have passed;
+6. all evidence obligations are resolved or explicit parameters;
+7. all subtype uses contain explicit coercions;
+8. all effect operations, handlers, repr conversions, delay, and force points are
+   explicit;
+9. no surface AST escape node remains;
+10. invalid or warning-only declarations are excluded from artifacts.
 
-```haskell
-data CLMExpr =
-    -- ... existing constructors ...
-    | CLMANNOT CLMExpr Expr   -- NEW: annotated expression with its inferred type
-```
+Assertions for these invariants should run in debug/test builds at every pass
+boundary.
 
-Or simpler: the CLM conversion pass consults `inferredTypes` when needed. The monomorphization pass uses it to resolve CLMIAP dispatch statically.
+## 19. Migration Strategy
 
----
+Migration should be incremental but one-way:
 
-## 9. Impact on Other Passes
+- introduce stable IDs and typed nodes alongside current structures;
+- convert one construct family at a time to closed Stage-R;
+- add invariant tests before routing code generation through it;
+- delete surface fallback handling for that family once parity passes;
+- keep backend behavior differential tests during each conversion;
+- reject new compiler features that bypass Stage-R.
 
-### 9.1 Pass 0 (Afterparse)
-
-No change. Works on `Expr`, doesn't touch types.
-
-### 9.2 Pass 1 (Environment Building)
-
-No change. Stores `Lambda` values with their source-level type annotations.
-
-### 9.3 Pass 2 (Case Optimization)
-
-No change. Works on `Expr`, doesn't touch types.
-
-### 9.4 Pass 3 (Type Checking) — REWRITTEN
-
-Major rewrite. Operates on `Expr` directly, no `Ty` conversion. Persists results to `inferredTypes` in `Environment`.
-
-### 9.5 Pass 3.5 (Monomorphization) — NEW
-
-New pass between type checking and CLM conversion. Uses `inferredTypes` to:
-1. Resolve `CLMIAP` dispatch statically
-2. Specialize intrinsic calls to direct operations
-3. Error on unresolvable polymorphic dispatch (for native backend)
-
-### 9.6 Pass 4 (CLM Conversion)
-
-Minor changes: consult `inferredTypes` when generating CLM. Can annotate CLM nodes with types for the backend.
-
-### 9.7 Pass 5+ (Backends)
-
-LLVM backend can use type annotations on CLM to:
-- Choose correct LIR types (i64 vs double vs ptr)
-- Generate specialized code instead of boxed everything
-
-### 9.8 Interpreter
-
-The interpreter uses the existing runtime dispatch path and is unaffected by the type checker rewrite. `CLMIAP` dispatch still works for interpreted execution.
-
----
-
-## 10. Migration Plan
-
-### Phase 1: Add New Constructors to Expr (small, safe)
-
-1. Add `Meta !Int`, `RowEmpty`, `RowExtend Name Expr Expr`, `Sigma (Maybe Name) Expr Expr` to `Expr`
-2. Change `U Int` to `U Level`
-3. Add `Binary` instances, update `traverseExpr`, update `traverseExprM`
-4. Add these to `ppr` (pretty printing)
-5. **All existing tests must still pass** — new constructors are additive
-
-### Phase 2: Rewrite Type Checker Core (the big one)
-
-1. Change `TCState.substitution` from `HashMap Int Ty` to `HashMap Int Expr`
-2. Delete `rowSubst` (merged into `substitution`)
-3. Change `TCEnv.varTypes` from `HashMap Name Ty` to `HashMap Name Expr`
-4. Rewrite `unify`/`unify'` to pattern-match on `Expr` instead of `Ty`
-5. Rewrite `applySubst` on `Expr`
-6. Rewrite `bind`, `occursIn` on `Expr`
-7. Rewrite `infer` to return `Expr` instead of `Ty`
-8. Rewrite `check` to take `Expr` instead of `Ty`
-9. Delete `exprToTy` entirely
-10. Delete `lamToTy` (inline the logic into `inferLambda`)
-11. Delete `tyToCLM`, `clmToTy` (no longer needed)
-12. Delete `data Ty` and `data Row`
-
-### Phase 3: Persist Type Information
-
-1. Add `inferredTypes :: HashMap Name Expr` to `Environment`
-2. At end of Pass 3, apply final substitution and store
-3. Update CLM conversion to consult inferred types
-4. Update cache serialization for new Environment field
-
-### Phase 4: Monomorphization Pass
-
-1. New pass between Pass 3 and Pass 4
-2. Uses `inferredTypes` to resolve implicit dispatch
-3. Rewrites `hasImplicit` applications to direct calls
-4. Enables LLVM backend to compile real tulam programs
-
-### Phase 5: Cleanup
-
-1. Remove `data Ty` from exports
-2. Remove all `Ty`-related pattern synonyms (`TArrow`, `TProd`)
-3. Update doc strings throughout
-4. Update CLAUDE.md and design docs
-
----
-
-## 11. What This Enables
-
-### 11.1 Monomorphization (Immediate Goal)
-
-With types persisted on every binding, the monomorphization pass can:
-- See that `x` has type `Int` → resolve `+(x, y)` to `add\0Int`
-- See that `f` returns `Bool` → resolve `show(f(x))` to `show\0Bool`
-- Propagate types through function calls using the inferred type map
-
-### 11.2 True Universe Polymorphism
-
-With `Expr` as the single representation, a function that works at any universe level is just a function that takes a `U level` argument. No separate handling needed.
-
-### 11.3 Type-Level Computation Without CLM Round-Trip
-
-Currently `normalizeTy` converts `Ty → CLMExpr`, evaluates, converts back. With unified `Expr`, type-level computation is just evaluation of `Expr` — the same evaluator works at all levels.
-
-### 11.4 Better Error Messages
-
-Types are `Expr`, which has `SourceInfo` tracking. Type errors can point to the exact source location of the conflicting type annotation.
-
-### 11.5 Correct CLM Type Annotations for Native Backend
-
-CLM nodes can carry `Expr` types. The LLVM backend reads these to generate correct native types (i64 for Int, double for Float64, ptr for heap objects) instead of defaulting everything to i64.
-
-### 11.6 Future: Full Dependent Types
-
-The unified representation is the correct foundation for:
-- Type-level pattern matching
-- Dependent elimination (match on value, refine type)
-- Inductive families
-- Universe polymorphic functions
-
-All of which require types and values to live in the same world.
-
----
-
-## Appendix A: Ty → Expr Mapping (Complete Reference)
-
-| Ty Constructor | Expr Replacement | Conversion Notes |
-|----------------|------------------|------------------|
-| `TVar n` | `Meta n` | Direct replacement |
-| `TRigid name` | `Id name` | Rigid vars are just identifiers in scope |
-| `TCon name` | `Id name` | Type constructors are just identifiers |
-| `TApp (TCon n) args` | `App (Id n) args` | Type application = function application |
-| `TPi mn a b` | `Pi mn a b` | 1:1 identical |
-| `TSigma mn a b` | `Sigma mn a b` | New constructor |
-| `TId t a b` | `App (Id "PropEq") [t, a, b]` | Encode as application |
-| `TForall n t` | `Pi (Just n) (U (LConst 0)) t` | Forall = Pi over Type |
-| `TRecord (REmpty)` | `RowEmpty` wrapped in context | Direct |
-| `TRecord (RExtend n t r)` | `RowExtend n t r` | Direct |
-| `TRecord (RVar v)` | `Meta v` | Row var = metavar |
-| `TRecord (RRigid n)` | `Id n` | Rigid row var = identifier |
-| `TEffect row ty` | `EffType row ty` | 1:1, row is now Expr |
-| `TU level` | `U level` | 1:1 with Level |
-| `TLevel` | `Id "Level"` | Or add dedicated constructor |
-| `TLit lit` | `Lit lit` | 1:1 identical |
-
-## Appendix B: Function Count Estimate
-
-| Category | Functions to Rewrite | Difficulty |
-|----------|---------------------|------------|
-| Unification (`unify`, `unify'`, etc.) | 5 | Medium — pattern cases change from Ty to Expr |
-| Substitution (`applySubst`, etc.) | 3 | Easy — mechanical replacement |
-| Occurs check | 2 | Easy — walk Expr instead of Ty |
-| Polymorphism (`instantiate`, `generalize`, etc.) | 5 | Medium — same logic, different types |
-| Variable substitution | 3 | Easy — use `traverseExpr` |
-| GADT refinement | 5 | Medium — depends on unification |
-| Bidirectional checking (`infer`, `check`) | 2 | Large — most cases, but logic unchanged |
-| Application (`inferApp`, `inferLambda`) | 2 | Medium |
-| Row operations | 3 | Easy — same algorithm on Expr rows |
-| Normalization | 2 | Medium — simplifies (no CLM round-trip) |
-| Environment/lookup | 3 | Easy — change Ty to Expr in maps |
-| Top-level / constraints | 3 | Easy |
-| **TOTAL** | **~38 functions** | ~2 days of focused work |
-
-Most functions are mechanical rewrites (same algorithm, different constructor names). The hard parts are `infer` (50+ cases) and `unify'` (~15 cases on Expr vs ~40 on Ty), but the logic is unchanged.
+Scheduling, phase ownership, and acceptance gates are defined only in
+[ImplementationPlan.md](ImplementationPlan.md).

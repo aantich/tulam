@@ -1,210 +1,283 @@
-# Core Language Design — Universe-Polymorphic CoC
+# Core Type Theory Design
 
-This document describes the core language enhancements for tulam's type system,
-covering Level polymorphism, GADT support, full Sigma/Pi types, and the path
-toward a self-hosting type checker.
+## 1. Scope
 
-## Architecture Summary
+This document refines the core calculus specified in
+[LanguageDesign.md](LanguageDesign.md). Surface spelling is owned by
+[LanguageReference.md](LanguageReference.md). Implementation status and phase
+ordering are owned by [ImplementationPlan.md](ImplementationPlan.md).
 
-tulam's core is built on two primitives: **tuples** (flat n-ary products) and
-**lambdas** (functions). At the CLM (Core List Machine) level, both sums and
-products are `CLMCON tag [fields]` — a flat n-tuple with a discriminating tag.
-There is no distinction between sums and products at the core level; the
-difference is purely surface syntax.
+The core is a cumulative Calculus of Constructions extended with:
 
-## Universe Hierarchy
+- flat dependent products/telescopes;
+- inductive families and GADTs;
+- explicit algebra/structure evidence;
+- nominal class types and explicit subtype coercions;
+- row-polymorphic effects and qualified continuations;
+- relevance and multiplicity annotations;
+- target-neutral representation and placement metadata.
 
-```
-Level = LConst Int | LVar Name | LSucc Level | LMax Level Level
+The theorem-proving experience is not a near-term priority, but type checking
+must remain logically coherent enough that equality, laws, and dependent
+programs cannot be justified by fabricated terms.
 
-U(0) = Type      -- types of values (Int, Bool, Maybe(Int))
-U(1) = Type1     -- types of type constructors (Maybe : Type -> Type)
-U(2) = Type2     -- kinds of kind constructors
+## 2. Universes
+
+```text
+Level ::= constant(n) | variable(name) | succ(Level) | max(Level,Level)
+Type  = U(0)
+Type1 = U(1)
 ...
-
-Cumulativity: U(n) ≤ U(m) when n ≤ m
 ```
 
-**Level polymorphism** (defined in `Surface.hs`):
-- `LConst n` — concrete level
-- `LVar name` — level variable (for universe-polymorphic definitions)
-- `LSucc l` — successor level
-- `LMax l1 l2` — maximum of two levels
-- Smart constructors `levelSucc`, `levelMax` normalize concrete levels eagerly
-- `levelLeq`, `levelEq` return `Maybe Bool` (Nothing when variables are involved)
-- `substLevel` substitutes level variables
+Formation rules use maximum levels:
 
-**Cumulativity in type checker** (`TypeCheck.hs`):
-- `unify' (TU l1) (TU l2)` succeeds when `levelLeq l1 l2 == Just True`
-- Functions defined at level 0 automatically work at type level (level 1)
+```text
+A : U(i)    B : U(j)
+--------------------
+(x:A) -> B : U(max(i,j))
 
-## Pi Types (Dependent Functions)
-
-```
-Pi (Maybe Name) Expr Expr
-
--- Non-dependent: Int -> Bool  ≡  Pi Nothing (Id "Int") (Id "Bool")
--- Dependent:     (n:Nat) -> Vec(a, n)  ≡  Pi (Just "n") (Id "Nat") (App (Id "Vec") [Id "a", Id "n"])
+A : U(i)    B : U(j)
+--------------------
+(x:A) * B : U(max(i,j))
 ```
 
-- Backward compat: `pattern ArrowType a b = Pi Nothing a b`
-- Type checker: `TPi (Maybe Name) Ty Ty` with proper shadowing in `substTyVar`
-- Alpha-renaming in unification: `TPi (Just n1)` vs `TPi (Just n2)` creates fresh rigid var
-- Dependent application: `inferApp (TPi (Just name) paramTy retTy)` substitutes bound var
+Universes are cumulative: `U(i) <= U(j)` when `i <= j`. Cumulativity is solved
+as a directed constraint. The unifier must not treat every pair of universe
+levels as symmetric equality.
 
-## Sigma Types (Dependent Pairs / Telescopes)
+Level variables are generalized and instantiated like other implicit binders,
+with a dedicated level constraint solver for `<=`, equality, successor, and
+maximum.
 
-```
-TSigma (Maybe Name) Ty Ty
+## 3. Core Binders
 
--- Non-dependent pair: (Int, Bool)  ≡  TSigma Nothing (TCon "Int") (TCon "Bool")
--- Dependent:          (x:Nat, Vec(a,x))  ≡  TSigma (Just "x") (TCon "Nat") (TApp ...)
-```
+Each binder carries:
 
-At runtime, tulam uses **flat n-tuples** (CLMCON with i-indexing), not nested
-binary pairs. This gives O(1) field access. The nested `TSigma` representation
-is only at the type level; it erases to flat tuples at CLM conversion.
-
-## GADT Support
-
-GADTs (Generalized Algebraic Data Types) allow constructors to specify return
-types more specific than the parent type:
-
-```
-type Vec(a:Type, n:Nat) =
-    VNil : Vec(a, Z)
-  + VCons * head:a * tail:Vec(a, n) : Vec(a, Succ(n));
+```text
+Binder
+  name          optional source name
+  type          domain expression
+  visibility    explicit | implicit
+  relevance     erased | retained
+  multiplicity  zero | one | affine | unrestricted
+  source        source information
 ```
 
-### Parser Support
-- `pConstructor` parses optional `: ReturnType` after constructor args
-- Constructor's `Lambda.lamType` stores the GADT-specific return type
-- Default (non-GADT) return type is the parent type applied to its params
+Binder names are irrelevant modulo alpha equivalence. Relevance controls
+runtime erasure; multiplicity controls legal variable use and continuation or
+resource duplication. Neither property is inferred from capitalization or
+ad-hoc `Type` checks after elaboration.
 
-### Type Checker Support
+## 4. Pi Types
 
-**Constructor inference** (`infer (ConTuple ...)`):
-1. Look up the parent sum type from the constructor's return type
-2. Instantiate type params with fresh unification variables
-3. Unify param types (with fresh vars) against actual arg types
-4. Return the instantiated GADT return type (now partially resolved)
+### 4.1 Formation and application
 
-**Pattern match refinement** (`gadtRefine` in `TypeCheck.hs`):
-1. Extract constructor tags from `ExpandedCase` pattern checks
-2. Look up the constructor and its parent sum type
-3. Instantiate parent's type params with fresh unification vars
-4. Convert the constructor's GADT return type using the fresh vars
-5. Unify the instantiated return type with the scrutinee's type
-6. Extract refinements: type param name → resolved type
-7. Apply refinements to `varTypes` in the branch body via `applyGADTRefinements`
+```text
+Gamma, x:A |- B : U(j)
+Gamma |- A : U(i)
+-----------------------------
+Gamma |- Pi(x:A).B : U(max(i,j))
 
-**Example**: Matching `VNil` against scrutinee `v : Vec(a, n)`:
-- VNil's return type: `Vec(a, Z)` (instantiated: `Vec(?0, Z)`)
-- Unify with `Vec(a, n)` → `?0 = a`, plus `Z` unified with `n`
-- Refinement: `n → Z` (applied in branch body)
-
-### Runtime
-No runtime overhead — pattern matching is pure tag comparison at CLM level.
-GADT refinement is entirely compile-time.
-
-## Type-Level Normalization
-
-`normalizeTy` in `TypeCheck.hs` evaluates type-level function applications using
-`evalCLMPure` from `CLM.hs`. This reuses the same evaluation logic as runtime
-(applyCLMLam, resolveCases), just without IO/effects.
-
-Key: `lambdaToCLMLam`/`exprToCLMTC` convert Surface AST to CLM on-the-fly during
-type checking (since clmLambdas don't exist yet at Pass 3).
-
-## Type Constructors as Type-Level Functions
-
-Parameterized types are registered as type-level lambdas in `topLambdas` during
-Pass 1 (environment building). For example:
-
-```
-type Maybe(a:Type) = Nothing + Just * val:a;
+Gamma |- f : Pi(x:A).B
+Gamma |- a : A
+------------------------
+Gamma |- f a : B[x := a]
 ```
 
-Registers `Maybe` as a lambda: `Maybe(a:Type) : Type = Maybe(a)` in topLambdas.
-This enables kind checking via `evalCLMPure`/`normalizeTy`.
+Substitution is capture avoiding and substitutes the elaborated argument term.
+Substituting `typeOf(a)` is incorrect whenever `B` depends on the value of `x`.
 
-## Algebraic Structure of Types
+### 4.2 Conversion checking
 
-At each universe level, types form a semiring:
-- `(+)` = coproduct/sum (disjoint union)
-- `(*)` = product/telescope (dependent pair)
-- `(→)` = exponential/Pi (dependent function)
-- `0` = Void (empty type)
-- `1` = Unit (singleton type)
+Application checks the argument against the normalized domain. If checking uses
+nominal subsumption, elaboration creates `Coerce(a, proof)` with the declared
+domain type; the codomain receives that coercion term. This gives an OOP body
+the expected static interface without violating dependency.
 
-## Self-Hosting Type Checker (Future)
+### 4.3 Implicit and erased Pi
 
-The long-term goal is to express the type checker as a tulam program itself.
-This requires:
-- `Ty(l:Level) : U(l+1)` — universe-indexed type representation
-- `Expr : Type` — expression representation as a tulam data type
-- Quote/reflect mechanism between meta-level and object-level
-- Full evaluation of type-level functions at arbitrary universe levels (already working via `evalCLMPure`)
+`forall` and structure requirements elaborate to implicit Pi binders. Type,
+level, proof, and compile-time evidence binders are erased only when relevance
+analysis proves no runtime component remains. A structure dictionary containing
+runtime methods is retained even if supplied implicitly.
 
----
+## 5. Sigma Types and Telescopes
 
-## Design Notes: Future Enhancements
+### 5.1 Formation and introduction
 
-### Positivity Checking (Planned)
+```text
+Gamma |- A : U(i)
+Gamma, x:A |- B : U(j)
+--------------------------------
+Gamma |- Sigma(x:A).B : U(max(i,j))
 
-**Purpose**: Ensure inductive type definitions are well-founded by checking that
-the type being defined only appears in strictly positive positions in constructor
-arguments.
-
-**Why needed**: Without positivity checking, one can define non-terminating types:
-```
-type Bad = MkBad(f: Bad -> Bool);  // 'Bad' in negative position
+Gamma |- a : A
+Gamma |- b : B[x := a]
+--------------------------------
+Gamma |- {a,b} : Sigma(x:A).B
 ```
 
-**Approach**: During Pass 1 (environment building), after parsing a sum type,
-check each constructor's parameter types. The type being defined must NOT appear:
-- As the domain of a function type (negative position)
-- Under an odd number of function arrows
+### 5.2 Elimination
 
-**Implementation plan**:
-1. Add `checkPositivity :: Name -> [Lambda] -> Either String ()` in Pipeline.hs
-2. Walk each constructor param type, tracking polarity (positive/negative)
-3. Report error if the type name appears in negative position
-4. Can be a warning initially (consistent with permissive mode)
+For `p : Sigma(x:A).B`:
 
-### Termination Checking (Planned)
-
-**Purpose**: Ensure recursive functions terminate, which is required for a
-consistent type theory (otherwise `U(n)` doesn't mean what it should).
-
-**Why needed**: Without termination checking, any type can be inhabited:
-```
-function loop() : Void = loop();  // non-terminating, inhabits Void
+```text
+fst(p) : A
+snd(p) : B[x := fst(p)]
 ```
 
-**Approach**: Structural recursion checking — verify that recursive calls are
-made on structurally smaller arguments.
+A flat telescope generalizes this rule: projection `i` substitutes all earlier
+projections into field `i`'s declared type.
 
-**Implementation plan**:
-1. During type checking (Pass 3), identify recursive functions
-2. For each recursive call, check that at least one argument is structurally
-   decreasing (a subterm of the corresponding parameter)
-3. Use the constructor structure: matching `Succ(n)` then calling `f(n)` is
-   structurally decreasing
-4. Can be a warning initially; strict mode makes it fatal
-5. Advanced: sized types or well-founded recursion for more expressiveness
+### 5.3 Existentials
 
-### Explicit Level Polymorphism (Planned — Option C)
+Existential introduction checks a witness and payload against a Sigma type, then
+hides the witness in the resulting interface. Elimination creates a fresh rigid
+skolem and rejects any result type or retained value in which that skolem
+escapes.
 
-**Purpose**: Allow functions to be explicitly polymorphic over universe levels.
+Runtime representation is flat. Erased witnesses occupy no field. Retained
+witnesses, runtime evidence, and values remain ordinary fields with stable
+indices after erasure/layout planning.
 
-```
-function id[l:Level](a:U(l), x:a) : a = x;
-```
+## 6. Inductive Types and GADTs
 
-**Implementation plan**:
-1. Add `TLevel` constructor to Ty (done)
-2. Add `LVar` to Level (done)
-3. Parse level parameters in function signatures (surface language change)
-4. Instantiate level variables during type application
-5. Level constraint solving during unification
+An inductive declaration registers:
+
+- a type constructor and universe;
+- constructor Pi types;
+- constructor result types;
+- positivity information;
+- runtime tags and retained field telescope.
+
+A GADT constructor has a result more specific than the family head. Pattern
+checking unifies the constructor result with the scrutinee type under fresh
+family parameters and introduces the resulting equalities into that branch.
+Refinements are branch-local and cannot leak through unresolved metavariables.
+
+Strict positivity is mandatory for types used in compile-time normalization or
+logical evidence. Negative occurrences are compile errors.
+
+## 7. Equality
+
+### 7.1 Definitional equality
+
+The conversion checker compares weak-head-normalized forms and recursively
+normalizes only as needed. Supported reductions include:
+
+- beta reduction;
+- known telescope projection;
+- constructor/match iota reduction;
+- total type-level function unfolding;
+- evidence projection;
+- approved primitive type-level computation.
+
+Effects, unrestricted recursion, foreign calls, target discovery, and runtime
+availability are never evaluated during conversion.
+
+### 7.2 Propositional equality
+
+Identity/equality is an indexed inductive family with a reflexivity constructor.
+`Refl` checks only when both endpoints are definitionally equal after expected
+type propagation. Laws do not receive reflexivity automatically.
+
+### 7.3 Normalization boundary
+
+The compiler marks definitions eligible for type-level reduction after
+termination and effect checks. Runtime functions remain callable from terms but
+opaque to conversion unless separately proved total.
+
+## 8. Evidence and Coherence
+
+Structure constraints elaborate to typed evidence variables. Instance search
+solves an obligation by building an evidence term. Search considers lexical
+scope, named selections, target overlay, and requirements deterministically.
+
+Resolution failure and ambiguity are errors. Evidence is normalized only where
+total. Target-specific evidence must check against the same structure type as
+the canonical instance.
+
+Morphism endpoints do not trigger unrestricted search for composed paths.
+Composition is an ordinary evidence-producing function or target route planner
+with explicit coherence/cost policy.
+
+## 9. Effects in Core
+
+The result of effectful computation carries a normalized row. Operations become
+typed effect requests. Handlers bind operation arguments and an explicit
+continuation whose multiplicity reflects `Abort`, `Linear`, `Affine`, or `Many`.
+
+Handler typing removes one effect label and unions the handler's own effects.
+Deep handling is represented semantically even if a backend specializes the
+handler into direct calls.
+
+## 10. Classes and Coercions
+
+Class types are nominal constants with declared parent edges. A subtype proof
+is an explicit typed coercion in elaborated core. Method calls carry static
+method identity and dynamic receiver information; optimization may devirtualize
+only when class analysis proves the target.
+
+`Self` is elaborated relative to the class/method binder. It is not replaced by
+the class name before override checking, because inherited methods need dynamic
+self typing.
+
+## 11. Evaluation and Erasure
+
+Core evaluation is strict except for explicit suspension nodes/types. Erasure
+removes:
+
+- universe and level arguments;
+- erased type indices;
+- proof fields and arguments proven irrelevant;
+- compile-time-only evidence;
+- placement policy values already consumed by planning.
+
+Erasure must preserve field indexing by producing an explicit layout map from
+typed telescope positions to runtime positions. Backends do not repeat erasure
+heuristics independently.
+
+## 12. Elaboration Contract
+
+The elaborator produces a typed IR with no unresolved surface shortcuts for
+reachable code. Every node carries or can recover:
+
+- its checked type and effect row;
+- source span;
+- resolved declaration identity;
+- explicit implicit/evidence arguments;
+- explicit coercions;
+- relevance and multiplicity;
+- normalized target-neutral call kind;
+- representation/transfer boundaries where semantically requested.
+
+Fallback `ESurface` nodes are permitted only for declarations proven unreachable
+or syntax erased before all backends. A reachable fallback is a compiler error.
+
+## 13. Termination and Runtime Recursion
+
+Termination is required for definitions unfolded by conversion, proofs used for
+sound optimization, and compile-time derivation. Structural recursion is the
+first accepted method; well-founded recursion and sized types may extend it.
+
+Runtime code may use general recursion. Its type records effects/divergence as
+required by the effect design, and the normalizer treats it as opaque.
+
+## 14. Backend Contract
+
+Backends consume erased, typed, target-planned IR. They must agree on:
+
+- constructor tags and retained field layout;
+- closure environment layout;
+- class identity and dispatch behavior;
+- effect operation and continuation ABI;
+- lazy state-machine behavior;
+- primitive and representation semantics;
+- exception/failure boundaries;
+- integer width and overflow contract;
+- target artifact semantic identity.
+
+Backend inability to lower a reachable well-typed construct is an explicit
+unsupported-target diagnostic, never silent `Unit`, empty code, or an arbitrary
+placeholder value.

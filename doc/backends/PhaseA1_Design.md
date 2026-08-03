@@ -1,5 +1,11 @@
 # Phase A.1: LLVM Backend Foundation — Detailed Implementation Design
 
+> Historical foundation record. This document explains the original LLVM
+> bootstrap and may show superseded intermediate representations. Current
+> surface syntax, typed elaboration, runtime architecture, and implementation
+> order are defined by `../LanguageReference.md`, `../UnifiedTypeDesign.md`,
+> `LLVMBackendDesign.md`, and `../ImplementationPlan.md`.
+
 ## Table of Contents
 
 1. [Scope & Goals](#1-scope--goals)
@@ -137,11 +143,17 @@ The runtime is written in **C++** rather than C. This is a deliberate choice dri
 
 **Why C++ for the RTS:**
 
-1. **tulam classes map 1:1 to target classes** (per `doc/ClassDesign.md`). On the native target, that means C++ classes. A C++ RTS gives us vtable-compatible object layouts, so tulam classes can directly subclass extern C++ classes (and vice versa).
+1. **tulam classes can map to target-native classes** when the selected provider
+   and ABI can preserve the canonical class contract. A C++ RTS makes native
+   layout, vtable, RTTI, and adapter experiments possible without requiring
+   every portable class to expose a C++ ABI.
 2. **C interop is free** — `extern "C"` blocks expose all allocation/RC/intrinsic functions with C calling conventions. LLVM IR calls these with zero overhead. We get both C and C++ interop.
-3. **Exception infrastructure** — tulam's `error`/`panic` can map to C++ exceptions, enabling proper stack unwinding and RAII-based cleanup (important for Perceus RC drop operations in later phases).
+3. **Exception infrastructure** — declared tulam failure effects can map at a
+   checked target boundary to C++ exceptions, enabling stack unwinding and
+   RAII-based cleanup where that handler strategy is selected.
 4. **Standard library access** — `std::string`, `std::vector`, `std::unordered_map` available in the RTS for internal bookkeeping without reinventing them.
-5. **Future extern class support** — when tulam code does `import SomeLib target native`, the extern class metadata resolution can directly `#include` C++ headers and use `typeid`/RTTI.
+5. **Foreign class metadata** — a target import can resolve C++ headers and use
+   `typeid`/RTTI behind generated canonical class adapters.
 
 **What stays `extern "C"`** (called from LLVM IR):
 
@@ -689,7 +701,8 @@ tulam's class system maps 1:1 to target platform classes (see `doc/ClassDesign.m
 2. **C interop for free** — all functions callable from LLVM IR are declared `extern "C"` (no name mangling, C ABI). The C++ features are used *internally* within the RTS.
 3. **Exception infrastructure** — `error`/`panic` map to C++ exceptions, enabling proper stack unwinding. Critical for Perceus RC drop operations in later phases.
 4. **Standard library in the RTS** — `std::string`, `std::unordered_map`, `std::vector` available for internal bookkeeping without reinventing.
-5. **RTTI for class hierarchy** — `typeid`/`dynamic_cast` available for extern class metadata resolution and safe downcasts.
+5. **RTTI for class hierarchy** — `typeid`/`dynamic_cast` available behind
+   foreign class metadata adapters and checked downcasts.
 6. **Namespace isolation** — RTS internals live in `namespace tlm`, preventing symbol collisions.
 
 ### 6.2 Object Header and Types

@@ -313,8 +313,9 @@ Refl is the sole constructor, and can only be constructed when both
 indices are definitionally equal: Refl : PropEq(a, x, x).
 
 
-Used by the `law` keyword: `law name(params) = lhs === rhs` desugars to
-a function returning `PropEq(_, lhs, rhs) = Refl`.
+A `law` may state a `PropEq` proposition, but declaring a law does not construct
+`Refl`. Proof, test, trust, and compiler-validation status are recorded
+separately; `Refl` is accepted only for definitional equality.
 
 **Parameters:**
 
@@ -2038,6 +2039,5 @@ Layer order:
 10. SIMD         — vector types and lane operations
 11. Repr         — representation mappings
 12. Str          — UTF-8 string type
-
 
 

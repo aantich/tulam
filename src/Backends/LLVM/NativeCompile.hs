@@ -23,11 +23,12 @@ import System.Exit (ExitCode(..))
 import System.Directory (doesFileExist)
 
 import Surface (Name, Lambda(..), Var(..), Expr(..))
-import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLevel(..), CurrentFlags(..))
+import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLevel(..), CurrentFlags(..), ClassMeta(..))
 import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), buildCompilationPlan)
 import Backends.LLVM.LIR
 import CLM (CLMLam(..), CLMExpr(..))
+import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
 import Backends.LLVM.CLMToLIR (lowerFunction, buildExternMap,
                                 surfaceTypeToLType, surfaceRetTypeToLType,
                                 ExternMap, externDeclarations,
@@ -61,6 +62,9 @@ defaultNativeConfig = NativeConfig
 
 -- | Compile tulam functions to a native binary (or LLVM IR).
 compileNative :: Environment -> InterpreterState -> NativeConfig -> [Name] -> IO CompileResult
+compileNative _env state _config _funcNames
+    | Just reason <- compilationBlocked state =
+        return $ CompileError $ "Compilation blocked after strict front-end failure: " ++ reason
 compileNative env state config funcNames = do
     -- Check target declarations are loaded
     case Map.lookup "native" (targetExterns env) of
@@ -71,29 +75,41 @@ compileNative env state config funcNames = do
             let flags = currentFlags state
                 plan = buildCompilationPlan (debugTrace flags) funcNames "native"
                          (monomorphLevel flags) (specLevel flags) env state
+            if not (Prelude.null (cpStageRIssues plan))
+                then return $ CompileError $ "Typed IR boundary failed:\n"
+                    ++ unlines (map ("  - " ++) (cpStageRIssues plan))
+                else compilePlan plan allTexterns
+  where
+    compilePlan plan allTexterns = do
             -- Include non-intrinsic instance functions (MonoFull rewrites
             -- implicit-param calls to direct instance function references)
-            let compilableInsts = Map.filter (\l -> body l /= Intrinsic) (cpInstances plan)
+            let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
             let compilable = Map.union (cpFunctions plan) compilableInsts
             if Map.null compilable
                 then return $ CompileError
                     "No compilable functions found. Check that the function exists and has concrete types."
                 else do
                     -- Step 2: Convert plan functions to CLM
-                    let clmFuncs = Map.map (lambdaToCLMLambda env) compilable
+                    let classPlan = buildClassDispatchPlan env
+                    let clmFuncs = Map.union
+                            (Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable)
+                            (cdpFunctions classPlan)
 
                     -- Step 3: Build ExternMap from ONLY needed externs
-                    let neededTexterns = Map.filterWithKey
-                            (\k _ -> HSet.member k (cpExternRefs plan)) allTexterns
+                    let neededTexterns = if Map.null (cdpFunctions classPlan)
+                            then Map.filterWithKey
+                                (\k _ -> HSet.member k (cpExternRefs plan)) allTexterns
+                            else allTexterns
                     let extMap = buildExternMap neededTexterns
 
                     -- Step 4: Build function type map from Lambda signatures
+                    let allSignatures = Map.union compilable (cdpSignatures classPlan)
                     let funcTypeMap = Map.fromList
                             [(n, ( "tulam_" ++ sanitizeName n
                                  , map (surfaceTypeToLType . typ)
                                        (filter (not . isImplicitVar) (params lam))
                                  , surfaceRetTypeToLType (lamType lam)
-                                 )) | (n, lam) <- Map.toList compilable]
+                                 )) | (n, lam) <- Map.toList allSignatures]
 
                     -- Detect nullary-as-null tags using type-aware analysis.
                     -- A constructor is null-eligible only if:
@@ -104,9 +120,16 @@ compileNative env state config funcNames = do
                     -- having all constructors as null (indistinguishable).
                     let globalNullary = computeNullaryAsNull env
 
+                    -- Phase N8: extract (tag, fieldCount) for every class so
+                    -- CLMNEW can allocate objects with correct tag + size.
+                    let classMeta = Map.fromList
+                            [ (cname, (cmTag cm, length (cmAllFields cm)))
+                            | (cname, cm) <- Map.toList (classDecls env)
+                            ]
+
                     -- Step 5: Lower CLM → LIR (with per-function error reporting)
                     results <- mapM (\(n, clm) -> do
-                        r <- lowerFunction n clm funcTypeMap extMap globalNullary
+                        r <- lowerFunction n clm funcTypeMap extMap globalNullary classMeta
                         case r of
                             Left (LowerError err) -> return $ Left $ LowerError $
                                 "in function '" ++ n ++ "': " ++ err
@@ -138,6 +161,9 @@ compileNative env state config funcNames = do
                             if ncEmitIR config
                                 then return $ CompileIR llvmIR
                                 else compileWithClang config llvmIR
+
+    isRuntimeInstance lam = body lam /= Intrinsic
+        && body lam /= Derive && body lam /= UNDEFINED
 
 -- | Compute nullary-as-null tags using type-aware analysis from Environment.
 -- Groups constructors by their type name, then determines which (if any)

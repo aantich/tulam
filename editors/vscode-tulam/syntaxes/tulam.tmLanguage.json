@@ -6,23 +6,30 @@
     { "include": "#comments" },
     { "include": "#strings" },
     { "include": "#numbers" },
-    { "include": "#type-declaration" },
-    { "include": "#record-declaration" },
-    { "include": "#primitive-declaration" },
-    { "include": "#repr-declaration" },
-    { "include": "#function-declaration" },
-    { "include": "#action-declaration" },
-    { "include": "#structure-declaration" },
-    { "include": "#instance-declaration" },
-    { "include": "#law-declaration" },
     { "include": "#module-declaration" },
     { "include": "#import-declaration" },
-    { "include": "#module-keywords" },
+    { "include": "#default-target-declaration" },
+    { "include": "#target-declaration" },
+    { "include": "#type-declaration" },
+    { "include": "#primitive-declaration" },
+    { "include": "#repr-declaration" },
+    { "include": "#class-declaration" },
+    { "include": "#effect-declaration" },
+    { "include": "#handler-declaration" },
+    { "include": "#structure-declaration" },
+    { "include": "#instance-declaration" },
+    { "include": "#function-declaration" },
+    { "include": "#action-declaration" },
+    { "include": "#value-declaration" },
+    { "include": "#law-declaration" },
+    { "include": "#fixity-declaration" },
+    { "include": "#placement-clause" },
+    { "include": "#scoped-bindings" },
     { "include": "#keywords" },
     { "include": "#operators" },
     { "include": "#universe-types" },
     { "include": "#type-names" },
-    { "include": "#primitive-calls" },
+    { "include": "#legacy-compiler-bindings" },
     { "include": "#identifiers" },
     { "include": "#punctuation" }
   ],
@@ -49,17 +56,20 @@
           "patterns": [
             {
               "name": "constant.character.escape.tulam",
-              "match": "\\\\[nrt\\\\\"0]"
+              "match": "\\\\(?:[nrt0\\\\\"']|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
             }
           ]
         },
         {
           "name": "string.quoted.single.tulam",
-          "match": "'[^'\\\\]'"
-        },
-        {
-          "name": "string.quoted.single.escape.tulam",
-          "match": "'\\\\[nrt\\\\']'"
+          "begin": "'",
+          "end": "'",
+          "patterns": [
+            {
+              "name": "constant.character.escape.tulam",
+              "match": "\\\\(?:[nrt0\\\\\"']|x[0-9A-Fa-f]{2}|u\\{[0-9A-Fa-f]+\\})"
+            }
+          ]
         }
       ]
     },
@@ -67,11 +77,7 @@
       "patterns": [
         {
           "name": "constant.numeric.float.tulam",
-          "match": "\\b[0-9]+\\.[0-9]+\\b"
-        },
-        {
-          "name": "constant.numeric.hex.tulam",
-          "match": "\\b0[xX][0-9a-fA-F]+\\b"
+          "match": "\\b(?:[0-9]+\\.[0-9]+|[0-9]+[eE][+-]?[0-9]+|[0-9]+\\.[0-9]+[eE][+-]?[0-9]+)\\b"
         },
         {
           "name": "constant.numeric.integer.tulam",
@@ -79,120 +85,10 @@
         }
       ]
     },
-    "type-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(type)\\s+([A-Z][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.type.tulam" },
-            "2": { "name": "entity.name.type.tulam" }
-          }
-        }
-      ]
-    },
-    "record-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(record)\\s+([A-Z][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.record.tulam" },
-            "2": { "name": "entity.name.type.tulam" }
-          }
-        }
-      ]
-    },
-    "primitive-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(primitive)\\s+([A-Z][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.primitive.tulam" },
-            "2": { "name": "entity.name.type.tulam" }
-          }
-        }
-      ]
-    },
-    "repr-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(repr)\\s+([A-Z][a-zA-Z0-9_']*)\\s+(as)\\s+([A-Z][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.repr.tulam" },
-            "2": { "name": "entity.name.type.tulam" },
-            "3": { "name": "keyword.operator.as.tulam" },
-            "4": { "name": "entity.name.type.tulam" }
-          }
-        }
-      ]
-    },
-    "function-declaration": {
-      "patterns": [
-        {
-          "comment": "function with operator name in parens: function (+)(x, y)",
-          "match": "\\b(function)\\s+(\\([^)]+\\))",
-          "captures": {
-            "1": { "name": "keyword.declaration.function.tulam" },
-            "2": { "name": "entity.name.function.operator.tulam" }
-          }
-        },
-        {
-          "comment": "function with regular name: function foo(x, y)",
-          "match": "\\b(function)\\s+([a-zA-Z_][a-zA-Z0-9_'#]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.function.tulam" },
-            "2": { "name": "entity.name.function.tulam" }
-          }
-        }
-      ]
-    },
-    "action-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(action)\\s+([a-zA-Z_][a-zA-Z0-9_'#]*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.action.tulam" },
-            "2": { "name": "entity.name.function.tulam" }
-          }
-        }
-      ]
-    },
-    "structure-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(structure|algebra|trait|morphism|bridge)\\s+([A-Z][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.structure.tulam" },
-            "2": { "name": "entity.name.type.structure.tulam" }
-          }
-        }
-      ]
-    },
-    "instance-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(instance)\\s+([A-Z][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.instance.tulam" },
-            "2": { "name": "entity.name.type.tulam" }
-          }
-        }
-      ]
-    },
-    "law-declaration": {
-      "patterns": [
-        {
-          "match": "\\b(law)\\s+([a-zA-Z_][a-zA-Z0-9_']*)",
-          "captures": {
-            "1": { "name": "keyword.declaration.law.tulam" },
-            "2": { "name": "entity.name.function.law.tulam" }
-          }
-        }
-      ]
-    },
     "module-declaration": {
       "patterns": [
         {
-          "match": "\\b(module)\\s+([A-Z][a-zA-Z0-9_'.]*)",
+          "match": "\\b(module)\\s+([A-Z][A-Za-z0-9_']*(?:\\.[A-Z][A-Za-z0-9_']*)*)",
           "captures": {
             "1": { "name": "keyword.declaration.module.tulam" },
             "2": { "name": "entity.name.namespace.tulam" }
@@ -203,7 +99,7 @@
     "import-declaration": {
       "patterns": [
         {
-          "match": "\\b(import)\\s+([A-Z][a-zA-Z0-9_'.]*)",
+          "match": "\\b(import)\\s+([A-Z][A-Za-z0-9_']*(?:\\.[A-Z][A-Za-z0-9_']*)*)",
           "captures": {
             "1": { "name": "keyword.control.import.tulam" },
             "2": { "name": "entity.name.namespace.tulam" }
@@ -211,35 +107,240 @@
         }
       ]
     },
-    "module-keywords": {
+    "default-target-declaration": {
       "patterns": [
         {
-          "name": "keyword.control.module.tulam",
-          "match": "\\b(open|export|private|opaque|hiding|target|extern)\\b"
+          "match": "\\b(default)\\s+(target)\\b",
+          "captures": {
+            "1": { "name": "keyword.declaration.default.tulam" },
+            "2": { "name": "keyword.declaration.target.tulam" }
+          }
+        }
+      ]
+    },
+    "target-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(target)\\s+([A-Za-z_][A-Za-z0-9_'.]*)\\s*(?=\\{)",
+          "captures": {
+            "1": { "name": "keyword.declaration.target.tulam" },
+            "2": { "name": "entity.name.type.target.tulam" }
+          }
+        }
+      ]
+    },
+    "type-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(type)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.type.tulam" },
+            "2": { "name": "entity.name.type.tulam" }
+          }
+        }
+      ]
+    },
+    "primitive-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(primitive)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.primitive.tulam" },
+            "2": { "name": "entity.name.type.tulam" }
+          }
+        }
+      ]
+    },
+    "repr-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(repr)\\s+([A-Z][A-Za-z0-9_']*)[^;=\\n]*?\\s+(as)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.repr.tulam" },
+            "2": { "name": "entity.name.type.tulam" },
+            "3": { "name": "keyword.operator.representation.tulam" },
+            "4": { "name": "entity.name.type.tulam" }
+          }
+        }
+      ]
+    },
+    "class-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(?:(abstract|sealed)\\s+)?(class)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "storage.modifier.class.tulam" },
+            "2": { "name": "keyword.declaration.class.tulam" },
+            "3": { "name": "entity.name.type.class.tulam" }
+          }
+        }
+      ]
+    },
+    "effect-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(effect)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.effect.tulam" },
+            "2": { "name": "entity.name.type.effect.tulam" }
+          }
+        }
+      ]
+    },
+    "handler-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(handler)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.handler.tulam" },
+            "2": { "name": "entity.name.type.handler.tulam" }
+          }
+        }
+      ]
+    },
+    "structure-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(structure|algebra|trait|morphism|bridge)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.structure.tulam" },
+            "2": { "name": "entity.name.type.structure.tulam" }
+          }
+        }
+      ]
+    },
+    "instance-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(instance)\\s+([A-Z][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.instance.tulam" },
+            "2": { "name": "entity.name.type.structure.tulam" }
+          }
+        }
+      ]
+    },
+    "function-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(function)\\s+(\\([^()\\s]+\\))",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.tulam" },
+            "2": { "name": "entity.name.function.operator.tulam" }
+          }
+        },
+        {
+          "match": "\\b(function)\\s+([a-z_][A-Za-z0-9_'#]*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.function.tulam" },
+            "2": { "name": "entity.name.function.tulam" }
+          }
+        }
+      ]
+    },
+    "action-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(action)\\s+([a-z_][A-Za-z0-9_'#]*)\\s*(?=\\()",
+          "captures": {
+            "1": { "name": "keyword.declaration.action.tulam" },
+            "2": { "name": "entity.name.function.tulam" }
+          }
+        }
+      ]
+    },
+    "value-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(value)\\s+([a-z_][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.value.tulam" },
+            "2": { "name": "entity.name.variable.tulam" }
+          }
+        }
+      ]
+    },
+    "law-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(law)\\s+([a-z_][A-Za-z0-9_']*)",
+          "captures": {
+            "1": { "name": "keyword.declaration.law.tulam" },
+            "2": { "name": "entity.name.function.law.tulam" }
+          }
+        }
+      ]
+    },
+    "fixity-declaration": {
+      "patterns": [
+        {
+          "match": "\\b(infixl|infixr|infix)\\s+([0-9])",
+          "captures": {
+            "1": { "name": "keyword.declaration.fixity.tulam" },
+            "2": { "name": "constant.numeric.integer.tulam" }
+          }
+        }
+      ]
+    },
+    "placement-clause": {
+      "patterns": [
+        {
+          "comment": "on is contextual and highlighted only when followed by declaration metadata before = or ;",
+          "name": "keyword.other.placement.tulam",
+          "match": "\\b(on)\\b(?=\\s+[^;=\\n]+(?:=|;|$))"
+        }
+      ]
+    },
+    "scoped-bindings": {
+      "patterns": [
+        {
+          "comment": "resume is a handler-scoped function binding, not a reserved keyword",
+          "name": "support.function.resumption.tulam",
+          "match": "\\bresume\\b(?=\\s*\\()"
         }
       ]
     },
     "keywords": {
       "patterns": [
         {
-          "name": "keyword.control.tulam",
-          "match": "\\b(if|then|else|let|in|where|match)\\b"
+          "name": "keyword.control.conditional.tulam",
+          "match": "\\b(if|then|else|match)\\b"
+        },
+        {
+          "name": "keyword.control.binding.tulam",
+          "match": "\\b(let|in|where|unpack)\\b"
+        },
+        {
+          "name": "keyword.control.effect.tulam",
+          "match": "\\b(handle|handler|effect|action|with)\\b"
         },
         {
           "name": "keyword.declaration.tulam",
-          "match": "\\b(primitive|intrinsic|repr|default|invariant|value)\\b"
+          "match": "\\b(type|function|fn|value|primitive|intrinsic|repr|invariant|structure|algebra|trait|morphism|bridge|instance|law|class|target)\\b"
         },
         {
-          "name": "keyword.operator.cast.tulam",
-          "match": "\\b(as)\\b"
+          "name": "storage.modifier.tulam",
+          "match": "\\b(abstract|sealed|override|final|static|private|opaque|extern|derive|deriving|default)\\b"
         },
         {
-          "name": "keyword.other.tulam",
-          "match": "\\b(extends|requires)\\b"
+          "name": "keyword.control.module.tulam",
+          "match": "\\b(module|import|open|export|hiding)\\b"
+        },
+        {
+          "name": "keyword.operator.representation.tulam",
+          "match": "\\bas\\b"
+        },
+        {
+          "name": "keyword.other.relation.tulam",
+          "match": "\\b(extends|implements|requires|super)\\b"
         },
         {
           "name": "keyword.other.quantifier.tulam",
           "match": "\\b(forall|exists)\\b|[∀∃]"
+        },
+        {
+          "name": "keyword.declaration.fixity.tulam",
+          "match": "\\b(infixl|infixr|infix)\\b"
         }
       ]
     },
@@ -251,7 +352,11 @@
         },
         {
           "name": "keyword.operator.arrow.tulam",
-          "match": "->|=>|~>"
+          "match": "<-|->"
+        },
+        {
+          "name": "keyword.operator.lazy.tulam",
+          "match": "~"
         },
         {
           "name": "keyword.operator.spread.tulam",
@@ -263,19 +368,19 @@
         },
         {
           "name": "keyword.operator.comparison.tulam",
-          "match": "==|!=|<=|>=|<:|<(?!-)|>"
+          "match": "==|!=|<=|>=|<(?!-)|>"
         },
         {
           "name": "keyword.operator.arithmetic.tulam",
-          "match": "[+\\-*/]#?|%"
+          "match": "[+\\-*/%]#?"
         },
         {
           "name": "keyword.operator.pipe.tulam",
           "match": "\\|"
         },
         {
-          "name": "keyword.operator.misc.tulam",
-          "match": "\\?|\\\\|\\."
+          "name": "keyword.operator.access.tulam",
+          "match": "(?<!\\.)\\.(?!\\.)"
         }
       ]
     },
@@ -283,7 +388,7 @@
       "patterns": [
         {
           "name": "support.type.universe.tulam",
-          "match": "\\b(Type[0-9]*)\\b"
+          "match": "\\bType[0-9]*\\b"
         }
       ]
     },
@@ -291,15 +396,16 @@
       "patterns": [
         {
           "name": "entity.name.type.tulam",
-          "match": "\\b[A-Z][a-zA-Z0-9_']*\\b"
+          "match": "\\b[A-Z][A-Za-z0-9_']*\\b"
         }
       ]
     },
-    "primitive-calls": {
+    "legacy-compiler-bindings": {
       "patterns": [
         {
+          "comment": "A trailing # is accepted only for legacy/compiler bindings",
           "name": "support.function.primitive.tulam",
-          "match": "\\b[a-zA-Z_][a-zA-Z0-9_']*#\\b"
+          "match": "\\b[a-z_][A-Za-z0-9_']*#"
         }
       ]
     },
@@ -307,7 +413,7 @@
       "patterns": [
         {
           "name": "variable.other.tulam",
-          "match": "\\b[a-z_][a-zA-Z0-9_']*\\b"
+          "match": "\\b[a-z_][A-Za-z0-9_']*\\b"
         }
       ]
     },
@@ -324,6 +430,14 @@
         {
           "name": "punctuation.type-annotation.tulam",
           "match": ":"
+        },
+        {
+          "name": "punctuation.section.group.begin.tulam",
+          "match": "[({\\[]"
+        },
+        {
+          "name": "punctuation.section.group.end.tulam",
+          "match": "[)}\\]]"
         }
       ]
     }

@@ -1274,6 +1274,7 @@ pFactorBase = pIfThenElse          -- starts with reserved "if"
     <|> pHandleExpr                -- starts with reserved "handle"
     <|> pActionBlockExpr           -- starts with reserved "action"
     <|> pMatchExpr                 -- starts with reserved "match"
+    <|> (reserved "super" >> return (Id "super"))
     <|> try pRecordConstruct       -- uppercase identifier + braces
     <|> try pApp                   -- identifier/parens + parens (args)
     <|> try (parens pExpr)

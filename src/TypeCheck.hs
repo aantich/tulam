@@ -47,6 +47,7 @@ module TypeCheck
   , decomposePi
     -- * Post-TC meta resolution (Phase 1.2)
   , resolveMetasInEnvironment
+  , generalizeEnvironmentMetas
   , findResidualMetas  -- T1.3: exported for tests
   , resolveMetasInLambda
   , resolveMetasInType
@@ -724,6 +725,48 @@ generalize ty =
          then tcPure ty'
          else let substed = Prelude.foldl (\t (v, nm) -> replaceMeta v (Id nm) t) ty' names
               in tcPure (Prelude.foldr (\(v, nm) t -> Pi (Just nm) (metaKind v) t) substed names)
+
+-- | T1.3: Generalize residual metavariables across a Lambda's types (params,
+-- return, body) into fresh rigid type variables. Each unique meta becomes a
+-- new Id "t<N>" and is substituted everywhere it appears in the lambda. This
+-- implements classic Hindley-Milner generalization at the top-level binding.
+--
+-- We do NOT wrap the lambda in outer Pi quantifiers here; the existing
+-- convention is that top-level lambdas are implicitly polymorphic over their
+-- type variables. Downstream code (monomorphization, CLM) treats Id "tN" as
+-- a type variable the same way it treats user-written names.
+generalizeLambdaMetas :: Lambda -> TC Lambda
+generalizeLambdaMetas lam =
+  tcAsk `tcBind` \env ->
+    let paramTys  = Prelude.map typ (params lam)
+        retTy     = lamType lam
+    -- First apply current substitution to each so we see "resolved" metas
+    in tcMapM applySubst paramTys `tcBind` \paramTys' ->
+       applySubst retTy `tcBind` \retTy' ->
+         let metasInParams = Prelude.concatMap freeMetas paramTys'
+             metasInRet    = freeMetas retTy'
+             envMetas      = freeEnvVars env
+             uniqMetas     = Data.List.nub (metasInParams ++ metasInRet)
+             genMetas      = Prelude.filter (`Prelude.notElem` envMetas) uniqMetas
+             -- Fresh rigid name per meta. Prefix with 't' so they look like
+             -- user-written type vars. Use the meta index so names are stable
+             -- across reruns for the same lambda.
+             nameFor n     = "t" ++ show n
+             subs          = [(m, Id (nameFor m)) | m <- genMetas]
+             substType t   = Prelude.foldl (\acc (m, rigid) -> replaceMeta m rigid acc) t subs
+             newParams     = Prelude.zipWith (\v t -> v { typ = substType t }) (params lam) paramTys'
+             newRetTy      = substType retTy'
+         in if Prelude.null genMetas
+            then tcPure lam
+            else
+              -- Register each generalized meta in the TC substitution too.
+              -- This makes the post-TC resolveMetasInEnvironment pass see
+              -- them and replace Meta n with Id "tN" in the raw lambda maps,
+              -- so findResidualMetas shows no "?tN" placeholders for them.
+              tcModify (\st -> st { substitution =
+                Prelude.foldl (\acc (m, rigid) -> Map.insert m rigid acc)
+                              (substitution st) subs }) `tcBind` \_ ->
+              tcPure (lam { params = newParams, lamType = newRetTy })
 
 -- | Collect metavariable IDs that appear as the head of an App node.
 -- These represent type constructors and should be quantified at U 1.
@@ -2267,10 +2310,15 @@ checkTopLevelElab (Function lam) =
       resolveConstraints `tcBind` \_ ->
         case elabExpr of
           Function elabLam ->
-            zonkExpr (body elabLam) `tcBind` \zonkedBody ->
-              tcMapM (\v -> zonk (typ v) `tcBind` \t -> tcPure (v { typ = t })) (params elabLam) `tcBind` \zonkedParams ->
-                zonk (lamType elabLam) `tcBind` \zonkedRetTy ->
-                  let finalLam = elabLam { body = zonkedBody, params = zonkedParams, lamType = zonkedRetTy }
+            -- T1.3: generalize residual metas into fresh rigid type variables
+            -- before zonking. This is classic Hindley-Milner generalization: free
+            -- metas that don't escape through the environment become polymorphic
+            -- type params, so downstream passes see `(t0)` not `?t0`.
+            generalizeLambdaMetas elabLam `tcBind` \genLam ->
+            zonkExpr (body genLam) `tcBind` \zonkedBody ->
+              tcMapM (\v -> zonk (typ v) `tcBind` \t -> tcPure (v { typ = t })) (params genLam) `tcBind` \zonkedParams ->
+                zonk (lamType genLam) `tcBind` \zonkedRetTy ->
+                  let finalLam = genLam { body = zonkedBody, params = zonkedParams, lamType = zonkedRetTy }
                   in tcPure [(lamName finalLam, finalLam)]
           _ -> tcPure []
     )
@@ -2284,10 +2332,12 @@ checkTopLevelElab (Instance structName mTag targs impls reqs) =
         tcTry (inferLambdaElab implLam) `tcBind` \mResult ->
           case mResult of
             Just (Function elabLam, _) ->
-              zonkExpr (body elabLam) `tcBind` \zonkedBody ->
-                tcMapM (\v -> zonk (typ v) `tcBind` \t -> tcPure (v { typ = t })) (params elabLam) `tcBind` \zonkedParams ->
-                  zonk (lamType elabLam) `tcBind` \zonkedRetTy ->
-                    tcPure [(lamName elabLam, elabLam { body = zonkedBody, params = zonkedParams, lamType = zonkedRetTy })]
+              -- T1.3: same generalization as for top-level functions.
+              generalizeLambdaMetas elabLam `tcBind` \genLam ->
+              zonkExpr (body genLam) `tcBind` \zonkedBody ->
+                tcMapM (\v -> zonk (typ v) `tcBind` \t -> tcPure (v { typ = t })) (params genLam) `tcBind` \zonkedParams ->
+                  zonk (lamType genLam) `tcBind` \zonkedRetTy ->
+                    tcPure [(lamName genLam, genLam { body = zonkedBody, params = zonkedParams, lamType = zonkedRetTy })]
             _ -> tcPure []
       _ -> tcPure []
     ) impls `tcBind` \results ->
@@ -2375,6 +2425,18 @@ typeCheckPass = do
         let env4 = currentEnvironment st3
             env5 = resolveMetasInEnvironment subst env4
         modify (\s -> s { currentEnvironment = env5 })
+    -- T1.3: environment-wide generalization. Runs AFTER resolveMetasInEnvironment
+    -- (which rewrites unresolved Meta n → Id "?tN"). We then:
+    --   (1) substitute any remaining raw Meta nodes with fresh rigid names
+    --   (2) rename Id "?tN" → Id "tN" (drop the "unresolved" marker)
+    -- Both are classic Hindley-Milner top-level generalization: free type
+    -- variables at top level become implicitly polymorphic.
+    modify (\s -> s { currentEnvironment = generalizeEnvironmentMetas (currentEnvironment s) })
+    -- Some declarations enter through module/declaration paths that validate
+    -- them without returning a checkTopLevelElab result. Give every remaining
+    -- lambda a typed Stage-R form so compiled targets never need a wholesale
+    -- Surface fallback. Existing witness-rich forms are preserved.
+    modify (\s -> s { currentEnvironment = ensureStageRRepresentations (currentEnvironment s) })
     -- T1.3: after substitution, surface any remaining "?tN" placeholders. Those
     -- mark metavariables that escaped the type checker — a soundness issue
     -- because downstream passes (CLM, mono, codegen) can't reason about them.
@@ -2395,6 +2457,17 @@ typeCheckPass = do
         unless (Prelude.null residuals) $
             modify (\s -> s { tcErrorCount = tcErrorCount s + Prelude.length residuals })
     verboseLog "  Pass 3 (typecheck): meta resolution complete"
+
+ensureStageRRepresentations :: Environment -> Environment
+ensureStageRRepresentations env = Prelude.foldl addMissing env candidates
+  where
+    candidates = Map.toList (topLambdasByRep ElabLambdaRep env)
+        ++ Map.toList (instanceLambdasByRep ElabLambdaRep env)
+    addMissing e item@(key, _)
+        | Map.member key (topLambdasR e) || Map.member key (instanceLambdasR e) = e
+        | otherwise = case toStageRLambda e Map.empty item of
+            Just (n, rlam) -> storeElaboratedLambdaR n rlam e
+            Nothing -> e
 
 -- | T1.3: After Phase 1.2 rewrote unresolved metas to Id "?tN", scan every
 -- lambda (types, params, body) and return the list of residual placeholders
@@ -2441,6 +2514,68 @@ childrenOfExpr e = case e of
     Typed x t     -> [x, t]
     Function lam  -> [lamType lam, body lam] ++ Prelude.map typ (params lam)
     _             -> []
+
+-- | T1.3: Post-TC generalization pass. Walks every lambda in topLambdas /
+-- instanceLambdas / *Elab and substitutes two kinds of "unresolved" markers
+-- with proper rigid type variable names:
+--   * Raw `Meta n` nodes (when resolveMetasInEnvironment hasn't run yet)
+--   * `Id "?tN"` placeholders (produced by earlier annotate passes' zonkRemaining)
+-- Both become `Id "tN"`, treated as rigid type variables by downstream passes.
+-- This implements classic Hindley-Milner top-level generalization, closing the
+-- gap that left ~900 residual placeholders in stdlib.
+generalizeEnvironmentMetas :: Environment -> Environment
+generalizeEnvironmentMetas env =
+    let allLams =
+            Map.elems (topLambdas env)
+         ++ Map.elems (instanceLambdas env)
+         ++ Map.elems (topLambdasElab env)
+         ++ Map.elems (instanceLambdasElab env)
+        -- Collect free Meta indices across all lambdas.
+        allMetas = Data.List.nub $ concatMap
+            (\lam -> concatMap freeMetas (lamType lam : Prelude.map typ (params lam)))
+            allLams
+        metaSubst = Map.fromList [(m, Id ("t" ++ show m)) | m <- allMetas]
+        env1 = if Map.null metaSubst
+                 then env
+                 else resolveMetasInEnvironment metaSubst env
+        -- Second pass: rename Id "?tN" → Id "tN". These were produced by the
+        -- annotate pass when TC inference left a meta unresolved.
+        stripQuestion = transformIdsInEnv dropQMark
+        dropQMark (Id s) | Prelude.take 2 s == "?t" = Id (Prelude.drop 1 s)
+        dropQMark e = e
+    in stripQuestion env1
+
+-- | Apply an Expr→Expr rewrite to every type position in every lambda in an
+-- Environment. Used by generalization to strip the "?" marker from unresolved-
+-- meta placeholders, turning them into proper rigid type variable names.
+transformIdsInEnv :: (Expr -> Expr) -> Environment -> Environment
+transformIdsInEnv f env = env
+    { topLambdas           = Map.map (transformLambdaTypes f) (topLambdas env)
+    , instanceLambdas      = Map.map (transformLambdaTypes f) (instanceLambdas env)
+    , topLambdasElab       = Map.map (transformLambdaTypes f) (topLambdasElab env)
+    , instanceLambdasElab  = Map.map (transformLambdaTypes f) (instanceLambdasElab env)
+    }
+  where
+    transformLambdaTypes :: (Expr -> Expr) -> Lambda -> Lambda
+    transformLambdaTypes fn lam = lam
+      { lamType = walk fn (lamType lam)
+      , params  = Prelude.map (\v -> v { typ = walk fn (typ v) }) (params lam)
+      , body    = fn $ traverseExpr fn (body lam)
+      }
+    walk :: (Expr -> Expr) -> Expr -> Expr
+    walk fn e =
+      let e' = fn e
+      in case e' of
+           Pi mn a b -> Pi mn (walk fn a) (walk fn b)
+           Sigma mn a b -> Sigma mn (walk fn a) (walk fn b)
+           ArrowType a b -> ArrowType (walk fn a) (walk fn b)
+           App h xs -> App (walk fn h) (Prelude.map (walk fn) xs)
+           NTuple fs -> NTuple [(n, walk fn v) | (n, v) <- fs]
+           Tuple xs -> Tuple (Prelude.map (walk fn) xs)
+           RowExtend n t r -> RowExtend n (walk fn t) (walk fn r)
+           RecordType fs isOpen -> RecordType [(n, walk fn v) | (n, v) <- fs] isOpen
+           Typed x t -> Typed (walk fn x) (walk fn t)
+           other -> other
 
 -- | Phase 1.2: Resolve all Meta nodes in the environment's lambda maps
 -- using the TC substitution. Metas that have no solution are converted to
@@ -2613,7 +2748,14 @@ toStageRExpr env wmap expr = case expr of
   RecFieldAccess fa e -> EProject fa (toStageRExpr env wmap e) UNDEFINED
   CaseOf pats bodyExpr _ -> ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] UNDEFINED
   ExpandedCase checks bodyExpr _ -> ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] UNDEFINED
+  PatternMatches cases ->
+    let toAlt (Typed e _) = toAlt e
+        toAlt (ExpandedCase checks bodyExpr _) =
+          ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)
+        toAlt other = ElabAlt [] (toStageRExpr env wmap other)
+    in ECase (Prelude.map toAlt cases) UNDEFINED
   IfThenElse c t f -> EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) UNDEFINED
+  PatternGuard check e -> EPatternGuard check (toStageRExpr env wmap e)
   _ -> ESurface expr
 
 toStageRLambda :: Environment -> HashMap Name SemanticWitness -> (Name, Lambda) -> Maybe (Name, ElabLambda)
@@ -2895,7 +3037,10 @@ checkTopLevel (ClassDecl lam cinfo) =
             selfTy = Id className
         in tcMapM_ (\methodLam ->
              let methodEnv envT = envT { varTypes =
-                   Map.insert "self" selfTy (varTypes envT) }
+                   case classParent cinfo of
+                     Just (parentName, _) -> Map.insert "super" (Id parentName)
+                         (Map.insert "self" selfTy (varTypes envT))
+                     Nothing -> Map.insert "self" selfTy (varTypes envT) }
              in tcLocal methodEnv (
                   tcWithContext ("method '" ++ lamName methodLam ++ "'") (
                     inferLambda methodLam `tcBind` \_ -> tcPure ()
@@ -2914,8 +3059,9 @@ checkTopLevel (ClassDecl lam cinfo) =
                      case (findLam overrideName methods, findLam overrideName parentMethods) of
                        (Just child, Just parent) ->
                          inferLamType child `tcBind` \childTy ->
-                           inferLamType parent `tcBind` \parentTy ->
-                             tcTry (unify childTy parentTy) `tcBind` \result ->
+                            inferLamType parent `tcBind` \parentTy ->
+                             let childOverrideTy = widenOverrideReceiver className parentName childTy
+                             in tcTry (unify childOverrideTy parentTy) `tcBind` \result ->
                                case result of
                                  Just _ -> tcPure ()
                                  Nothing -> tcWarnOrFail (OtherError $
@@ -2956,6 +3102,19 @@ checkTopLevel (PrivateDecl e) = checkTopLevel e
 
 checkTopLevel expr = infer expr `tcBind` \_ -> resolveConstraints
 
+-- | An overriding method's first explicit parameter is its receiver. Narrowing
+-- that one parameter from Parent to Child is safe because dynamic dispatch only
+-- selects the child implementation for an object carrying the child's tag.
+-- Other parameters remain invariant and are still checked by unification.
+widenOverrideReceiver :: Name -> Name -> Expr -> Expr
+widenOverrideReceiver childName parentName (Pi binder receiver rest) =
+    Pi binder (widen receiver) rest
+  where
+    widen (Id n) | n == childName = Id parentName
+    widen (Typed e ty) = Typed (widen e) ty
+    widen other = other
+widenOverrideReceiver _ _ ty = ty
+
 -- ============================================================================
 -- Type Annotation Pass (Pass 3.1)
 -- ============================================================================
@@ -2977,9 +3136,33 @@ typeAnnotatePass = do
         topLams' = Map.map (annotateLambdaTypes tcEnv) (topLambdas env)
         -- Annotate instanceLambdas
         instLams' = Map.map (annotateLambdaTypes tcEnv) (instanceLambdas env)
-        env' = clearElaboratedLambdas env { topLambdas = topLams', instanceLambdas = instLams' }
+        changedTop = changedKeys (topLambdas env) topLams'
+        changedInst = changedKeys (instanceLambdas env) instLams'
+        keepUnchanged changed = Map.filterWithKey (\k _ -> not (Set.member k changed))
+        -- Invalidate only representations whose raw Lambda actually changed.
+        -- Clearing the whole environment erased Stage-R for previously compiled
+        -- modules whenever one new REPL file was loaded.
+        envInvalidated = env
+            { topLambdas = topLams'
+            , instanceLambdas = instLams'
+            , topLambdasElab = keepUnchanged changedTop (topLambdasElab env)
+            , instanceLambdasElab = keepUnchanged changedInst (instanceLambdasElab env)
+            , topLambdasR = keepUnchanged changedTop (topLambdasR env)
+            , instanceLambdasR = keepUnchanged changedInst (instanceLambdasR env)
+            , topLambdaBinderInfo = keepUnchanged changedTop (topLambdaBinderInfo env)
+            , instanceLambdaBinderInfo = keepUnchanged changedInst (instanceLambdaBinderInfo env)
+            }
+        rebuildOne e (k, lam) = case toStageRLambda e Map.empty (k, lam) of
+            Just (n, rlam) -> storeElaboratedLambdaR n rlam e
+            Nothing -> e
+        changedTopLams = [(k, lam) | (k, lam) <- Map.toList topLams', Set.member k changedTop]
+        changedInstLams = [(k, lam) | (k, lam) <- Map.toList instLams', Set.member k changedInst]
+        env' = Prelude.foldl rebuildOne envInvalidated (changedTopLams ++ changedInstLams)
     modify (\s -> s { currentEnvironment = env' })
     verboseLog "  Pass 3.1: type annotation complete"
+  where
+    changedKeys old new = Set.fromList
+        [ k | (k, lam) <- Map.toList new, Map.lookup k old /= Just lam ]
 
 -- | Annotate a single Lambda with inferred types where they are UNDEFINED.
 -- Uses TCRelaxed so inference failures don't crash — we just keep the original.

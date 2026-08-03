@@ -457,6 +457,8 @@ footer a { color: var(--accent); }
   }
 }
 @media (max-width: 768px) {
+  nav { padding: 0 1rem; }
+  nav .links a:not(.gh) { display: none; }
   .example-row {
     grid-template-columns: 1fr;
   }

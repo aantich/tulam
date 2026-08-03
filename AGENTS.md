@@ -1,0 +1,241 @@
+# AGENTS.md
+
+This file provides guidance to Codex (Codex.ai/code) when working with code in this repository.
+
+## Project Overview
+
+tulam is a type-theory based functional language compiler/interpreter written in Haskell. It targets JavaScript, .NET, and potentially x86 native. The language is built on two primitives: **tuples** and **lambdas** — everything else (sum types, product types, structures/typeclasses) is derived from these.
+
+## Documentation Authority
+
+Before changing syntax, static semantics, compiler IR contracts, standard
+library abstractions, targets, editor support, or public website copy, read
+`doc/DesignIndex.md`. It defines the mandatory authority chain:
+
+1. `doc/LanguageReference.md` owns surface syntax and programmer-visible rules.
+2. `doc/LanguageDesign.md` owns core semantics.
+3. `doc/TargetDesign.md` owns compilation/execution targets and placement.
+4. Focused documents refine those contracts without overriding them.
+5. `doc/ImplementationPlan.md` alone owns current status and phase ordering.
+
+If implementation behavior or historical notes disagree, treat that as a gap;
+do not copy the old behavior into tools or documentation.
+
+The canonical TextMate grammar is
+`editors/vscode-tulam/syntaxes/tulam.tmLanguage.json`; it is derived from the
+language reference. After changing it, run `npm run sync-pages-download` from
+`editors/vscode-tulam/` and verify with `npm run check-pages-download`. The
+generated Pages download lives at `docs/downloads/tulam.tmLanguage.json`.
+
+## Build & Run
+
+```bash
+stack build              # Build
+stack exec tulam         # Run the REPL (loads lib/ modules automatically)
+stack test               # Run tests (test/Spec.hs)
+stack clean              # Clean build artifacts
+```
+
+The project uses Stack with Hpack (`package.yaml` generates `tulam.cabal`). Edit `package.yaml` for dependency changes, not `tulam.cabal` directly.
+
+## REPL Commands
+
+Once in the REPL: `:load <file>`, `:list types`, `:list functions`, `:env`, `:all`, `:clm`, `:quit`.
+
+### Bytecode VM commands
+- `:bc run <func>` — Compile to bytecode and run (e.g., `:bc run main`)
+- `:bc show <func>` — Show compiled bytecode
+
+### Native LLVM commands
+- `:compile native <func>` — Compile to native binary via LLVM (output: `/tmp/tulam_native`)
+
+## Testing
+
+### Unit tests (Haskell hspec)
+```bash
+stack test                     # TC, parser, pipeline, bytecode, and LLVM tests
+```
+
+### Multi-backend correctness test
+```bash
+./tests/run_backends.sh        # Runs BCTest_Core.tl on both backends
+                                # Current status is tracked in doc/ImplementationPlan.md
+```
+Tests 27 sections: arithmetic, floats, comparison, conditionals, let, pattern matching, Maybe, recursion, lists, HOF/closures, show, strings, chars, bitwise, abs/signum, enum, named fields, nested patterns, Either, Pair, Nat, Ordering, combinators, morphisms, float comparison, trees, NonEmpty.
+
+### AWFY benchmarks (Are We Fast Yet)
+```bash
+./tests/run_awfy.sh            # Runs 9 AWFY benchmarks on both backends
+                                # Self-timed via clockNanos, excludes startup
+```
+Benchmarks: Sieve, Queens, Bounce, Permute, Storage, Towers, List, Mandelbrot, NBody.
+
+### Custom performance benchmarks
+```bash
+./tests/bench_backends.sh [N]  # N iterations (default 3), startup-subtracted
+```
+Benchmarks: arithmetic loops, fibonacci, list ops, closures, tree traversal, Nat recursion, string ops.
+
+### Individual test programs
+```bash
+# Bytecode:
+printf ':load tests/programs/P20_Classes.tl\n:bc run main\n:quit\n' | stack exec tulam --
+
+# Native:
+printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | stack exec tulam --
+/tmp/tulam_native
+```
+
+### Test file locations
+| Path | Content |
+|------|---------|
+| `test/Spec.hs` | Haskell unit tests (hspec) |
+| `tests/programs/BCTest_Core.tl` | 120 assertions across 27 sections |
+| `tests/programs/P01-P38_*.tl` | Individual feature test programs |
+| `tests/awfy/AWFY_*.tl` | Are-We-Fast-Yet benchmark ports |
+| `tests/benchmarks/B01-B05_*.tl` | Micro-benchmarks |
+| `tests/run_backends.sh` | Multi-backend correctness runner |
+| `tests/run_awfy.sh` | AWFY benchmark comparison runner |
+| `tests/bench_backends.sh` | Custom perf benchmark runner |
+
+## Architecture
+
+### Compilation Pipeline
+
+```
+Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
+  → Pass 0: After-parser desugaring (BinaryOp→App, IfThenElse→match, LetIn→lambda, etc.)
+  → Pass 1: Environment Building (types, constructors, lambdas, primitives, instances, intrinsics)
+  → Pass 2: Case Optimization (beta reduction, pattern expansion)
+  → Pass 2.1/2.2/2.3: Positivity, Termination, Coverage checks
+  → Pass 3: Type Checking (bidirectional type checker with row polymorphism, strict by default)
+  → Pass 3.1: Type Annotation (fills UNDEFINED types in Lambdas from TC inference)
+  → Pass 3.2: Type Elaboration (wraps sub-expressions with Typed annotations for downstream passes)
+  → [On-demand] Monomorphization (Surface-level instance dispatch resolution via CompileDriver)
+  → Pass 4: CLM Conversion (Surface AST → Core List Machine IR, intrinsic → CLMPRIMCALL)
+  → Pass 4.5: CLM Optimization (eta-reduce, inline-small, constant-fold, dead-code-elim)
+  → Pass 5: Code Generation (target-specific output: bytecode VM or LLVM native)
+```
+
+### Key Modules
+
+| Module | Role |
+|--------|------|
+| `src/Surface.hs` | Surface AST: `Expr`, `Lambda`, `Var`, `ConsTag`, `ClassInfo`, `ClassModifier` types. Core data structures for the entire compiler. |
+| `src/Parser.hs` | Parsec-based parser. Grammar rules for sum types, records, functions, structures. |
+| `src/Lexer.hs` | Tokenizer. Reserved keywords, operators, identifier rules. |
+| `src/Pipeline.hs` | All compilation passes. Environment building, case optimization, CLM conversion. |
+| `src/CLM.hs` | Core List Machine IR. Simply-typed intermediate form using explicit n-lists. Beta reduction, lambda application. Class nodes: `CLMMCALL`, `CLMSCALL`, `CLMNEW`. |
+| `src/State.hs` | Interpreter state and monad stack. Environment maps (types, constructors, topLambdas, clmLambdas, classDecls). `ClassMeta` stores class hierarchy. |
+| `src/Monomorphize.hs` | Surface-level monomorphization: resolves implicit-param dispatch to direct calls before CLM conversion. Three strategies: arg-type, morphism (arg+ret), return-type. Lambda enrichment for HOF. Stage-R (from TC obligations) and Surface (fallback) paths. |
+| `src/ElabCore.hs` | Stage-R intermediate representation: `ElabLambda`, `ElabExpr`, `ElabCallKind` (DirectCall, SemanticCall, EvidenceCall, HandlerCall, IntrinsicCall). Bridges TC output to monomorphizer. |
+| `src/ElabObligation.hs` | `SemanticObligation` (method, class, tag, typeArgs, exprArgs) and `SemanticWitness` (resolved instance key). Carried in `ECall` nodes for structured dispatch. |
+| `src/Intrinsics.hs` | Intrinsic function registry. Maps `(funcName, typeName)` to Haskell evaluation functions for Int/Float64 arithmetic and comparison. |
+| `src/TypeElaborate.hs` | Pass 3.2: Type elaboration. Bidirectional: bottom-up inference + top-down expected-type propagation. `elaborateExpr env elabEnv mExpected expr` takes optional expected type from call site context (e.g., callee param types). `wrapTypedWithFallback` uses expected type when bottom-up produces unresolved type variables. `elaborateArgsWithCallee` propagates callee parameter types to each argument. `lookupConstructorLam` for constructor param type lookup. Downstream mono/spec reads from Typed wrappers. |
+| `src/CaseOptimization.hs` | Pass 2: Case optimization. Beta reduction, pattern expansion. Uses `lookupAnyConstructor` (not `lookupConstructor`) to support both sum-type and class constructors in pattern matching. |
+| `src/TypeCheck.hs` | Bidirectional type checker with row polymorphism. Internal types (`Ty`: TVar, TRigid, TCon, TApp, TPi, TSigma, TId, TForall, TRecord, TU), row types (REmpty, RExtend, RVar, RRigid), unification engine, structure constraint resolution. Permissive mode by default (errors are warnings). |
+| `src/Logs.hs` | Error handling with source location tracking. |
+| `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). No-op in interpreter. |
+| `src/Backends/Bytecode/` | Bytecode VM: `Value.hs` (tagged union values), `Instruction.hs` (opcode set + encode/decode), `Compile.hs` (CLM→bytecode compiler), `VM.hs` (register-based execution engine with TCO), `Module.hs` (bytecode module type), `Debug.hs` (disassembler + stack traces). |
+| `src/Backends/LLVM/` | Native LLVM backend: `LIR.hs` (low-level IR), `CLMToLIR.hs` (CLM→LIR lowering with closures and pattern matching), `LIRToLLVM.hs` (LIR→LLVM IR text emission), `NativeCompile.hs` (orchestration: CompileDriver→CLM→LIR→LLVM→clang++). Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
+| `runtime/LLVM/` | C++ runtime for native backend: `tlm_runtime.cpp` (arena allocator, string ops, printing, mutable refs/arrays, clock), `tlm_object.hpp` (heap object layout: 8-byte header + fields). |
+| `lib/Backend/LLVM/Native.tl` | Native backend stdlib: algebra instances mapping to LLVM inline ops and C runtime calls. Effect handlers for Console, FileIO, Ref, MutArray, Clock. |
+| `app/Main.hs` | REPL loop (Haskeline), file loading, interactive command dispatch. |
+
+### Monad Stack
+
+```haskell
+type InputTState = InputT IntState           -- Haskeline layer
+type IntState = StateT InterpreterState LambdaLoggerMonad  -- State layer
+type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
+```
+
+### Key Design Decisions
+
+- **Constructor tags**: Integer tags on tuples for discriminated union pattern matching (needed for .NET/JS targets, unlike GHC's tagless approach). Sum types use `+`-separated constructors (`A + B + C`), with `*` for named fields (`Just * val:a`). Pattern matching uses `match | pat -> expr` syntax.
+- **Implicit parameters**: Structure (typeclass) functions generate implicit-parameter functions, e.g. `(+) [a:Type] (x:a,y:a):a`. Instance declarations expand the case body.
+- **Dependent computation**: Type-level normalization and erased evidence run at compile time, while value-level dependent functions may execute at runtime. Erasure is determined per binder by relevance, not by whether a Pi type is dependent.
+- **Expression traversal**: `traverseExpr` (pure) and `traverseExprM` (monadic/stateful) for AST transformations throughout passes.
+- **Universe hierarchy**: `U 0` = `Type` (types of values), `U 1` = `Type1` (kinds / type constructors), `U 2` = `Type2`, etc. `pattern Type = U 0` provides backward compatibility. **Cumulativity** is an upward subtype/lift relation; distinct universe levels do not unify definitionally. Type-level computation currently uses `evalCLMPure`; the normative normalization and level-solver direction is in `doc/CoreDesign.md`.
+- **Categorical structure vocabulary**: `algebra` (single-type structure, e.g. Monoid) and `morphism` (multi-type structure, e.g. Convertible) specialize `structure`. Functor, Natural, Monad, Category, and Arrow are standard library structures, not present or future declaration keywords. See `doc/CategoricalDesign.md`.
+- **Primitive types**: `primitive` keyword declares machine-level types with no constructors (Int, Float64, String, Char). Operations come through algebra instances.
+- **Intrinsics**: `intrinsic` keyword marks compiler-provided implementations. Works at instance level (`instance Num(Int) = intrinsic;`) or function level. The intrinsic registry in `src/Intrinsics.hs` maps `(funcName, typeName)` to Haskell evaluation functions. Intrinsics are checked before normal instance lookup in CLMIAP dispatch.
+- **Repr system**: `repr UserType as ReprType` declares a representation mapping. Stored in `reprMap` in `InterpreterState`. `toRepr`/`fromRepr` are registered as implicit-param wrapper lambdas + instance lambdas. `expr as Type` (`ReprCast`) resolves direction in `exprToCLM` using the repr map.
+- **Pi types (dependent functions)**: `a -> b` (non-dependent) and `(x:A) -> B(x)` (dependent) parse in all type positions via `pTypeArrow` (right-associative). `Pi (Maybe Name) Expr Expr` is the current surface node. Proper application substitutes the accepted argument term; only binders marked erased disappear at runtime. Current type-only substitution paths are tracked as a Phase 2 gap. `Prim`/`PrimCall` are removed (use `Function` + `Intrinsic`).
+- **Type checker**: Bidirectional type checking (infer/check) with row polymorphism for records. Internal type representation (`Ty`) is separate from Surface AST. Unification uses HashMap-based substitution with occurs check. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict mode is the default; relaxed REPL checking may accumulate warnings, but invalid declarations cannot enter artifacts. `NTuple [(Maybe Name, Expr)]` unifies positional and named tuple/record literals. `RecordType` remains separate for structural record types with open rows.
+- **Class system (OOP)**: First-class classes have single inheritance, dynamic method dispatch, and abstract/sealed modifiers. The current CLM uses `CLMNEW`, `CLMMCALL`, and `CLMSCALL`; portable dispatch is tag-based. Target backends may map canonical classes to native .NET/JS/C++ class mechanisms. Nominal subtype acceptance must elaborate an explicit upcast coercion and preserve proper Pi term substitution; current static-type substitution is a known Phase 2 gap. `lookupAnyConstructor` checks both ADT and class constructors. See `doc/ClassDesign.md`.
+
+### Design Documents
+
+- `doc/DesignIndex.md` — document authority, ownership, and canonical terminology
+- `doc/LanguageDesign.md` — unified normative semantic design
+- `doc/TargetDesign.md` — abstract compilation/execution targets, placement, transfer, fallback
+
+- `doc/ClassDesign.md` — First-class OOP: classes, inheritance, extern subclassing, 1-1 codegen mapping
+- `doc/InteropDesign.md` — .NET/JS/C++ interop: imports, type mapping, null/exception handling
+- `doc/CategoricalDesign.md` — Categorical type system design (algebras, morphisms, functors, monads, categories, arrows)
+- `doc/ConcurrencyDesign.md` — Effect-based structured concurrency: async/await, channels, STM, actors, parallel combinators
+- `doc/ImplementationPlan.md` — authoritative status, dependency-ordered roadmap, and acceptance gates
+- `doc/SigmaDesign.md` — Sigma types & telescopes: dependent pairs, existentials, relationship to existing systems
+- `doc/SigmaCoreChanges.md` — Sigma types: detailed CLM and TypeChecker changes required
+- `doc/PrimitiveDesign.md` — primitive types, intrinsics, repr, SIMD, and abstract bulk computation
+- `doc/RecordDesign.md` — Record system design (nominal, structural, spread, functions-as-fields)
+- `doc/LanguageReference.md` — Full language reference documentation
+- `doc/backends/LLVMBackendDesign.md` — LLVM native code backend: evaluation strategy, memory representation, Perceus RC, monomorphization, unboxing, defunctionalization, SIMD. 1700-line comprehensive design with comparison tables vs GHC/OCaml/MLton/Lean/Koka/Rust.
+- `doc/backends/LazinessAndThreadingDesign.md` — Laziness treatment (Lazy(a) type, ~syntax, demand analysis, corecursion detection) and multi-threading options (biased RC, STM, green threads, fork-join). Options exploration, no final decisions. Includes §18 phased strategy (single-threaded first → OS threads → full concurrency).
+- `doc/backends/PhaseA1_Design.md` — Detailed implementation design for Phase A.1 (LLVM backend foundation): LIR types, CLM→LIR lowering, LLVM IR emission, C runtime, memory representation, build pipeline, test strategy, implementation order.
+- `doc/backends/BytecodeVMDesign.md` — Register-based bytecode VM: NaN-boxing, flat closures, TCO, instruction set, CLM→bytecode compilation, dispatch strategy, effect handler support, debug info.
+
+### Data Files
+
+- `lib/` — Consolidated standard library (13 files). REPL loads all modules from here via `loadModuleTree "lib/Base.tl"`.
+  - `lib/Prelude.tl` — Primitive type declarations only (Int, Float64, String, Char, Int8-64, UInt8-64, Float32, Byte, Array). Loaded first.
+  - `lib/Core.tl` — Pure algebraic data types: Bool, Unit, Ordering, Nat, Maybe, Either, List, Pair, NonEmpty, Tree, combinators (id, const, compose, flip, apply). No algebra imports.
+  - `lib/Algebra.tl` — All algebra definitions: Semigroup, Monoid, Group, Additive, Multiplicative, Ring, Field, Floating, Absolute, Bits, StringOps, Eq, Ord, Show, Bounded, Enum, Hashable, Lattice, StringExt, StringLike.
+  - `lib/Morphism.tl` — Multi-type structures: Convertible, Embed, Iso.
+  - `lib/Instances.tl` — ALL instance declarations: reflection intrinsics, Core type instances, numeric intrinsic instances, Show/Bounded/Enum/Hashable/Lattice instances, numeric conversions.
+  - `lib/Categorical.tl` — Category theory: Category, Arrow, Functor, Applicative, Monad + instances for Maybe/List.
+  - `lib/Collection.tl` — Container algebras: Foldable, Sized, Searchable, Filterable, Buildable, Indexable, Traversable, Sortable, Zippable, Sliceable + Array instances.
+  - `lib/Effect.tl` — Effect declarations and handlers: Console, FileIO, Exception, State.
+  - `lib/Mutable.tl` — Mutable references: Ref, MutArray.
+  - `lib/SIMD.tl` — SIMD vector types and Lane algebra.
+  - `lib/Repr.tl` — Representation mappings: Nat as Int.
+  - `lib/Str.tl` — Str type: UTF-8 encoded immutable strings, codec, algebra instances, StringLike, FromString.
+  - `lib/Base.tl` — Umbrella module that re-exports all 11 submodules.
+- `parsertests.tl` — Parser test cases.
+
+## Language Conventions
+
+- Type and constructor names must start with a capital letter.
+- `#` suffix denotes legacy built-in operations (e.g., `print#`). New approach uses `intrinsic` keyword instead.
+- **Separator rule**: Semicolons = declaration/statement separators (top-level, structure/instance/class/effect/handler/where/derive/action bodies). Commas = data separators (args, tuples, record fields, let bindings). Trailing semicolons are allowed in declaration blocks.
+- Sum types use `+` to separate constructors and `*` to introduce named fields: `type Bool = True + False;`, `type Maybe(a:Type) = Nothing + Just * val:a;`. Implicit constructor: `type Point = x:Float64 * y:Float64;` creates constructor named `Point`.
+- Pattern matching uses `match` keyword with pipes: `match | pat1 -> expr1 | pat2 -> expr2`. Inline form: `match expr | pat -> body`.
+- `match` is a **reserved word**.
+- `on` and `with` are contextual words in placement clauses and
+  `handle ... with ...` expressions respectively; they remain valid identifiers
+  elsewhere.
+- `{ }` braces are used for NTuples (positional `{1,2}` and named `{x=1,y=2}`), record types, and declaration blocks (structures, instances, repr where-clauses).
+- `structure` = typeclasses, `instance` = typeclass instances. `record` keyword is removed — use `type` with implicit constructors instead.
+- `primitive` = machine-level type declaration, `intrinsic` = compiler-provided implementation body.
+- `algebra`/`trait` = single-type structures, `morphism`/`bridge` = multi-type structures.
+- `repr UserType as ReprType [default] where { ... }` = representation mapping between a user type and a primitive type. Requires `toRepr` and `fromRepr` function definitions. Optional `invariant`.
+- `expr as Type` = explicit repr cast. `as` is a **reserved word** and cannot be used as an identifier. Direction (toRepr vs fromRepr) is resolved automatically from the repr map.
+- `default` is a reserved word (used in `repr` declarations to mark the preferred mapping).
+- `match` is a reserved word (used for pattern matching expressions).
+- `class Name(fields) = { methods }` = OOP class with fields and methods. Methods take explicit `self` parameter.
+- `class Child(fields) extends Parent = { ... }` = single inheritance. Child declares only own fields; parent fields are inherited.
+- `abstract class` = cannot be instantiated; `sealed class` = all subclasses must be in same module.
+- `override`, `final`, `static` = method modifiers inside class body. `super` = reserved for parent method calls.
+- `forall a. T` / `∀ a. T` = universal quantification in type annotations. Desugars to `Pi (Just name) (U 0) body`.
+- `exists (a:Type). body` / `∃ (a:Type). body` = existential quantification in type definitions. Binders become type params.
+- `expr : Type` = expression-level type annotation. Produces `Typed expr type` AST node.
+- `unpack e as (a, x) in body` = existential elimination. `unpack` is a **reserved word**.
+- `A * B` and `A + B` in type annotations = type-level product/sum operators. Precedence: `forall`/`exists` < `->` < `+` < `*` < type application.
+- Two type parser contexts: `concreteType` (full, with `+`/`*` as operators), `fieldType` (stops at bare `+`/`*` which are separators in type defs).
+- `ClassName.new(args)` = construction. `obj.method(args)` = method call (dynamic dispatch). `obj.field` = field access.
+- `class`, `abstract`, `sealed`, `implements`, `override`, `final`, `static`, `super` are reserved words.
+- `infixl N (op);` / `infixr N (op);` / `infix N (op);` = operator fixity declarations. N is precedence 0-9. Default for unknown ops is `infixl 9`. `infixl`, `infixr`, `infix` are reserved words.
+- `fn(x) = expr` = anonymous lambda (ML-style). Mirrors named function syntax: `fn(x:Int, y:Int) : Int = x + y`. Supports `fn(x) = match | pat -> body` for pattern matching. `fn` is a **reserved word**.
+- `let { x = 1; f(n:Int) : Int = n * 2; y = f(x) } in body` = multi-binding let block with semicolon-separated declarations. Supports simple bindings (`x = 1`), bare local functions (`f(n) = expr`), and explicit local functions (`function f(n) = expr`). Sequential scoping — later bindings see earlier ones. Desugars to nested `let...in`. Single-binding `let x = expr in body` unchanged.
+- Per-function `requires` constraints: `function fold(xs:c(a)) : a requires Monoid(a);` — constraints checked at call site by the type checker. Multiple constraints comma-separated: `requires Monoid(a), Ord(b)`. Stored in `Lambda.lamRequires`.

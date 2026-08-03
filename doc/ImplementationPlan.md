@@ -1,414 +1,588 @@
-# tulam Implementation Plan
-
-Incremental roadmap tracking implementation progress and next steps.
-
----
-
-## Completed Phases (Summary)
-
-All phases below are fully implemented and tested. See git history for details.
-
-| Phase | What | Tests |
-|-------|------|-------|
-| 1 | Structures (typeclasses) — instance dispatch, CLMIAP eval | ✅ |
-| 2 | Language basics — if/else, let/in, records, spread, named construction | ✅ |
-| 3 | Structure inheritance (`extends`), value declarations, `where` clauses | ✅ |
-| 4 | Primitive types, intrinsics, prelude.tl, numeric dispatch | ✅ |
-| 4+ | Lambdas, ADTs (Maybe/Either/List), morphism composition | ✅ |
-| 5 | Repr system (`repr ... as ... where { ... }`, `expr as Type`) | ✅ |
-| 6 | Convertible morphism, automated composition | ✅ |
-| 7 | HKT (Functor, Applicative, Monad on Type1) | ✅ |
-| 8 | Arrow types, function types in all positions | ✅ |
-| 9 | Effect system (row-polymorphic effects, handlers, action blocks) | ✅ |
-| 9.5 | Intrinsic completeness (Char, Bounded, Enum, Hashable, StringExt, Array ops) | ✅ |
-| 9.6 | Real programs (Array HOFs, universal Show, monadic traversal) | ✅ |
-| 9.7 | Mutable references and arrays (Ref, MutArray) | ✅ |
-| 10.1-2 | Reflection + derive (structuralEq/Compare/Show/Hash) | ✅ |
-| 10.3 | Type-directed dispatch (CLMTYPED return type hints) | ✅ |
-| 11 | Type checker (bidirectional, row polymorphism, constraint resolution) | ✅ |
-| Module | Module system (import/export/private/opaque, dependency resolution) | ✅ |
-| Prim | Primitive type expansion (Int8-64, UInt8-64, Float32, Byte, SIMD stubs) | ✅ |
-| 13.3 | Type-test patterns + downcast | ✅ |
-| 13.6 | TC subtyping | ✅ |
-| 14 | Anonymous lambdas (`fn(x) = expr`), per-function `requires` constraints | ✅ |
-| 15 | Operator fixity (Pratt parser, `infixl`/`infixr`/`infix` declarations) | ✅ |
-| — | Strict mode hardening (zero TC errors in strict mode) | ✅ |
-| — | Effect composition (default handlers, override app, effect sequencing) | ✅ |
-| — | Universe-polymorphic core + GADT support | ✅ |
-| — | Safety passes (positivity, termination, coverage checking) | ✅ |
-| — | CLM optimization (eta-reduce, inline-small, constant-fold, known-constructor, DCE) | ✅ |
-| — | OOP classes (single inheritance, abstract/sealed, dynamic dispatch, implements) | ✅ |
-| — | Class subtyping (Dog <: Animal in TC, subsumption in dependent Pi, 1:1 target mapping) | ✅ |
-| — | Bidirectional type elaboration (top-down expected-type propagation for morphism dispatch) | ✅ |
-| — | Str type (UTF-8 encoded immutable strings) | ✅ |
-
-**Test suite**: 533 hspec tests, all passing.
-
-**Standard library**: 36 modules in `lib/`, loaded via `loadModuleTree "lib/Base.tl"`.
-
-**Compilation pipeline**: Pass 0 → 0.25 → 0.5 → 1 → 1.5 → 2 → 2.1/2.2/2.3 → 3 → 3.1 → 3.2 → [on-demand mono] → 4 → 4.5 → 5+ (codegen).
-
----
-
-## Backend Status
-
-### Bytecode VM (Phase A — Complete)
-
-Register-based bytecode VM with 59+ opcodes, flat closures, tail call optimization, mutable refs/arrays, effect handlers. All 9 AWFY benchmarks pass.
-
-- **Value representation**: Haskell tagged union `Val` (VInt, VFloat, VBool, VObj, ...)
-- **Register file**: `IOVector Val`, frame-relative addressing
-- **Dispatch**: Tight tail-recursive `execLoop`, 32-bit fixed-width instructions
-- **Performance**: ~1564x vs C++ (Haskell GC overhead dominates)
-
-### LLVM Native Backend (Phase A.1-A.2 — Complete)
-
-CLM → LIR → LLVM IR → native binary via clang++. All 9 AWFY benchmarks pass.
-
-**Implemented optimizations**:
-- Inline bump allocation (fast/slow path arena, `@tlm_arena_ptr`/`@tlm_arena_end`)
-- Free-list allocator (8 size classes, `tlm_free`)
-- Function attributes: three-tier inlining (alwaysinline ≤15 leaf / ≤25 no-alloc, inlinehint ≤40, nounwind), readonly for leaf functions only
-- Tail call optimization (musttail)
-- Switch-based pattern matching
-- Bool unboxing (i1, no heap alloc)
-- **Null-pointer nullary constructors** (Phase N3): Nil/Nothing/etc. → null pointer, with null guards at all pattern match sites
-- **Inline Ref operations**: readRef/writeRef/modifyRef → direct load/store, non-escaping refs → alloca
-- **Inline MutArray operations**: mutRead/mutWrite → GEP + load/store (no function call)
-- Compilation: `-O3 -flto -march=native`
-
-**Not yet implemented**:
-- Capturing closures / lambda lifting with captures
-- Perceus RC (stubs only — no actual freeing)
-- Class/method dispatch, effect handlers, CLMIAP (blocked on shared monomorphization pass)
-
-**N4 (float field unboxing) — Not needed**: Fields stored as i64 with bitcast, but LLVM -O3 eliminates all bitcasts after inlining. Zero remaining bitcasts in optimized IR.
-
-**N5 (last-use deallocation) — Disabled**: Alias tracking unsound (frees function params via scrutinee aliases). Infrastructure preserved for future correct implementation with provenance analysis.
-
-### Benchmark Results (2026-03-14, after N3 + readonly fix)
-
-| Benchmark | native | cpp | nat/cpp |
-|-----------|--------|-----|---------|
-| Permute | 2us | 16us | **0.1x** |
-| Bounce | 7us | 6us | **1.1x** |
-| NBody | 12.9ms | 9.0ms | **1.4x** |
-| Sieve | 18us | 11us | **1.6x** |
-| Queens | 23us | 12us | **1.9x** |
-| List | 18us | 9us | **2.0x** |
-| Towers | 46us | 20us | **2.3x** |
-| Storage | 172us | 240us | **0.7x** |
-| Mandelbrot | 12.2ms | 18.2ms | **0.6x** |
-| **Geometric mean** | | | **1.3x** |
-
----
-
-## Remaining Gaps
-
-1. **Type checker permissive by default**: errors are warnings; `strictTypes` flag makes them fatal
-2. **SIMD Vec operations are stubs** (need native backend integration)
-3. **TC pattern variable warnings**: spurious "Unbound variable" for pattern match binders (~95 warnings in stdlib)
-4. **Monomorphization**: Return-type dispatch (toEnum), morphism dispatch (convert), and lambda enrichment (flip/map/fold) now work. Nested morphism dispatch (e.g., `nat_to_int(convert(True))`) now works via bidirectional type elaboration + Stage-R callee-param propagation. Remaining edge cases: generic unresolved algebra methods in polymorphic instance bodies (combine/inverse with type var "a")
-5. **Native backend gaps**: no capturing closures, no class dispatch, no effect handlers
-6. **Bytecode VM performance**: Haskell GC overhead (~1564x vs C++)
-
----
-
-## Phase N1: Ref-to-Alloca Optimization (Native Backend)
-
-**Goal**: Convert non-escaping `Ref(Int)` and `Ref(Float64)` to LLVM `alloca` + `load`/`store` instead of heap allocation + function calls.
-
-**Why**: Bounce is 6.2x because every `newRef`/`readRef`/`writeRef` involves heap alloc + function call. In C++/Haskell these are stack locals. Queens and Towers also use Ref extensively.
-
-**Root cause**:
-- `newRef(0)` → `call @__newref(i64 0)` → malloc 8 bytes, store, return pointer
-- `readRef(r)` → `call @__readref(ptr %r)` → load from pointer
-- `writeRef(r, v)` → `call @__writeref(ptr %r, i64 %v)` → store to pointer
-- Stack alloca eliminates all 3 function calls per ref operation.
-
-**Detection** (in CLMToLIR.hs):
-1. Scan CLM body for `CLMAPP "__newref" [init]` calls
-2. Track which variables hold ref values
-3. Check escape: passed to non-ref function, stored in constructor, or returned
-4. Non-escaping refs → `alloca i64` at function entry
-
-**Changes**:
-
-`src/Backends/LLVM/LIR.hs`:
-- Add `LAlloca LType` instruction
-
-`src/Backends/LLVM/CLMToLIR.hs`:
-- Add `analyzeRefEscape :: CLMExpr -> HashMap Name Bool`
-- `__newref` for non-escaping → `LAlloca LTInt64` + `LStore initVal`
-- `__readref` → `LLoad allocaPtr 0 LTInt64`
-- `__writeref` → `LStore val allocaPtr 0`
-- `__modifyref` → load + call closure + store
-
-`src/Backends/LLVM/LIRToLLVM.hs`:
-- Emit `LAlloca ty` as `%name = alloca <ty>`
-
-**Expected impact**: Bounce 6.2x → ~2-3x, Queens 6.1x → ~3-4x, Towers 6.5x → ~4x
-
-**Test**: All 9 AWFY benchmarks produce identical output. Generated IR contains `alloca` for Bounce/Queens/Towers.
-
----
-
-## Phase N2: Aggressive Inlining (Native Backend)
-
-**Goal**: Enable LLVM to inline more functions by widening `alwaysinline` criteria and adding `inlinehint`.
-
-**Why**: Sieve (8.1x), Queens (6.1x), Towers (6.5x), Bounce (6.2x) — function call overhead for small helpers. Current threshold (≤20 instrs, no calls) misses functions that call other small functions.
-
-**Changes**:
-
-`src/Backends/LLVM/CLMToLIR.hs` — `computeFuncAttrs`:
-- **Tier 1 `alwaysinline`**: ≤10 instructions, no calls (leaf functions)
-- **Tier 2 `alwaysinline`**: ≤30 instructions, may have calls (let LLVM cascade)
-- **Tier 3 `inlinehint`**: ≤50 instructions (suggest to optimizer)
-- **Default**: no hint (LLVM's own heuristics)
-
-`src/Backends/LLVM/LIRToLLVM.hs`:
-- Add `inlinehint` to attribute emission
-
-**Expected impact**: Sieve 8.1x → ~4x, Queens → ~3x (with N1), Towers → ~3x (with N1)
-
-**Test**: All AWFY benchmarks identical output. Inspect .ll for attributes.
-
----
-
-## Phase N3: Null-Pointer Nullary Constructors (Native Backend) — COMPLETE
-
-**Goal**: Represent `Nil`, `DiskNone`, `Nothing` as null pointers. Zero allocation, zero memory access for matching.
-
-**Status**: Complete and active (2026-03-14). All infrastructure was already implemented — verified and enabled.
-
-**Implementation**:
-- `detectNullaryAsNull` + `collectConTags`: global detection across all functions (CLMToLIR.hs:1229-1256)
-- Construction: nullary constructors emit `LLitNull` (CLMToLIR.hs:455-466)
-- Null guards at all three pattern match sites:
-  - `lowerOneCheck` (single tag): `LIsNull`/phi-node safe extraction (CLMToLIR.hs:588-615)
-  - `lowerTagSwitchRet`: null check → branch past tag switch (CLMToLIR.hs:748-770)
-  - `lowerTagSwitchExpr`: same for expression switches (CLMToLIR.hs:890-908)
-- Bool excluded (stays unboxed `i1`)
-
-**Verification**: List benchmark IR shows `icmp eq ptr %xs, null` (3 null checks). No zero-field allocations. All 9 AWFY benchmarks pass.
-
----
-
-## Phase N4: Float Field Unboxing (Native Backend) — NOT NEEDED
-
-**Goal was**: Store `Float64` fields as `double` directly instead of `i64` bitcast.
-
-**Finding** (2026-03-14): LLVM -O3 with `-flto` eliminates ALL i64↔double bitcasts after inlining. Compiled `advanceInner` (NBody hot loop) with `clang++ -O3 -S -emit-llvm` shows zero remaining bitcasts. NBody runs at 1.4x vs C++ — bitcasts are not a bottleneck.
-
-**No changes needed.** LLVM's optimizer handles this perfectly.
-
----
-
-## Phase N5: Last-Use Deallocation (Native Backend) — DISABLED
-
-**Goal**: Emit `tlm_free` when heap objects are destructured for the last time.
-
-**Status**: Disabled (2026-03-14). Fundamental soundness bug: CLM desugars `match xs | ...` to `(λ __m. ...) xs`, creating an alias. `canFreeAfterMatch` checks `__m` (not in funcParams) but `__m` IS the function parameter `xs`. Freeing `__m` = freeing `xs` = use-after-free.
-
-**Infrastructure preserved** in CLMToLIR.hs (`countVarUses`, `canFreeAfterMatch`, `lsBodyUseCounts`, `lsFuncParams`). LFree emission removed from `lowerTagSwitchRet` and `lowerTagSwitchExpr`.
-
-**Future**: Requires alias/provenance tracking. Expected impact 5-10% — not worth correctness risk without proper analysis.
-
----
-
-## Phase B1: NaN-Boxing (Bytecode VM)
-
-**Goal**: Replace Haskell tagged union `Val` with 64-bit NaN-boxed `Word64`. Eliminate GC pressure.
-
-**Why**: Bytecode VM is 1564x vs C++. Haskell heap allocation for every `Val` is the dominant cost. NaN-boxing encodes Int/Float/Bool/Char/Unit in a Word64 with zero allocation.
-
-**Encoding**:
-```
-Float64:  any valid IEEE 754 double
-Tagged:   [1111_1111_1111_TTTT] [48-bit payload]
-  0000 = Heap pointer (48-bit address)
-  0001 = Int (signed 48-bit)
-  0010 = Bool (0/1)
-  0011 = Char (Unicode codepoint)
-  0100 = Unit
-  0101 = Empty/Nil
-```
-
-**Changes**:
-
-`src/Backends/Bytecode/Value.hs`:
-- `newtype Val = Val Word64` with smart constructors/extractors
-- Heap objects remain as Haskell `HeapObj` (via StablePtr or IORef)
-
-`src/Backends/Bytecode/VM.hs`:
-- Replace pattern matches with extractor functions
-- Register file: `IOVector Word64`
-
-`src/Backends/Bytecode/Compile.hs`:
-- Constant pool: `Word64`
-
-**Expected impact**: 5-10x speedup on numeric benchmarks, 2-3x overall.
-
-**Test**: All 19 BytecodeSpec tests pass. All 9 AWFY benchmarks via `:bc run main`.
-
----
-
-## Phase B2: SWITCH Instruction (Bytecode VM)
-
-**Goal**: Replace linear JMPF chains with table-jump SWITCH for pattern matching.
-
-**Why**: O(N) tag checks → O(1) jump table dispatch.
-
-**Changes**:
-
-`src/Backends/Bytecode/Compile.hs`:
-- Detect all-tag-check case chains → emit SWITCH + jump table
-
-`src/Backends/Bytecode/VM.hs`:
-- SWITCH dispatch: extract tag, index jump table, jump
-
-**Expected impact**: 10-20% on pattern-match-heavy benchmarks (Towers, Queens, List).
-
----
-
-## Implementation Order
-
-```
-Phase N1 (Ref-to-Alloca)       ✅ COMPLETE
-Phase N2 (Aggressive Inlining) ✅ COMPLETE
-Phase N3 (Null Nullary)        ✅ COMPLETE (2026-03-14)
-Phase N4 (Float Unboxing)      ✅ NOT NEEDED (LLVM handles it)
-Phase N5 (Last-Use Free)       ❌ DISABLED (alias bug)
-  ↓
-Phase B1 (NaN-Boxing)          ← bytecode VM major overhaul
-  ↓
-Phase B2 (SWITCH)              ← bytecode pattern match opt
-```
-
-## Current Results (2026-03-14)
-
-| Benchmark | native | cpp | nat/cpp | Status |
-|-----------|--------|-----|---------|--------|
-| Permute | 2us | 16us | **0.1x** | 8x faster than C++ |
-| Bounce | 7us | 6us | **1.1x** | at parity |
-| Storage | 172us | 240us | **0.7x** | faster than C++ |
-| Mandelbrot | 12.2ms | 18.2ms | **0.6x** | faster than C++ |
-| NBody | 12.9ms | 9.0ms | **1.4x** | |
-| Sieve | 18us | 11us | **1.6x** | |
-| Queens | 23us | 12us | **1.9x** | |
-| List | 18us | 9us | **2.0x** | |
-| Towers | 46us | 20us | **2.3x** | |
-| **Geometric mean** | | | **1.3x** | |
-
-Native N-phase optimizations complete. Remaining perf gaps (Queens, Towers, List) are likely allocation overhead — will improve with Perceus RC (reuse analysis).
-
----
-
-## Next Stages — Native Backend
-
-### Phase N6: Capturing Closures / Lambda Lifting
-
-**Goal**: Support lambdas that capture free variables from their enclosing scope.
-
-**Why**: Currently only top-level known functions compile. Any higher-order code (map, fold, callbacks) requires closures. This is the biggest native backend gap.
-
-**Approach**:
-1. **Closure representation**: `{func_ptr, capture1, capture2, ...}` as heap object. Tag = special closure tag. Field 0 = function pointer, fields 1+ = captured values.
-2. **Lambda lifting**: For each lambda with free vars, emit a lifted top-level function with extra params for captures. At call site, allocate closure object.
-3. **Known-call optimization**: When call target is statically known, bypass closure and call lifted function directly with captures as extra args.
-4. **Defunctionalization** (future): For small closure sets, replace with tagged union + apply function.
-
-**Files**: CLMToLIR.hs (closure construction, apply dispatch), LIR.hs (may need LClosureAlloc), LIRToLLVM.hs (closure calling convention).
-
-### Phase N7: Perceus Reference Counting
-
-**Goal**: Automatic memory management via precise reference counting with drop/reuse semantics.
-
-**Why**: Current arena allocator never frees. Programs that allocate heavily (Storage, List) will eventually exhaust memory for long-running programs.
-
-**Approach** (per Koka/Lean design):
-1. **RC field in header**: 4 bytes in existing header (flags field). Bump on share, decrement on last use.
-2. **Drop insertion**: After last use of each variable, emit `rc_dec`. When RC hits 0, free recursively.
-3. **Reuse analysis**: When destructuring and immediately constructing same-size object, reuse the memory (in-place update).
-4. **Borrow optimization**: For function params that are only read (not stored/returned), pass as borrowed (no RC bump).
-
-**Files**: New `src/Backends/LLVM/Perceus.hs` for analysis pass. CLMToLIR.hs for RC instruction emission. Runtime for `tlm_rc_inc`/`tlm_rc_dec`.
-
-### Phase N8: Class/Method Dispatch
-
-**Goal**: Compile OOP classes (CLMMCALL, CLMSCALL, CLMNEW) to native code.
-
-**Approach**: Tag-based dispatch (no vtable). Object is `CLMCON` with class tag. Method lookup via jump table indexed by tag.
-
-### Phase N9: Effect Handlers
-
-**Goal**: Compile algebraic effect handlers to native code.
-
-**Approach**: Lightweight — for IO/State effects, inline the handler (zero overhead). For dynamic handlers, use setjmp/longjmp or continuation-passing.
-
----
-
-## Next Stages — Bytecode VM
-
-### Phase B1: NaN-Boxing
-
-**Goal**: Replace Haskell tagged union `Val` with 64-bit NaN-boxed `Word64`. Eliminate GC pressure.
-
-**Why**: Bytecode VM is ~1564x vs C++. Haskell heap allocation for every `Val` is the dominant cost.
-
-**Encoding**:
-```
-Float64:  any valid IEEE 754 double
-Tagged:   [1111_1111_1111_TTTT] [48-bit payload]
-  0000 = Heap pointer (48-bit address)
-  0001 = Int (signed 48-bit)
-  0010 = Bool (0/1)
-  0011 = Char (Unicode codepoint)
-  0100 = Unit
-  0101 = Empty/Nil
-```
-
-**Changes**: Value.hs (newtype Val = Val Word64), VM.hs (pattern match → extractors), Compile.hs (constant pool Word64).
-
-**Expected impact**: 5-10x speedup on numeric benchmarks, 2-3x overall.
-
-### Phase B2: SWITCH Instruction
-
-**Goal**: Replace linear JMPF chains with table-jump SWITCH for pattern matching.
-
-**Expected impact**: 10-20% on pattern-match-heavy benchmarks.
-
-### Phase B3: Direct-Threaded Dispatch
-
-**Goal**: Replace Haskell case-based opcode dispatch with computed goto (via GHC FFI or unboxed arrays).
-
-**Expected impact**: 2-3x from eliminating dispatch overhead.
-
----
-
-## Implementation Order
-
-```
-NATIVE BACKEND:
-  N1-N3 ✅ COMPLETE    (ref-to-alloca, inlining, null nullary)
-  N4    ✅ NOT NEEDED   (LLVM handles float unboxing)
-  N5    ❌ DISABLED     (alias bug — needs provenance analysis)
-  N6    ← Capturing closures (biggest gap)
-  N7    ← Perceus RC
-  N8    ← Class dispatch
-  N9    ← Effect handlers
-
-BYTECODE VM:
-  B1    ← NaN-Boxing (biggest impact)
-  B2    ← SWITCH instruction
-  B3    ← Direct-threaded dispatch
-```
-
----
-
-## Future Work (Not Yet Planned)
-
-- **SIMD codegen**: Vec2/4/8/16 operations mapped to hardware SIMD
-- **Bytecode caching**: .tlb serialization format
-- **Parallel compilation**: Multi-threaded module compilation
+# tulam Phased Implementation Plan
+
+## 1. Status and Authority
+
+This is the only authoritative cross-project implementation roadmap. Focused
+design documents may contain subsystem checklists, but they do not define phase
+ordering or completion status.
+
+The normative language is defined by:
+
+1. [LanguageReference.md](LanguageReference.md) for surface syntax and static
+   behavior;
+2. [LanguageDesign.md](LanguageDesign.md) for language semantics;
+3. [TargetDesign.md](TargetDesign.md) for compilation and execution targets;
+4. focused design documents for subsystem details.
+
+A phase is complete only when its acceptance gate passes. Existing code is a
+useful baseline, not a reason to weaken the specification.
+
+## 2. Verified Baseline
+
+Snapshot taken on 2026-08-03 from the current worktree.
+
+### 2.1 Working foundations
+
+- Haskell compiler, interpreter, REPL, module loader, bytecode VM, and LLVM
+  native pipeline all exist.
+- The parser covers the established ADT, product, record, Pi/Sigma, class,
+  structure, effect, repr, module, and target-block baseline.
+- Strict type checking is the default. The standard library reaches zero strict
+  type errors and zero residual type metavariables in the current test suite.
+- Bidirectional checking, row unification, cumulative universes, positivity,
+  termination, coverage, GADT refinement, nominal class subtyping, structure
+  constraints, and type elaboration have useful implementations.
+- Surface monomorphization and target-specific instance/handler maps support the
+  existing libraries.
+- Bytecode supports closures, mutable values, effects, and class operations at a
+  useful baseline.
+- LLVM has a working CLM -> LIR -> LLVM pipeline, arithmetic, constructors,
+  pattern matching, mutation intrinsics, closures in selected paths, and class
+  construction/field access.
+
+### 2.2 Known semantic gaps
+
+- Stage-R is not closed: many standard-library declarations still contain
+  `ESurface` fallback nodes and later passes re-interpret surface expressions.
+- Dependent Pi application substitutes inferred/static types in important paths
+  instead of the accepted argument term.
+- Sigma parsing and internal nodes exist, but complete dependent introduction,
+  elimination, witness scope, erasure, and runtime layout do not.
+- Stable binder and declaration identity is incomplete; much elaboration still
+  depends on names.
+- Evidence selection is split across checking and monomorphization. Coherence and
+  higher-order evidence are not represented end to end.
+- Laws do not yet have a sound status/evidence model.
+- Effects have useful rows and handlers, but not the normative deep-handler,
+  scoped-resumption, and qualifier semantics.
+- Explicit `Lazy(a)`/`~expr` call-by-need is not implemented end to end.
+- The implementation still accepts legacy expression target switching, while
+  declaration placement policies and the target plan graph are not implemented.
+- Repr mappings are not yet justified and selected through explicit Iso/Embed
+  evidence per target profile.
+- LLVM dynamic/super method calls and general effect handlers remain incomplete.
+- Structured concurrency, channels, actors, and STM are designs rather than
+  implemented language facilities.
+
+### 2.3 Test status
+
+| Suite | Result | Meaning |
+|-------|--------|---------|
+| `stack test` | 559/560 passing | one conformance failure: Stage-R surface fallbacks remain |
+| standard-library strict check | passing | zero type errors and zero residual metas |
+| `tests/run_backends.sh` | failing | bytecode reaches a pattern-match failure; LLVM emits invalid `null` in an integer position |
+| `tests/run_classes.sh` | failing | bytecode reports 0/0 assertions; native compilation fails |
+| `tests/run_awfy.sh` | invalid result | all nine native runs report `FAILED`, bytecode reports `0 us`, but the script exits successfully |
+| `tests/bench_backends.sh 1` | completes | seven custom cases run; one-iteration native timings hit the 1 ms measurement floor |
+
+The backend failures must be rechecked against the in-progress source changes in
+the worktree. They are still release blockers regardless of origin.
+
+## 3. Ordering Principles
+
+The phase order follows these dependencies:
+
+1. restore a trustworthy baseline before changing semantics;
+2. close typed elaboration before adding more constructs;
+3. make Pi/Sigma/equality/subtyping sound before relying on dependent evidence;
+4. make evidence, laws, effects, repr, and runtime boundaries explicit before
+   target planning;
+5. implement target abstraction before a specific accelerator provider;
+6. establish memory/runtime correctness before broad concurrency;
+7. optimize only behind semantic and differential tests.
+
+Phases may overlap only where their acceptance gates do not depend on one
+another. Documentation and conformance tests advance with every phase.
+
+## 4. Roadmap Summary
+
+| Phase | Deliverable | Depends on |
+|-------|-------------|------------|
+| 0 | Restore and freeze the baseline | current worktree |
+| 1 | Closed typed elaboration (Stage-R) | 0 |
+| 2 | Proper Pi, universes, equality, and subtype coercions | 1 |
+| 3 | Proper Sigma, existentials, telescopes, and dependent matching | 2 |
+| 4 | Explicit evidence, coherence, laws, and repr | 3 |
+| 5 | Normative effect rows and deep handlers | 4 |
+| 6 | Runtime and backend semantic parity | 5 |
+| 7 | Full explicit laziness | 6 |
+| 8 | Abstract target surface and static planning | 4, 5, 7 |
+| 9 | Dynamic target discovery, transfer, fallback, and isolation | 8 |
+| 10 | High-performance compute and accelerator providers | 8, 9 |
+| 11 | OOP and foreign-platform target providers | 6, 8 |
+| 12 | Structured concurrency, channels, actors, and STM | 7, 9 |
+| 13 | Separate compilation, artifacts, tooling, and stabilization | all public semantics |
+
+## 5. Phase 0: Restore and Freeze the Baseline
+
+### Goals
+
+- return unit and multi-backend correctness suites to green;
+- separate genuine regressions from newly asserted conformance failures;
+- make test output reproducible and machine-readable;
+- remove inaccurate status claims from executable docs and scripts.
+
+### Work
+
+1. Fix the bytecode pattern-match regression in `BCTest_Core.tl` execution.
+2. Fix LLVM emission that uses `null` where an integer/word value is required.
+3. Add a compact test manifest containing suite name, expected count, timeout,
+   supported backend, and required external tools.
+4. Preserve the Stage-R coverage check as an expected red conformance gate or
+   split it from the otherwise green unit suite until Phase 1 closes it.
+5. Make test scripts fail on compilation failure, zero discovered assertions,
+   missing timing output, or a failed benchmark row.
+6. Run and record unit, backend, class, AWFY, and custom benchmark baselines.
+7. Add deterministic seeds, adequate timing resolution/warmup, correctness
+   checks, and machine-readable benchmark records.
+
+### Acceptance gate
+
+- all previously supported semantic tests pass on their declared backends;
+- expected conformance gaps are isolated and named, not hidden as warnings;
+- benchmark scripts complete or report an explicit unsupported dependency;
+- CI can distinguish build, semantic, differential, and performance failures.
+
+## 6. Phase 1: Closed Typed Elaboration
+
+### Goals
+
+- make Stage-R the single semantic input to specialization and code generation;
+- eliminate semantic rediscovery from the surface AST;
+- establish strict pass-boundary invariants.
+
+### Work
+
+1. Add stable `BinderId`, `DeclId`, instance, effect, operation, class, method,
+   repr, and target-implementation identities.
+2. Preserve source spans and origin chains through desugaring and elaboration.
+3. Expand `ElabExpr` to cover every currently supported surface family.
+4. Represent call intent explicitly: direct, evidence, method, effect/handler,
+   and intrinsic.
+5. Move obligation creation and resolution into typed elaboration.
+6. Remove `ESurface` lowering from `Monomorphize` and `CompileDriver` one family
+   at a time.
+7. Finalize all type/row/level metavariables or validly generalize them.
+8. Add an invariant checker after elaboration and every specialization pass.
+
+### Acceptance gate
+
+- standard library and test programs have zero `ESurface` nodes;
+- no unresolved `CLMIAP` reaches a backend;
+- no residual metavariable reaches specialization;
+- all calls have stable semantic IDs and explicit intent;
+- current bytecode and LLVM correctness behavior remains unchanged.
+
+## 7. Phase 2: Proper Pi, Universes, Equality, and Subtyping
+
+### Goals
+
+- implement actual dependent functions;
+- separate conversion, inference, and nominal subtyping;
+- make universe handling predictable and sound.
+
+### Work
+
+1. Introduce capture-avoiding term substitution over typed terms and types.
+2. Change Pi application to substitute the accepted argument term.
+3. Track explicitness, relevance, and multiplicity on binders.
+4. Implement definitional equality with controlled transparency and typed
+   normalization.
+5. Replace ad hoc universe unification with level constraints and cumulativity.
+6. Define which terminating declarations may unfold during checking.
+7. Elaborate class subsumption to explicit upcast coercions.
+8. Replace class `as` downcasts with checked `downcast` operations; reserve `as`
+   for repr conversion.
+9. Add alpha-equivalence, capture, higher-universe, and subtype-dependent tests.
+
+### Acceptance gate
+
+- dependent result types retain value arguments, not their types;
+- alpha-renaming and substitution are capture safe;
+- universe inconsistency is rejected with actionable diagnostics;
+- subtype acceptance creates an inspectable coercion node;
+- no type checker path uses subtype success as definitional equality.
+
+## 8. Phase 3: Proper Sigma and Dependent Data
+
+### Goals
+
+- complete dependent products and existential abstraction;
+- use telescopes consistently for constructors, records, evidence, and target
+  discovery.
+
+### Work
+
+1. Elaborate Sigma introduction against dependent second-component types.
+2. Elaborate `unpack` with witness/value binders and escape checking.
+3. Define retained versus erased witness layout.
+4. Lower retained telescopes to flat runtime fields with stable layout metadata.
+5. Integrate dependent pattern refinement with GADT constructor results.
+6. Make record/product field dependency use the same telescope machinery.
+7. Add existential abstraction tests across functions and modules.
+8. Add negative tests for escaping witnesses and invalid dependent fields.
+
+### Acceptance gate
+
+- Pi and Sigma share one binder/substitution implementation;
+- existential witnesses cannot escape scope;
+- erased witnesses affect typing but not runtime layout;
+- bytecode and LLVM agree on retained telescope representation;
+- GADT and dependent-record tests pass in strict mode.
+
+## 9. Phase 4: Evidence, Coherence, Laws, and Repr
+
+### Goals
+
+- make algebraic abstraction first-class and predictable;
+- make law use honest;
+- make representation selection explicit and coherent.
+
+### Work
+
+1. Elaborate `requires` to typed implicit evidence Pi binders.
+2. Represent instances as evidence values with stable identities.
+3. Define lexical, imported, derived, and target-refined coherence rules.
+4. Reject ambiguous overlap; support explicit named evidence when needed.
+5. Support evidence in fields, returns, higher-order functions, and Sigma values.
+6. Remove automatic global morphism-path composition. Provide explicit composed
+   bridges/functions where desired.
+7. Type each `law` as a proposition and attach declared/tested/proven/trusted or
+   compiler-validated status.
+8. Add property-test generation and optimizer trust policy.
+9. Require repr declarations to provide coherent `Iso` or directional `Embed`
+   evidence plus invariants/status.
+10. Select one default repr per target profile and specialization context.
+
+### Acceptance gate
+
+- every implicit dispatch in Stage-R names selected evidence;
+- ambiguous programs fail deterministically;
+- first-class evidence works without monomorphizer reconstruction;
+- no optimization assumes an unvalidated law;
+- `as` resolves only declared repr evidence;
+- repr round-trip/property suites run for standard representations.
+
+## 10. Phase 5: Effects and Deep Handlers
+
+### Goals
+
+- implement the normative row-polymorphic, deep-handler model;
+- make resumption cost and safety explicit;
+- preserve direct-style performance when handlers are statically known.
+
+### Work
+
+1. Normalize effect rows and make operation IDs explicit in Stage-R.
+2. Implement deep handler scope and scoped `resume` bindings.
+3. Add `Abort`, `Linear`, `Affine`, and `Many` resumption requirements, keeping
+   affine as the default.
+4. Enforce multiplicity and prohibit resumption escape unless explicitly typed.
+5. Lower known one-shot handlers to direct calls/jumps where valid.
+6. Add selective CPS for general resumptions and runtime frames for dynamic
+   handlers.
+7. Specify exception, cancellation, resource cleanup, and target failure effects.
+8. Rebase actions, mutable refs/arrays, Console, FileIO, and State on the same
+   effect semantics.
+
+### Acceptance gate
+
+- nested and resumed handlers are observably deep on all supporting backends;
+- illegal multi-resume programs fail statically;
+- effect rows contain no unresolved labels at artifact boundaries;
+- direct known handlers have benchmarked near-direct-call lowering;
+- cleanup and exception behavior is differential-tested.
+
+## 11. Phase 6: Runtime and Backend Semantic Parity
+
+### Goals
+
+- make bytecode and LLVM reliable hosts for the complete semantic core;
+- establish memory safety before laziness, remote execution, and concurrency.
+
+### Work
+
+1. Complete general capturing closures and a stable closure calling convention.
+2. Complete class construction, field access, dynamic calls, super calls, and
+   target-independent fallback dispatch in LLVM.
+3. Implement the Phase 5 handler strategies in both backends.
+4. Introduce ownership/provenance analysis before any last-use deallocation.
+5. Implement tested RC/drop/reuse or another selected production memory model.
+6. Define foreign ownership, pinning, finalization, and callback lifetimes.
+7. Preserve stack traces and source maps through specialization.
+8. Keep NaN boxing, switch dispatch, unboxing, inlining, and allocation
+   optimization behind differential and fuzz tests.
+
+### Acceptance gate
+
+- the full semantic conformance suite passes on bytecode and LLVM;
+- long-running allocation tests have bounded memory;
+- closure, class, effect, error, and cleanup behavior is equivalent;
+- sanitizers/provenance tests show no use-after-free or double-free;
+- optimization-off and optimization-on results are equivalent.
+
+## 12. Phase 7: Full Explicit Laziness
+
+### Goals
+
+- implement full memoized call-by-need while keeping strict evaluation default;
+- make laziness compatible with effects and later threading.
+
+### Work
+
+1. Implement `Lazy(a)`, `delay`, `force`, `~expr`, lazy fields, and lazy binders.
+2. Add explicit `EDelay`/`EForce` and runtime-core operations.
+3. Implement unevaluated/evaluating/evaluated/failed thunk states.
+4. Preserve sharing, black-hole detection, exception memoization, and handler
+   scope.
+5. Implement demand analysis, worker/wrapper transformation, and safe force
+   elimination.
+6. Support corecursive streams and cyclic lazy data without making all data lazy.
+7. Design atomic thunk ownership/waiting now; activate it in Phase 12.
+
+### Acceptance gate
+
+- forcing occurs at most once in single-threaded execution;
+- repeated failure observes the memoized failure policy;
+- black holes are diagnosed;
+- infinite productive structures work;
+- strict programs pay no mandatory thunk allocation cost;
+- bytecode and LLVM pass identical lazy/effect interaction tests.
+
+## 13. Phase 8: Abstract Target Surface and Static Planning
+
+### Goals
+
+- implement the unified target abstraction without CPU/GPU hard-coding;
+- keep placement optional for ordinary callers;
+- make compilation and execution components composable.
+
+### Work
+
+1. Remove expression `TargetSwitch` from parser, AST, checker, and CLM.
+2. Parse and elaborate declaration `on policy` and module
+   `default target policy;` clauses.
+3. Define standard `Target`, `Supports`, `Handles`, `Compiles`, `Executes`,
+   `Portable`, and related evidence interfaces in the library/compiler contract.
+4. Treat policies as ordinary pure ADT values normalized for planning.
+5. Expand target blocks to functions/actions/methods, instances, handlers, repr,
+   extern metadata, and private helpers.
+6. Check every target variant as a refinement of a canonical declaration.
+7. Infer capability, effect, representation, ABI, and transfer requirements.
+8. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
+9. Model current bytecode and LLVM outputs as initial target providers.
+
+### Acceptance gate
+
+- ordinary source calls contain no placement ceremony;
+- legacy target-switch and call-site placement syntax is rejected;
+- variant contract mismatches fail before code generation;
+- one canonical function can produce bytecode and LLVM target variants through
+  the same planning API;
+- plan dumps explain selection, requirements, and rejected alternatives.
+
+## 14. Phase 9: Dynamic Targets, Transfer, and Fallback
+
+### Goals
+
+- support live devices, processes, containers, and remote workers uniformly;
+- provide safe fallback without hiding transfer or replay semantics.
+
+### Work
+
+1. Implement target discovery as Sigma packages containing profile/handle and
+   evidence.
+2. Add `Remote(t,a)` residence and explicit `Transfer(a, from, to)` bridges.
+3. Derive transfers only for `Portable` values with compatible repr/ABI evidence.
+4. Add runtime candidate scoring, availability checks, plan caching, and telemetry.
+5. Permit pre-start fallback; require explicit replay/recovery policy after
+   observable execution begins.
+6. Carry cancellation and target failure through effects.
+7. Implement a local process/container target as the first heterogeneous proof,
+   then a remote worker target.
+8. Fuse adjacent target regions and eliminate redundant round trips.
+
+### Acceptance gate
+
+- discovery is statically typed and uses no dynamic cast escape hatch;
+- non-portable values cannot cross target boundaries;
+- fallback never duplicates an observable effect without explicit permission;
+- local, isolated-process, and remote profiles use the same APIs;
+- diagnostics show transfer volume, residence, candidate rejection, and fallback.
+
+## 15. Phase 10: High-Performance Compute and Accelerators
+
+### Goals
+
+- deliver portable high-level math with specialized SIMD/parallel/accelerator
+  execution;
+- make shape, algebra, and law information useful to optimization.
+
+### Work
+
+1. Finish SIMD vector representations and lane operations on current native
+   targets.
+2. Define bulk/shape/memory-space structures without backend-specific keywords.
+3. Specialize kernels using dependent dimensions and retained shape evidence.
+4. Add target variants for matrix, vector, transform, statistics, and collection
+   primitives while preserving canonical contracts.
+5. Introduce an accelerator target provider only after the abstract contracts
+   work for bytecode, LLVM, and process/container targets.
+6. Implement kernel legality checks, fusion, buffer residence, transfer planning,
+   asynchronous launch, and compatible general-target fallback.
+7. Gate reassociation/vectorization on numeric semantics and validated laws;
+   never assume exact Field laws for IEEE floating point.
+8. Add numerical tolerance, determinism, transfer-inclusive performance, and
+   differential benchmark suites.
+
+### Acceptance gate
+
+- the same library call runs on native scalar, SIMD, and at least one accelerator
+  provider through policy selection;
+- unavailable accelerators fall back before observable start;
+- transfer cost is visible in plans and benchmarks;
+- numerical contracts are explicit and tested;
+- no accelerator name appears in canonical function signatures unless the API is
+  intentionally target-specific.
+
+## 16. Phase 11: OOP and Foreign-Platform Providers
+
+### Goals
+
+- preserve first-class tulam classes while mapping naturally to target object
+  systems;
+- make interop contract-first and target-specific only in implementation.
+
+### Work
+
+1. Finalize class ABI metadata, virtual slots, nominal identity, and visibility.
+2. Complete native C++-compatible class lowering where ABI guarantees permit it.
+3. Implement .NET and JavaScript/TypeScript target providers using native class
+   models.
+4. Build metadata resolvers for assemblies, packages, headers/modules, and Apple
+   frameworks.
+5. Map nullability, exceptions, async APIs, callbacks, generics, ownership, and
+   contained mutation into ordinary types/effects/classes.
+6. Keep foreign layouts in target metadata/repr rather than public source
+   annotations.
+7. Add cross-language subclassing/conformance only where the target ABI can
+   preserve tulam's contract.
+
+### Acceptance gate
+
+- ordinary tulam class code maps to native target classes without per-class user
+  boilerplate;
+- method types, inheritance, override/final rules, and effects remain invariant;
+- unsupported ABI mappings fail with focused diagnostics;
+- round-trip callback, exception, ownership, and subclass tests pass per target.
+
+## 17. Phase 12: Structured Concurrency, Channels, Actors, and STM
+
+### Goals
+
+- add concurrency as a natural extension of effects, targets, and scope-indexed
+  resources;
+- avoid unstructured task leaks and unsound lazy/memory behavior.
+
+### Work
+
+1. Implement scope-indexed `Task(scope,a)` and structured spawn/await/cancel APIs.
+2. Add nursery/supervisor semantics and deterministic cleanup.
+3. Integrate target handles so a task may execute locally or on another selected
+   target without changing task semantics.
+4. Implement bounded channels with close/backpressure/select behavior.
+5. Build actors as a library/runtime layer over tasks and channels.
+6. Implement STM with typed `STM(a)`, retry/orElse, validation, and effect
+   restrictions.
+7. Activate thread-safe thunk forcing and concurrent RC/ownership rules.
+8. Add deterministic scheduler mode, race tests, cancellation tests, and stress
+   tests.
+
+### Acceptance gate
+
+- tasks cannot outlive their scope without an explicit detached capability;
+- cancellation and exceptions preserve cleanup across targets;
+- channels and STM have documented fairness/retry semantics;
+- lazy values are forced once under contention;
+- thread/memory sanitizers pass sustained stress suites.
+
+## 18. Phase 13: Separate Compilation and Product Stabilization
+
+### Goals
+
+- make the language usable as a reproducible multi-target toolchain;
+- stabilize interfaces without freezing implementation experimentation.
+
+### Work
+
+1. Emit typed module interfaces with semantic IDs, class/evidence/effect/repr
+   contracts, target requirements, and law status.
+2. Separate semantic interface hashes from target artifact hashes.
+3. Implement incremental and parallel module compilation.
+4. Serialize bytecode, native objects, target plan fragments, and debug maps.
+5. Add package resolution, lockfiles, capability declarations, and reproducible
+   build manifests.
+6. Build language-server queries from the typed elaboration database.
+7. Add formatter, documentation generator, profiler, target-plan inspector, and
+   conformance runner.
+8. Run fuzzing, differential testing, ABI compatibility, long-running memory,
+   and release performance gates.
+
+### Acceptance gate
+
+- unchanged semantic interfaces avoid dependent rechecking;
+- target artifact changes do not falsely change semantic identity;
+- clean and incremental builds are equivalent and reproducible;
+- editor/tooling answers use the same typed facts as compilation;
+- a versioned language conformance suite covers every normative reference section.
+
+## 19. Continuous Workstreams
+
+These run through all phases and do not get deferred to a cleanup phase.
+
+### Documentation conformance
+
+- update Language Reference examples before accepting surface syntax changes;
+- update focused semantics in the same change as compiler behavior;
+- reject undocumented parser forms and stale examples in CI.
+
+### Diagnostics
+
+- preserve source spans and declaration context;
+- explain inferred/expected types, evidence candidates, effect rows, coercions,
+  target requirements, and fallback decisions;
+- test important diagnostics as stable user-facing behavior.
+
+### Testing
+
+- unit and property tests for local algorithms;
+- negative tests for static rejection;
+- elaborated/core-shape tests for pass invariants;
+- bytecode/native/target differential tests;
+- fuzzing for parser, substitution, unification, and serialization;
+- benchmark gates with correctness checks and recorded environments.
+
+### Performance
+
+- measure compile time, runtime, allocation, code size, transfer, and latency;
+- retain optimization-off reference modes;
+- require semantics-preserving evidence for every transformation;
+- keep benchmark-specific tuning out of canonical semantics.
+
+## 20. Immediate Next Work
+
+The highest-value sequence is:
+
+1. fix the current bytecode and LLVM backend regressions;
+2. make the 560-test suite green except for explicitly isolated future-feature
+   conformance tests;
+3. eliminate Stage-R `ESurface` nodes, starting with intrinsics/effect operations
+   and structure methods that account for most holes;
+4. route monomorphization and both backends exclusively through closed Stage-R;
+5. implement term substitution and explicit subtype coercions;
+6. complete Sigma introduction/elimination and existential scope;
+7. only then migrate evidence, laws, effects, laziness, and targets.
+
+This sequence gives every ambitious later feature a sound shared foundation and
+turns each subsequent design into an incremental compiler extension rather than
+another parallel semantic path.

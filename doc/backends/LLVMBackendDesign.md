@@ -1,5 +1,9 @@
 # tulam LLVM Backend Design
 
+This document defines LLVM backend mechanics only. Surface syntax and language
+semantics are owned by `../LanguageReference.md` and `../LanguageDesign.md`;
+cross-project phase ordering is owned by `../ImplementationPlan.md`.
+
 ## Table of Contents
 
 1. [Executive Summary](#1-executive-summary)
@@ -19,7 +23,7 @@
 15. [SIMD & Numeric Fast Paths](#15-simd--numeric-fast-paths)
 16. [CLM IR Reference for Codegen](#16-clm-ir-reference-for-codegen)
 17. [LLVM IR Mapping](#17-llvm-ir-mapping)
-18. [Implementation Phases](#18-implementation-phases)
+18. [Backend Milestones](#18-backend-milestones)
 19. [Research References](#19-research-references)
 
 ---
@@ -37,7 +41,7 @@ This document describes the design for tulam's LLVM native code backend, targeti
 | **Polymorphism compilation** | Monomorphization + witness tables | Direct calls for known types; fallback for generics |
 | **Closure strategy** | Defunctionalization + flat closures | No indirect calls; cache-friendly; LLVM-optimizable |
 | **Value representation** | Three-tier (unboxed / tagged-pointer / heap) | Zero allocation for primitives; compact polymorphic repr |
-| **Laziness** | Explicit opt-in with demand-analysis suggestions | No hidden thunk overhead; lazy only where beneficial |
+| **Laziness** | Explicit `Lazy(a)` / `~expr`, optimized by demand analysis | No hidden thunk overhead in strict code |
 | **Calling convention** | Standard C (cdecl/aapcs) | Avoids GHC's LLVM pain points; interop-friendly |
 
 ### Performance Targets
@@ -100,7 +104,7 @@ Type-dependent functions are erased to `CLMEMPTY` during CLM conversion (Pass 4)
 | **Idris 2** | Strict (CBV) + erasure | QTT quantities (0/1/omega) | Zero for erased | Explicit |
 | **MLton (SML)** | Strict (CBV) | N/A (always strict) | Zero | Manual (refs) |
 | **Koka** | Strict (CBV) | N/A | Zero | Perceus RC reuse |
-| **tulam (proposed)** | **Strict (CBV) + selective lazy** | **Demand analysis + explicit `lazy`** | **Zero by default; thunk only for `lazy`** | **Perceus RC + memoized thunks** |
+| **tulam (proposed)** | **Strict (CBV) + explicit call-by-need** | **Demand analysis + `Lazy(a)`/`~expr`** | **Zero by default; thunk only when requested** | **Perceus RC + memoized thunks** |
 
 ### 3.2 Memory Management Comparison
 
@@ -150,7 +154,7 @@ Type-dependent functions are erased to `CLMEMPTY` during CLM conversion (Pass 4)
 
 | Stage | GHC | OCaml | MLton | Lean 4 | tulam (proposed) |
 |-------|-----|-------|-------|--------|-----------------|
-| **Source → Core** | Desugar + typecheck → Core | Parse + typecheck → Lambda | Parse + typecheck → AST | Elaboration → IR | Parse → Surface → CLM |
+| **Source → Core** | Desugar + typecheck → Core | Parse + typecheck → Lambda | Parse + typecheck → AST | Elaboration → IR | Parse → Surface → Stage-R → runtime core |
 | **Core → Core** | Simplifier (20+ passes) | Flambda/Closure | SSA opts | LCNF opts | 5 CLM opts + 7 new passes |
 | **Core → Low-level** | STG → Cmm → NCG/LLVM | Closure convert → C-- | Defunc → SSA → RSSA | Compiler IR → C | Defunc + mono → LLVM IR |
 | **Low-level → Native** | NCG or LLVM backend | Emit x86/ARM | Emit x86 | cc (gcc/clang) | LLVM optimizer + codegen |
@@ -158,23 +162,28 @@ Type-dependent functions are erased to `CLMEMPTY` during CLM conversion (Pass 4)
 
 ---
 
-## 4. Evaluation Strategy: Strict with Clairvoyant Laziness
+## 4. Evaluation Strategy: Strict with Explicit Laziness
 
 ### 4.1 Theoretical Foundation
 
 Based on Hackett & Hutton (ICFP 2019): *"Call-by-need is clairvoyant call-by-value"* — lazy evaluation produces the same results as strict evaluation with a perfect oracle that skips unused computations. This means **the better our strictness/demand analysis, the closer strict code gets to lazy code's best case**.
 
-tulam inverts the usual approach:
-- **GHC**: Everything lazy by default → analyze to find strict positions → optimize to strict
-- **tulam**: Everything strict by default → analyze to find where laziness helps → add laziness selectively
+tulam inverts the usual default:
+- **GHC**: Everything lazy by default, then analysis finds strict positions.
+- **tulam**: Everything strict by default; programmers request call-by-need with
+  `Lazy(a)` or `~expr`, and analysis optimizes the resulting explicit forces and
+  thunks.
+
+Demand analysis never introduces observable laziness by itself. Doing so could
+change termination, effects, exception timing, and target interactions.
 
 ### 4.2 Three-Tier Evaluation
 
 | Tier | Detection | Runtime Cost | When Used |
 |------|-----------|-------------|-----------|
-| **Strict (default)** | Everything not marked lazy | Zero overhead | All arguments, all bindings |
+| **Strict (default)** | Everything not typed `Lazy` | Zero overhead | All arguments, all bindings |
 | **Absent** | Demand analysis proves unused | Negative (saves work) | Unused fields, dead code |
-| **Lazy (memoized)** | Explicit `lazy` keyword or compiler suggestion | Thunk alloc + force check | Coinductive types, conditional expensive computation |
+| **Lazy (memoized)** | Explicit `Lazy(a)` / `~expr` | Thunk alloc + force check | Coinductive types, conditional expensive computation |
 
 ### 4.3 Demand Analysis (Pass 6)
 
@@ -205,13 +214,12 @@ Demand signature: `f :: <S(S1, S, A)>` — strict in `p`, strict-once in `x`, st
 - `x` field: Unbox + evaluate immediately
 - `y` field: Unbox, evaluate only in `then` branch (code motion)
 
-### 4.4 Selective Lazy Bindings
+### 4.4 Explicit Lazy Bindings
 
 For cases where laziness genuinely helps (e.g., infinite streams, expensive-but-rarely-needed computations):
 
-```
-// tulam syntax (future):
-lazy value expensiveTable : Array(Int) = generateLargeTable(1000000);
+```tulam
+value expensiveTable : Lazy(Array(Int)) = ~generateLargeTable(1000000);
 
 // Compiles to:
 // Thunk layout:
@@ -222,7 +230,9 @@ lazy value expensiveTable : Array(Int) = generateLargeTable(1000000);
 //        else { thunk.value = eval(thunk.closure); thunk.evaluated = true; return thunk.value; }
 ```
 
-The `lazy` keyword would be validated by the demand analyzer: if a `lazy` binding is always strict (used on every path), the compiler emits a warning suggesting it should be strict.
+If a lazy binding is forced unconditionally and exactly once, the compiler may
+suggest a strict binding or remove the thunk when that transformation preserves
+effects, exception behavior, sharing, and termination.
 
 ### 4.5 Call-by-Need with Value Reuse
 
@@ -564,8 +574,8 @@ Each `CLMLAM` in the program is assigned a unique closure tag. Free variables be
 
 ```
 // tulam source:
-function addN(n:Int) : Int -> Int = \x -> x + n;
-function mulN(n:Int) : Int -> Int = \x -> x * n;
+function addN(n:Int) : Int -> Int = fn(x) = x + n;
+function mulN(n:Int) : Int -> Int = fn(x) = x * n;
 
 // After defunctionalization:
 // Closure constructors (reuse CLMCON tag infrastructure):
@@ -1196,8 +1206,8 @@ Based on Xie et al. (2020) — *"Effect Handlers, Evidently"*:
 //   with ConsoleHandler { putStrLn(s) = ...; readLine() = ... }
 
 // After CPS:
-ConsoleHandler_putStrLn("hello", \() ->
-    ConsoleHandler_readLine(\line ->
+ConsoleHandler_putStrLn("hello", fn() =
+    ConsoleHandler_readLine(fn(line) =
         line))
 
 // LLVM: standard function calls with continuation closures
@@ -1546,7 +1556,7 @@ function map(f: a -> b, xs:List(a)) : List(b) = match
     | f, Nil -> Nil
     | f, Cons(h, t) -> Cons(f(h), map(f, t));
 
-// Call: map(\x -> x + 1, myList)  -- monomorphized to Int
+// Call: map(fn(x) = x + 1, myList)  -- monomorphized to Int
 ```
 
 ```llvm
@@ -1599,7 +1609,10 @@ unreachable:
 
 ---
 
-## 18. Implementation Phases
+## 18. Backend Milestones
+
+These labels describe LLVM-backend work packages only. Completion status and
+cross-project order are defined in `../ImplementationPlan.md`.
 
 ### Phase A: Basic LLVM IR Emission (Foundation)
 

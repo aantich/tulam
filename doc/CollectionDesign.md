@@ -14,7 +14,11 @@ Four rules follow from this:
 
 3. **Separate orthogonal capabilities into separate algebras.** "Can I fold it?", "Does it have a size?", "Can I index into it?", "Can I build one?" — these are independent questions with independent answers. A single monolithic typeclass that bundles them all forces containers to either implement operations that make no sense for them or be excluded entirely.
 
-4. **Algebraic laws license optimizations.** When `Bulk` promises index-map and generate-size laws, the compiler can lower operations to SIMD or GPU intrinsics without the programmer changing a line of code.
+4. **Validated algebraic laws license optimizations.** When a `Bulk` instance has
+   proved or build-trusted index-map and generate-size laws, the compiler can
+   lower operations to vector or parallel target implementations without the
+   programmer changing a call site. Merely declaring or testing a law is not an
+   optimization license.
 
 
 ## 2. Critique of Haskell's Approach
@@ -35,7 +39,10 @@ Haskell's `Foldable`/`Traversable` hierarchy was a step forward from standalone 
 
 ### 2.4. No size information
 
-`Foldable` does not know the size of a container. `length` is defined as `foldl' (\c _ -> c + 1) 0`, which is always O(n). An `Array` that stores its length in a machine word still pays O(n) to answer "how big are you?" through `Foldable`.
+`Foldable` does not know the size of a container. `length` can be defined as
+`foldl(fn(c, _) = c + 1, 0, xs)`, which is always O(n). An `Array` that stores
+its length in a machine word still pays O(n) to answer "how big are you?"
+through `Foldable`.
 
 ### 2.5. No construction
 
@@ -87,10 +94,10 @@ algebra Foldable(c:Type1) = {
     /// Map each element to a monoid value and fold.
     function foldMap(f: a -> m, xs:c(a)) : m
         requires Monoid(m) =
-        foldl(\acc, x -> combine(acc, f(x)), empty, xs);
+        foldl(fn(acc, x) = combine(acc, f(x)), empty, xs);
 
     law foldr_foldl(f: a -> a -> a, z:a, xs:c(a)) =
-        foldr(f, z, xs) === foldl(\b, a -> f(a, b), z, xs)
+        foldr(f, z, xs) === foldl(fn(b, a) = f(a, b), z, xs)
 };
 ```
 
@@ -120,10 +127,10 @@ algebra Searchable(c:Type1) extends Foldable(c) = {
 
     function elem(x:a, xs:c(a)) : Bool
         requires Eq(a) =
-        any(\y -> y == x, xs);
+        any(fn(y) = y == x, xs);
 
     function count(pred: a -> Bool, xs:c(a)) : Int =
-        foldl(\n, x -> if pred(x) then n + 1 else n, 0, xs);
+        foldl(fn(n, x) = if pred(x) then n + 1 else n, 0, xs);
 
     law find_any(pred: a -> Bool, xs:c(a)) =
         any(pred, xs) === match find(pred, xs)
@@ -140,12 +147,12 @@ Separate from `Foldable` because not all foldables support rebuilding a containe
 algebra Filterable(c:Type1) extends Foldable(c) = {
     function filter(pred: a -> Bool, xs:c(a)) : c(a);
     function partition(pred: a -> Bool, xs:c(a)) : Pair(c(a), c(a)) =
-        Pair(filter(pred, xs), filter(\x -> not(pred(x)), xs));
+        Pair(filter(pred, xs), filter(fn(x) = not(pred(x)), xs));
     function filterMap(f: a -> Maybe(b), xs:c(a)) : c(b);
 
-    law filter_id(xs:c(a)) = filter(\_ -> True, xs) === xs;
+    law filter_id(xs:c(a)) = filter(fn(_) = True, xs) === xs;
     law filter_empty(xs:c(a)) =
-        isEmpty(filter(\_ -> False, xs)) === True
+        isEmpty(filter(fn(_) = False, xs)) === True
         requires Sized(c)
 };
 ```
@@ -174,7 +181,7 @@ algebra Buildable(c:Type1) extends Sized(c) = {
 
     /// A container of n copies of the same element.
     function replicate(n:Int, x:a) : c(a) =
-        foldl(\acc, _ -> snoc(acc, x), bempty(), range(0, n));
+        foldl(fn(acc, _) = snoc(acc, x), bempty(), range(0, n));
 
     law empty_size() = size(bempty() : c(a)) === 0
         requires Eq(a);
@@ -217,7 +224,11 @@ algebra Indexable(c:Type1) extends Sized(c) = {
 
 #### Bulk
 
-The gateway to GPU/SIMD acceleration. Any `Bulk` container can participate in parallel computation because its laws guarantee that element access and generation are well-defined. The `Math/LinAlg.tl` and `Math/Stats.tl` morphisms require `Bulk` for vectorized operations.
+The gateway to target-independent bulk optimization. Any `Bulk` container can
+participate when its validated laws, representations, effects, and selected
+target capabilities make a parallel or vector implementation legal. The
+`Math/LinAlg.tl` and `Math/Stats.tl` contracts require `Bulk` without hard-coding
+a processor family.
 
 ```
 algebra Bulk(c:Type1) extends Indexable(c), Functor(c) = {
@@ -261,7 +272,7 @@ algebra Traversable(c:Type1) extends Functor(c), Foldable(c) = {
     law identity(xs:c(a)) =
         traverse(Just, xs) === Just(xs);
     law naturality(t: g(a) -> h(a), f: a -> g(b), xs:c(a)) =
-        t(traverse(f, xs)) === traverse(\x -> t(f(x)), xs)
+        t(traverse(f, xs)) === traverse(fn(x) = t(f(x)), xs)
         requires Applicative(g:Type1), Applicative(h:Type1)
 };
 ```
@@ -279,7 +290,7 @@ algebra Sortable(c:Type1) extends Buildable(c) = {
     function sortBy(cmp: a -> a -> Ordering, xs:c(a)) : c(a);
     function sortOn(f: a -> k, xs:c(a)) : c(a)
         requires Ord(k) =
-        sortBy(\x, y -> compare(f(x), f(y)), xs);
+        sortBy(fn(x, y) = compare(f(x), f(y)), xs);
 
     law sort_idempotent(xs:c(a)) =
         sort(sort(xs)) === sort(xs)
@@ -326,7 +337,7 @@ algebra Sliceable(c:Type1) extends Sized(c) = {
 ```
 function fromFoldable(xs:c1(a)) : c2(a)
     requires Foldable(c1:Type1), Buildable(c2:Type1) =
-    foldl(\acc, x -> snoc(acc, x), bempty(), xs);
+    foldl(fn(acc, x) = snoc(acc, x), bempty(), xs);
 ```
 
 This is not in any algebra. It is a free function that exists at the intersection of two algebras. Any `Foldable` can convert to any `Buildable`. No privileged container needed.
@@ -441,29 +452,35 @@ morphism Descriptive(c:Type1, s:Type) requires Bulk(c), Field(s) = {
 
 This means `mean(myArray)`, `mean(myDenseVector)`, and `mean(fromFoldable(myList) : Array(Float64))` all work. The container does not matter — only the `Bulk` contract matters.
 
-### GPU acceleration through Bulk.toArray/fromArray
+### Target-independent acceleration through `Bulk`
 
-The LLVM backend (see `doc/backends/LLVMBackendDesign.md`) uses `Bulk` laws to lower operations to vectorized code:
+The target planner uses validated `Bulk` laws to consider vector and parallel
+implementations:
 
-1. The `indexMap` law guarantees that `fmap(f, xs)` can be computed element-wise in any order — licensing SIMD and GPU parallelism.
-2. The `generateSize` law guarantees that `generate(n, f)` produces exactly `n` elements — licensing pre-allocation.
-3. The `roundtrip` law guarantees that `toArray`/`fromArray` is faithful — licensing flat-memory interchange with C/LLVM intrinsics.
+1. `indexMap` supports independent element evaluation when `f` is pure or its
+   effects are proved independent.
+2. `generateSize` supports exact allocation and shape specialization.
+3. `roundtrip` supports a faithful flat interchange representation.
 
-When targeting LLVM, a chain like `fmap(f, fmap(g, xs))` on a `Bulk` container fuses into `generate(size(xs), \i -> f(g(index(xs, i))))` — a single pass with no intermediate allocation.
+For a compatible target, a chain such as `fmap(f, fmap(g, xs))` can fuse into
+one generated pass with no intermediate allocation. Exact transformation still
+depends on law status, effect safety, representation, and cost.
 
-### Target-qualified intrinsic instances
+Target providers use the canonical target-block syntax:
 
+```tulam
+target FastAccelerator {
+    instance Bulk(DenseVector) = intrinsic;
+};
+
+target native {
+    instance Bulk(Array) = intrinsic;
+};
 ```
-// GPU-accelerated Bulk for DenseVector on CUDA targets
-instance Bulk(DenseVector)
-    target "cuda" = intrinsic;
 
-// SIMD-accelerated Bulk for Array on x86
-instance Bulk(Array)
-    target "x86" = intrinsic;
-```
-
-The `Bulk` algebra's `toArray`/`fromArray` methods serve as the FFI boundary. Data crosses into the accelerated domain as a flat array, computation happens in parallel, and results come back as a flat array.
+`Bulk.toArray`/`fromArray` supply semantic conversion points. Target-qualified
+`repr` and `Transfer` evidence determine physical storage and movement; the
+collection API does not imply an automatic host/device round trip.
 
 ### Concrete example: linear algebra pipeline
 
@@ -473,7 +490,7 @@ function normalize(xs:c(Float64)) : c(Float64)
     requires Bulk(c:Type1) =
     let m = mean(xs);
     let s = stddev(xs);
-    fmap(\x -> (x - m) / s, xs);
+    fmap(fn(x) = (x - m) / s, xs);
 
 // Usage:
 let data : Array(Float64) = fromFoldable(rawList);
@@ -508,12 +525,12 @@ The `Random` effect layer (future `Math/Random.tl`) uses pure collection algebra
 ```
 // Generate n random samples — effect is in the outer layer
 function sample(n:Int) : Random(Array(Float64)) =
-    traverse(\_ -> randomFloat(), range(0, n));
+    traverse(fn(_) = randomFloat(), range(0, n));
 
 // Shuffle uses Buildable + Indexable internally, effect externally
 function shuffle(xs:Array(a)) : Random(Array(a)) =
     // Fisher-Yates via fold with Random effect threading
-    foldl(\acc, i -> bind(randomInt(0, i), \j -> pure(swap(acc, i, j))),
+    foldl(fn(acc, i) = bind(randomInt(0, i), fn(j) = pure(swap(acc, i, j))),
           pure(xs),
           range(0, size(xs)));
 ```

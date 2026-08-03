@@ -1478,13 +1478,24 @@ exprToCLM' :: Environment -> Set.HashSet Name -> Expr -> CLMExpr
 exprToCLM' _ _ UNDEFINED = CLMEMPTY
 exprToCLM' env scope (Binding v) = CLMBIND (name v) (exprToCLM' env scope $ val v)
 exprToCLM' env scope (Statements exs) = CLMPROG (Prelude.map (exprToCLM' env scope) exs)
--- Class system: ClassName.new(args) → CLMNEW
-exprToCLM' env scope (App (RecFieldAccess ("new", _) (Id className)) args)
-    | Map.member className (classDecls env) =
+-- Class system: ClassName.new(args) → CLMNEW. The class-name head may be
+-- wrapped by Typed from the elaborator; peel those wrappers.
+exprToCLM' env scope (App (RecFieldAccess ("new", _) classHead) args)
+    | Just className <- peelClassId classHead
+    , Map.member className (classDecls env) =
         CLMNEW className (Prelude.map (exprToCLM' env scope) args)
--- Class system: super.method(args) → CLMSCALL
-exprToCLM' env scope (App (RecFieldAccess (methodName, _) (Id "super")) args) =
-    CLMSCALL (CLMID "self") methodName (Prelude.map (exprToCLM' env scope) args)
+  where
+    peelClassId (Id n)       = Just n
+    peelClassId (Typed e _)  = peelClassId e
+    peelClassId _            = Nothing
+-- Class system: super.method(args) → CLMSCALL. "super" may be Typed-wrapped.
+exprToCLM' env scope (App (RecFieldAccess (methodName, _) superHead) args)
+    | isSuperRef superHead =
+        CLMSCALL (CLMID "self") methodName (Prelude.map (exprToCLM' env scope) args)
+  where
+    isSuperRef (Id "super")     = True
+    isSuperRef (Typed e _)      = isSuperRef e
+    isSuperRef _                = False
 -- Class system: obj.method(args) → CLMMCALL when obj is known class type
 exprToCLM' env scope (App (RecFieldAccess (memberName, _) objExpr) args)
     | Just className <- inferClassFromExpr env objExpr
@@ -1707,6 +1718,10 @@ substId _ _ e = e
 
 -- | Try to infer the class name from an expression (for method/field resolution)
 inferClassFromExpr :: Environment -> Expr -> Maybe Name
+inferClassFromExpr env (Typed expr ty) =
+    case classNameFromType env ty of
+        Just className -> Just className
+        Nothing -> inferClassFromExpr env expr
 inferClassFromExpr env (Id nm) =
     -- Check if nm is a binding whose type is a class
     case lookupLambda nm env of
@@ -1716,7 +1731,21 @@ inferClassFromExpr env (Id nm) =
         Nothing -> Nothing  -- can't determine from a bare Id without type info
 inferClassFromExpr env (App (Id nm) _)
     | Map.member nm (classDecls env) = Just nm  -- constructor call e.g. Dog.new(...)
+inferClassFromExpr env (App (RecFieldAccess ("new", _) classExpr) _args) =
+    inferClassHead classExpr
+  where
+    inferClassHead (Id nm) | Map.member nm (classDecls env) = Just nm
+    inferClassHead (Typed e _) = inferClassHead e
+    inferClassHead _ = Nothing
 inferClassFromExpr _ _ = Nothing
+
+classNameFromType :: Environment -> Expr -> Maybe Name
+classNameFromType env (Id nm)
+    | Map.member nm (classDecls env) = Just nm
+classNameFromType env (App (Id nm) _)
+    | Map.member nm (classDecls env) = Just nm
+classNameFromType env (Typed _ ty) = classNameFromType env ty
+classNameFromType _ _ = Nothing
 
 lambdaToCLMLambda :: Environment -> Lambda -> CLMLam
 lambdaToCLMLambda env = lambdaToCLMLambda' env Set.empty
@@ -1728,6 +1757,8 @@ lambdaToCLMLambda' _env _scope (Lambda _nm _params Intrinsic _tp _ _) =
     CLMLam [] CLMPRIMCALL
 lambdaToCLMLambda' _env _scope (Lambda _nm _params Derive _tp _ _) =
     CLMLam [] CLMPRIMCALL
+lambdaToCLMLambda' env outerScope (Lambda nm params (Typed (PatternMatches exs) _) tp reqs si) =
+    lambdaToCLMLambda' env outerScope (Lambda nm params (PatternMatches exs) tp reqs si)
 lambdaToCLMLambda' env outerScope (Lambda nm params (PatternMatches exs) tp _ _) =
     let paramScope = scopeFromParams env nm params
         scope = Set.union outerScope paramScope
@@ -1861,4 +1892,3 @@ installDefaultHandlers = do
     opToCLM _env lam | body lam == Intrinsic = CLMPRIMCALL
     opToCLM _env lam | body lam == UNDEFINED = CLMPRIMCALL
     opToCLM env lam = CLMLAM (lambdaToCLMLambda env lam)
-

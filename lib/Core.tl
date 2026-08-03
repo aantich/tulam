@@ -61,8 +61,9 @@ function not (b:Bool) : Bool = match
 /// @param x The left-hand value
 /// @param y The right-hand value
 ///
-/// Used by the `law` keyword: `law name(params) = lhs === rhs` desugars to
-/// a function returning `PropEq(_, lhs, rhs) = Refl`.
+/// A `law` may state a `PropEq` proposition, but declaring a law does not
+/// construct `Refl`. Proof, test, trust, and compiler-validation status are
+/// recorded separately; `Refl` is accepted only for definitional equality.
 type PropEq(a:Type, x:a, y:a) = Refl : PropEq(a, x, x);
 
 // ============================================================================

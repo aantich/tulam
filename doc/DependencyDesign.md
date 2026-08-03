@@ -1,5 +1,9 @@
 # Content-Addressed Dependency Management for tulam
 
+> This document follows the semantic/artifact identity split in
+> [LanguageDesign.md](LanguageDesign.md) and the target model in
+> [TargetDesign.md](TargetDesign.md). It does not define surface syntax.
+
 ## 1. Problem Statement: Why Dependency Hell Happens
 
 Dependency hell is the single most complained-about problem in software ecosystem management. It manifests in several concrete forms:
@@ -355,27 +359,41 @@ algebra IO(a:Type) = {
 function readConfig [cap:FileIO] (path:String) : Config = ...;
 ```
 
-When you import a definition by hash, the system can inspect its transitive structure constraints and report which capabilities it requires:
+When you import a definition by hash, the system can inspect its transitive
+effect rows, structure evidence, and abstract target requirements separately:
 
 ```
 $ tulam inspect #aabb1122
-  readConfig : String -> Config
-  requires: FileIO, NetworkIO
+  readConfig : String -> Eff { file:FileIO } Config
+  evidence: Codec(Config)
+  target requirements: Handles(FileIO)
 ```
 
 ### 7.2 Sandboxing
 
-```tulam
-import UntrustedLib with { deny NetworkIO };
+```json
+{
+  "dependency-policy": {
+    "UntrustedLib": { "deny-effects": ["NetworkIO"] }
+  }
+}
 ```
 
-The system checks that no definition reachable from `UntrustedLib`'s bindings transitively requires `NetworkIO`. If any does, the import fails at compile time.
+This is package/build metadata, not a new import syntax. The system checks that
+no reachable exported entry point admits the denied effect and that no selected
+target handler or foreign implementation bypasses the deployment restriction.
+If one does, planning fails before artifact execution.
 
-This works because capabilities are expressed as structure constraints, and structure constraints are part of the hash. The check is purely static.
+Effects, algebra evidence, and target capabilities are all typed and hashed, but
+they remain distinct concepts. The check combines interface reachability with
+the concrete deployment plan.
 
-### 7.3 Open Question: Effect Granularity
+### 7.3 Policy Granularity
 
-How fine-grained should capabilities be? Recommendation: start coarse (FileIO, NetworkIO, SystemIO, PureComputation) and let the ecosystem evolve finer-grained capabilities as algebras.
+Effect granularity belongs to effect APIs (`FileIO`, `NetworkIO`, and narrower
+operations). Target availability belongs to `Handles`/`Supports` evidence.
+Package policy should name stable effect/operation and capability IDs rather
+than infer security from user-facing strings.
 
 ---
 
@@ -389,7 +407,10 @@ The two instances have different hashes, so they coexist in the store. But at a 
 
 ### 8.2 Recommended Approach: Instance Sets
 
-An **instance set** is a named, coherent collection of instance bindings. Every project has a default instance set, and instances are resolved from the instance set in scope.
+An **instance set** is build metadata selecting named evidence made available to
+a module graph. It does not override lexical coherence or create implicit
+precedence. Every selected obligation must still resolve to exactly one
+most-specific visible evidence value.
 
 ```json
 {
@@ -400,22 +421,31 @@ An **instance set** is a named, coherent collection of instance bindings. Every 
 }
 ```
 
-When your project compiles, the instance set determines which instance is used for each `CLMIAP` dispatch. If two imported libraries each bring their own `Ord(MyType)` instance, the compiler emits an error:
+During typed elaboration, the instance set contributes candidates by stable
+`InstanceId`. If two imported libraries each provide `Ord(MyType)` and the
+program has not selected named evidence explicitly, the compiler emits an error:
 
 ```
 Error: Conflicting instances for Ord(MyType):
   #abc123 (from tulam-collections)
   #def456 (from tulam-sorting)
-Resolution: add an explicit instance binding to your project's instance-set.
+Resolution: select named evidence in project metadata or pass it explicitly.
 ```
 
 This makes instance coherence **explicit** and **local** to each project.
 
 ### 8.3 Instance Scoping Rules
 
-1. **Defining module wins.** If `MyType` is defined in module M and M also defines `instance Ord(MyType)`, that instance is automatically in scope wherever `MyType` is.
-2. **Explicit import wins.** If you explicitly import an instance, it takes precedence over any other.
-3. **Conflict is an error.** If two instances for the same key are in scope and neither is from the defining module, the compiler requires you to choose.
+1. **Visibility is explicit.** Defining-module and imported evidence is a
+   candidate only when normal module visibility makes it available.
+2. **Specificity must be unique.** Resolution succeeds only with one
+   most-specific candidate under the language's coherence rules.
+3. **No silent precedence.** Defining-module origin or import order does not
+   silently defeat another equally applicable candidate.
+4. **Conflict is an error.** The programmer or package selects named evidence or
+   passes evidence explicitly.
+5. **Target refinement preserves identity.** A target implementation refines a
+   canonical instance ID; it is not a second competing semantic instance.
 
 This is stricter than Haskell (which has global coherence but allows orphans with warnings) and more flexible than Rust (which forbids orphans entirely).
 
@@ -431,18 +461,21 @@ Intrinsic instances (like `instance Ord(Int) = intrinsic`) are implemented by th
 
 tulam targets JavaScript, .NET, and native. Content hashes are computed from the Surface AST, which is backend-independent. But `target` blocks contain backend-specific code, `extern` declarations reference platform-specific symbols, and intrinsic implementations differ per backend.
 
-### 9.2 Approach: Backend-Neutral Hashing with Backend Annotations
+### 9.2 Approach: Semantic Identity and Target Artifacts
 
-The content hash is computed from the **backend-neutral** portion of the definition. Backend-specific code is stored as annotations on the hash:
+The semantic hash is computed from the normalized canonical declaration:
+checked type/effects/evidence requirements, body, laws, and referenced semantic
+identities. Soft placement preference is excluded. Target implementations are
+separate checked artifacts keyed by that semantic identity:
 
 ```
 store/objects/ab/cd1234... = {
   "hash": "#abcd1234...";
-  "ast": <normalized surface AST>;
-  "backends": {
-    "dotnet": <.NET-specific CLM or codegen output>;
-    "js":     <JS-specific codegen output>;
-    "native": <native-specific codegen output>
+  "typed-ir": <closed canonical Stage-R>;
+  "artifacts": {
+    "dotnet-profile-hash": <checked .NET artifact>;
+    "js-profile-hash":     <checked JS artifact>;
+    "native-profile-hash": <checked native artifact>
   }
 }
 ```
@@ -455,11 +488,21 @@ store/objects/ab/cd1234... = {
 hash(extern type) = H("extern" || target || fully_qualified_name || type_signature)
 ```
 
-Two projects importing the same .NET type get the same hash, ensuring interoperability.
+Two projects importing the same normalized foreign identity, metadata version,
+and ABI contract get the same hash. Provider/assembly/header version and target
+profile are included; matching a text name alone is insufficient.
 
-### 9.4 TargetSwitch
+### 9.4 Target Blocks and Placement
 
-`target | dotnet -> expr1 | js -> expr2` is hashed as the full switch, including all branches. A definition with a target switch has a single hash covering all backends. Backend-specific compilation selects the relevant branch.
+Expression-level target switching is not part of tulam. A target block contains
+variants keyed by canonical declaration hash and target profile. Every variant
+is type/effect/refinement checked before it contributes to an artifact.
+
+`on policy` and `default target policy` are placement metadata. Soft preference
+does not change the semantic hash. Artifact/dispatch identity includes the
+effective target profile set, selected variants, representations, transfer
+protocols, specialization, compiler/runtime version, and deployment binding
+where those affect emitted code.
 
 ---
 

@@ -91,8 +91,8 @@ monomorphizeForTarget debug monoLevel targetName env =
         -- Use elaborated lambdas (with Typed wrappers) as input when available
         topInput  = topLambdasByRep ElabLambdaRep env
         instInput = instanceLambdasByRep ElabLambdaRep env
-        topLams' = Map.map (resolveInLambda debug monoLevel env tInstances handlerOps) topInput
-        instLams' = Map.map (resolveInLambda debug monoLevel env tInstances handlerOps) instInput
+        topLams' = Map.mapWithKey (resolveInLambdaAt debug monoLevel env tInstances handlerOps) topInput
+        instLams' = Map.mapWithKey (resolveInLambdaAt debug monoLevel env tInstances handlerOps) instInput
         -- Write monomorphized results to elab maps, preserving raw canonical maps
     in env { topLambdasElab = topLams', instanceLambdasElab = instLams' }
 
@@ -104,8 +104,8 @@ monomorphizeLambdas :: Bool -> MonomorphLevel -> Name -> Environment
 monomorphizeLambdas debug monoLevel targetName env topLams instLams =
     let tInstances = fromMaybe Map.empty (Map.lookup targetName (targetInstances env))
         handlerOps = buildHandlerOpsMap targetName env
-    in ( Map.map (resolveInLambda debug monoLevel env tInstances handlerOps) topLams
-       , Map.map (resolveInLambda debug monoLevel env tInstances handlerOps) instLams
+    in ( Map.mapWithKey (resolveInLambdaAt debug monoLevel env tInstances handlerOps) topLams
+       , Map.mapWithKey (resolveInLambdaAt debug monoLevel env tInstances handlerOps) instLams
        )
 
 -- ============================================================================
@@ -126,15 +126,20 @@ buildHandlerOpsMap targetName env =
 
 -- | Resolve implicit-param calls within a single Lambda.
 -- Reads types from params (annotated by TC) and the Lambda's return type.
-resolveInLambda :: Bool -> MonomorphLevel -> Environment -> NameMap Lambda -> HashMap Name Lambda -> Lambda -> Lambda
-resolveInLambda debug monoLevel env tInstances handlerOps lam =
+resolveInLambdaAt :: Bool -> MonomorphLevel -> Environment -> NameMap Lambda
+                  -> HashMap Name Lambda -> Name -> Lambda -> Lambda
+resolveInLambdaAt debug monoLevel env tInstances handlerOps repKey lam =
     let typeEnv = buildTypeEnv (params lam)
         mRetType = exprToTypeName (lamType lam)
         -- Phase 2.3: Check both topLambdasR and instanceLambdasR for StageR representation.
         -- This ensures obligation info from TC is used for instance lambdas too.
-        mRLam = case Map.lookup (lamName lam) (topLambdasR env) of
+        mRLam = case Map.lookup repKey (topLambdasR env) of
             Just rlam -> Just rlam
-            Nothing   -> Map.lookup (lamName lam) (instanceLambdasR env)
+            Nothing -> case Map.lookup repKey (instanceLambdasR env) of
+                Just rlam -> Just rlam
+                Nothing -> case Map.lookup (lamName lam) (topLambdasR env) of
+                    Just rlam -> Just rlam
+                    Nothing -> Map.lookup (lamName lam) (instanceLambdasR env)
         body' = case mRLam of
             Just rlam -> lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mRetType (elabLamBody rlam)
             Nothing -> resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mRetType (body lam)
@@ -211,9 +216,15 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                 in case retTy of
                     UNDEFINED -> e
                     _ -> Typed e retTy
-            _ -> case retTy of
-                    UNDEFINED -> UNDEFINED
-                    _ -> Typed UNDEFINED retTy
+            _ ->
+                let e = PatternMatches
+                        [ ExpandedCase (Prelude.map lower checks) (lower bodyExpr) SourceInteractive
+                        | ElabAlt checks bodyExpr <- alts
+                        ]
+                in case retTy of
+                    UNDEFINED -> e
+                    _ -> Typed e retTy
+    lower (EPatternGuard check e) = PatternGuard check (lower e)
     lower (ESurface e) = resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet e
     lower (ECall kind headExpr args retTy) =
         let -- Lower arguments with callee parameter type context for morphism dispatch.
@@ -278,12 +289,20 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                           Just result -> result
                           Nothing -> dbg debug ("  [stageR] UNRESOLVED " ++ funcName ++ " types=" ++ show typesWithRet) $
                                      wrapRet (App (Id funcName) loweredArgs)
+            semanticNow funcName = Map.member funcName handlerOps
+                || maybe False hasImplicit (lookupLambdaRep ElabLambdaRep funcName env)
         in case (kind, calleeHeadName loweredHead) of
+            (DirectCall, Just funcName) | semanticNow funcName ->
+                goSurface (App loweredHead loweredArgs)
             (DirectCall, _) -> wrapRet (App loweredHead loweredArgs)
             (IntrinsicCall _, _) -> wrapRet (App loweredHead loweredArgs)
             (EvidenceCall wit, _) ->
               case wit of
-                InstanceWitness{witnessKey=instKey} -> wrapRet (App (Id instKey) loweredArgs)
+                InstanceWitness{witnessKey=instKey} ->
+                  case Map.lookup instKey tInstances of
+                    Just targetLam -> wrapRet $ goSurface
+                        (substituteInstanceBody targetLam loweredArgs)
+                    Nothing -> wrapRet (App (Id instKey) loweredArgs)
                 HandlerWitness{} ->
                   case Map.lookup (witnessMethod wit) handlerOps of
                     Just handlerLam -> wrapRet (substituteInstanceBody handlerLam loweredArgs)

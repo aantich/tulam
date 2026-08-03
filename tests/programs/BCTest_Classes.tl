@@ -1,0 +1,49 @@
+/// Cross-backend class construction, inheritance, and dispatch tests.
+
+function class_assert_int(name:String, actual:Int, expected:Int) : Unit =
+    action {
+        if actual == expected
+        then putStrLn(concat(concat("  PASS: ", name), concat(" = ", show(actual))))
+        else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), show(expected)), concat(" got ", show(actual))));
+    };
+
+function class_assert_str(name:String, actual:String, expected:String) : Unit =
+    action {
+        if actual == expected
+        then putStrLn(concat(concat("  PASS: ", name), concat(" = ", actual)))
+        else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), expected), concat(" got ", actual)));
+    };
+
+class TestAnimal(name:String, age:Int) = {
+    function speak(self:TestAnimal) : String = "...";
+    function info(self:TestAnimal) : String = self.name
+};
+
+class TestDog(breed:String) extends TestAnimal = {
+    override function speak(self:TestDog) : String = "Woof!";
+    function fetch(self:TestDog, item:String) : String = item
+};
+
+class TestPuppy(toy:String) extends TestDog = {
+    override function speak(self:TestPuppy) : String = "Yip!"
+};
+
+class TestLoudDog() extends TestDog = {
+    override function speak(self:TestLoudDog) : String = super.speak()
+};
+
+function speak_as_animal(animal:TestAnimal) : String = animal.speak();
+
+function run_all() : Unit = action {
+    putStrLn("=== Class Backend Tests ===");
+    class_assert_str("base field", TestAnimal.new("Rex", 5).name, "Rex");
+    class_assert_int("base int field", TestAnimal.new("Rex", 5).age, 5);
+    class_assert_str("base method", TestAnimal.new("Rex", 5).speak(), "...");
+    class_assert_str("override", TestDog.new("Buddy", 3, "Lab").speak(), "Woof!");
+    class_assert_str("inherited method", TestDog.new("Buddy", 3, "Lab").info(), "Buddy");
+    class_assert_str("deep override", TestPuppy.new("Max", 1, "Poodle", "ball").speak(), "Yip!");
+    class_assert_str("method argument", TestDog.new("Buddy", 3, "Lab").fetch("stick"), "stick");
+    class_assert_str("base-typed dynamic dispatch", speak_as_animal(TestDog.new("Buddy", 3, "Lab")), "Woof!");
+    class_assert_str("lexical super dispatch", TestLoudDog.new("Buddy", 3, "Lab").speak(), "Woof!");
+    putStrLn("=== Done ===");
+};

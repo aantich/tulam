@@ -1,11 +1,15 @@
 {
   "name": "tulam",
   "displayName": "tulam",
-  "description": "Syntax highlighting for the tulam programming language (.tl, .tulam)",
-  "version": "0.1.0",
+  "description": "Syntax highlighting for tulam's dependent types, algebraic abstractions, effects, classes, explicit laziness, and target overlays",
+  "version": "0.2.0",
   "publisher": "tulam-lang",
   "engines": {
     "vscode": "^1.75.0"
+  },
+  "scripts": {
+    "sync-pages-download": "mkdir -p ../../docs/downloads && cp syntaxes/tulam.tmLanguage.json ../../docs/downloads/tulam.tmLanguage.json",
+    "check-pages-download": "cmp syntaxes/tulam.tmLanguage.json ../../docs/downloads/tulam.tmLanguage.json"
   },
   "categories": [
     "Programming Languages"

@@ -49,6 +49,7 @@ data CompilationPlan = CompilationPlan
     , cpEntryPoints  :: [Name]              -- ^ User-specified entry points
     , cpModuleOrigin :: HashMap Name String  -- ^ Function name → source module key
     , cpUnresolved   :: [Name]              -- ^ Unresolved implicit dispatch after mono (should be empty)
+    , cpStageRIssues :: [String]            -- ^ Missing/opaque typed IR for reachable functions
     } deriving (Show)
 
 -- | Build a compilation plan for the given entry points and target.
@@ -106,13 +107,47 @@ buildCompilationPlan debug entryPoints targetName monoLevel specLvl env state =
         -- After SpecFull, user functions and specialized instances (keys with $)
         -- should have zero unresolved calls. Generic instances may still have
         -- some if specialization couldn't resolve all type params.
-        compiledFuncs = Map.filterWithKey (\n lam -> not (lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo n env))) specLams
+        compiledFuncs = Map.filterWithKey (\n lam -> not
+            (hasImplicit lam || lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo n env))) specLams
         specializedInsts = Map.filterWithKey (\k _ -> '$' `elem` k) specInsts
         checkSet = Map.union compiledFuncs specializedInsts
         unresolvedWithSource = [(fname ++ " (" ++ show (lamSrcInfo lam) ++ ")", u)
                                | (fname, lam) <- Map.toList checkSet
                                , u <- collectUnresolvedCalls targetName env lam]
         unresolved = nub [u ++ " in " ++ src | (src, u) <- unresolvedWithSource]
+
+        -- Compiled targets require the typed Stage-R representation. Falling
+        -- back to Surface here would reintroduce name/type guessing after TC.
+        stageRIssues = nub $
+            concatMap requireStageR
+                [ (key, lam)
+                | (key, lam) <- Map.toList reachableLams
+                , not (hasImplicit lam || lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo key env))
+                ]
+            ++ concatMap checkExistingStageR (Map.toList reachableInsts)
+        requireStageR item@(key, _) = case stageRFor item of
+            Nothing -> ["missing Stage-R for " ++ key]
+            Just rlam -> holesFor key rlam
+        -- Instance templates are not yet all stored by instance key. Enforce
+        -- opacity when Stage-R exists, without misclassifying erased templates.
+        checkExistingStageR item@(key, lam)
+            | not (isRuntimeInstance lam) = []
+            | otherwise = case stageRFor item of
+                Nothing -> []
+                Just rlam -> holesFor key rlam
+        stageRFor (key, lam) = case lookupStageR key of
+            Just rlam -> Just rlam
+            Nothing -> lookupStageR (lamName lam)
+        holesFor key rlam = case countESurface (elabLamBody rlam) of
+            0 -> []
+            n -> ["opaque Stage-R fallback(s) in " ++ key ++ ": " ++ show n
+                ++ " (" ++ summarizeFallbacks (collectESurface (elabLamBody rlam)) ++ ")"]
+        summarizeFallbacks = unwords . Prelude.map (Prelude.take 80 . show) . Prelude.take 3
+        isRuntimeInstance lam = body lam /= Intrinsic
+            && body lam /= Derive && body lam /= UNDEFINED
+        lookupStageR n = case Map.lookup n (topLambdasR env) of
+            Just rlam -> Just rlam
+            Nothing -> Map.lookup n (instanceLambdasR env)
 
     in CompilationPlan
         { cpFunctions    = compiledFuncs
@@ -123,6 +158,7 @@ buildCompilationPlan debug entryPoints targetName monoLevel specLvl env state =
         , cpEntryPoints  = entryPoints
         , cpModuleOrigin = origin
         , cpUnresolved   = unresolved
+        , cpStageRIssues = stageRIssues
         }
 
 -- | Compute the transitive closure of names reachable from entry points.
@@ -367,6 +403,11 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
     go (EAnn e _) = go e
     go (ELam _ body _) = go body
     go (ELet binds bodyExpr) = concatMap (go . snd) binds ++ go bodyExpr
+    go (EProject _ e _) = go e
+    go (EIf c t f _) = go c ++ go t ++ go f
+    go (ECase alts _) = concatMap
+        (\alt -> concatMap go (elabAltChecks alt) ++ go (elabAltBody alt)) alts
+    go (EPatternGuard _ e) = go e
     go (ECall kind headExpr args _) =
         let self = case kind of
                 SemanticCall obl -> [oblMethod obl]

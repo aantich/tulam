@@ -42,6 +42,10 @@ print_failure_excerpt() {
     echo "$text" | grep -E 'Compile error:|Runtime error:|error:|Error:|Monomorphization failed|unresolved implicit dispatch|Type error:|command not found' | head -20 || true
 }
 
+has_fatal_diagnostics() {
+    echo "$1" | grep -Eq 'Compile error:|Runtime error:|Monomorphization failed|unresolved implicit dispatch|type error\(s\).*Halting|halting before (type checking|CLM generation)'
+}
+
 echo -e "${BOLD}=== Multi-Backend Test Runner ===${NC}"
 echo -e "Test file: $TEST_FILE"
 echo -e "Timeouts: compile ${COMPILE_TIMEOUT}s, run ${RUN_TIMEOUT}s"
@@ -61,13 +65,18 @@ if [ "$BC_STATUS" -eq 124 ]; then
     print_failure_excerpt "Last bytecode diagnostics:" "$BC_CLEAN"
     BC_PASS=0
     BC_FAIL=0
+    BC_DIAG_FAIL=1
 else
+    BC_DIAG_FAIL=0
     if echo "$BC_CLEAN" | grep -q 'Runtime error:'; then
         BC_ERR=$(echo "$BC_CLEAN" | grep 'Runtime error:' | head -1)
         echo -e "${RED}CRASHED: $BC_ERR${NC}"
     fi
     if echo "$BC_CLEAN" | grep -q 'Compile error:'; then
         print_failure_excerpt "Bytecode compile failure:" "$BC_CLEAN"
+    fi
+    if has_fatal_diagnostics "$BC_CLEAN"; then
+        BC_DIAG_FAIL=1
     fi
 
     BC_RESULTS=$(echo "$BC_CLEAN" | grep -E '^\s+(PASS|FAIL):' || true)
@@ -93,7 +102,9 @@ if [ "$NAT_STATUS" -eq 124 ]; then
     print_failure_excerpt "Last native diagnostics:" "$NAT_CLEAN"
     NAT_PASS=0
     NAT_FAIL=0
+    NAT_DIAG_FAIL=1
 elif echo "$NAT_CLEAN" | grep -q 'Compiled:'; then
+    NAT_DIAG_FAIL=0
     set +e
     NAT_RUN=$(run_with_timeout "$RUN_TIMEOUT" "$NATIVE_BIN" 2>&1)
     NAT_RUN_STATUS=$?
@@ -103,11 +114,15 @@ elif echo "$NAT_CLEAN" | grep -q 'Compiled:'; then
         print_failure_excerpt "Last native runtime diagnostics:" "$NAT_RUN"
         NAT_PASS=0
         NAT_FAIL=0
+        NAT_DIAG_FAIL=1
     else
         NAT_RESULTS=$(echo "$NAT_RUN" | grep -E '^\s+(PASS|FAIL):' || true)
         echo "$NAT_RESULTS"
         NAT_PASS=$(echo "$NAT_RESULTS" | grep -c 'PASS:' || true)
         NAT_FAIL=$(echo "$NAT_RESULTS" | grep -c 'FAIL:' || true)
+        if has_fatal_diagnostics "$NAT_CLEAN" || has_fatal_diagnostics "$NAT_RUN"; then
+            NAT_DIAG_FAIL=1
+        fi
         echo ""
         echo -e "Native:   ${GREEN}$NAT_PASS PASS${NC}, ${RED}$NAT_FAIL FAIL${NC}"
     fi
@@ -115,6 +130,7 @@ else
     print_failure_excerpt "Native compilation failed:" "$NAT_CLEAN"
     NAT_PASS=0
     NAT_FAIL=0
+    NAT_DIAG_FAIL=1
 fi
 
 # ─── Summary Table ───
@@ -127,3 +143,11 @@ printf "%-15s ${GREEN}%10s${NC} ${RED}%10s${NC}\n" "Native" "$NAT_PASS" "$NAT_FA
 
 # Cleanup
 rm -f $NATIVE_BIN 2>/dev/null
+
+if [ "$BC_STATUS" -ne 0 ] || [ "$NAT_STATUS" -ne 0 ] \
+   || [ "$BC_PASS" -eq 0 ] || [ "$NAT_PASS" -eq 0 ] \
+   || [ "$BC_FAIL" -ne 0 ] || [ "$NAT_FAIL" -ne 0 ] \
+   || [ "$BC_DIAG_FAIL" -ne 0 ] || [ "$NAT_DIAG_FAIL" -ne 0 ]; then
+    echo -e "${RED}Backend suite failed.${NC}"
+    exit 1
+fi

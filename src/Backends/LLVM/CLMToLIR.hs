@@ -210,6 +210,7 @@ data LowerState = LowerState
   , lsAllocaRefs   :: HSet.HashSet Name    -- Ref variables eligible for alloca (Phase N1)
   , lsBodyUseCounts :: HashMap Name Int    -- Whole-body variable use counts (Phase N5)
   , lsFuncParams   :: HSet.HashSet Name   -- Function parameter names (Phase N5: don't free params)
+  , lsClassMeta    :: HashMap Name (Int, Int)  -- Phase N8: className -> (classTag, fieldCount)
   }
 
 type LowerM = ExceptT LowerError (StateT LowerState IO)
@@ -601,10 +602,35 @@ lowerExpr (CLMIAP func args) = do
 -- Phase 6: Partial application — delegate to CLMAPP (bytecode does the same)
 lowerExpr (CLMPAP func args) = lowerExpr (CLMAPP func args)
 
--- Phase 5: OOP classes (TODO: full implementation)
-lowerExpr (CLMMCALL _ _ _)    = throwL "CLMMCALL not yet supported (Phase 5)"
-lowerExpr (CLMSCALL _ _ _)    = throwL "CLMSCALL not yet supported (Phase 5)"
-lowerExpr (CLMNEW _ _)        = throwL "CLMNEW not yet supported (Phase 5)"
+-- Phase N8: OOP class construction. Look up the class's unique tag and
+-- field count from lsClassMeta, then emit inline bump-allocation identical
+-- to CLMCON. Objects are plain tagged heap records; method dispatch lives
+-- in CLMMCALL/CLMSCALL (still TODO for native — throws below).
+lowerExpr (CLMNEW className args) = do
+  meta <- getsS lsClassMeta
+  case Map.lookup className meta of
+    Just (tag, fieldCount) -> do
+      ops <- mapM lowerExpr args
+      let nActual = length ops
+      -- Classes may have inherited fields not supplied directly at construction;
+      -- we use the actual arg count to size the allocation so field access by
+      -- index remains valid (classDecls gives full count including inherited).
+      -- In practice, args include all fields (including super's) after parser/
+      -- case-opt; use the declared fieldCount as the canonical size.
+      let n = max nActual fieldCount
+      obj <- emitFresh "obj_" LTPtr (LAllocInline tag n)
+      forM_ (zip [0..] ops) $ \(i, op) -> do
+        val64 <- coerceToI64ForStore op
+        emitFresh "_s_" LTVoid (LStore val64 obj i)
+      return obj
+    Nothing ->
+      throwL $ "CLMNEW: unknown class " ++ className
+
+-- Phase N8: OOP method dispatch — still TODO. The bytecode VM's own MCALL is
+-- also a stub today; implementing this properly requires a tag→method switch
+-- per method name across all subclasses and is tracked separately.
+lowerExpr (CLMMCALL _ _ _)    = throwL "CLMMCALL not yet supported (Phase N8)"
+lowerExpr (CLMSCALL _ _ _)    = throwL "CLMSCALL not yet supported (Phase N8)"
 
 -- Phase 4: Effect handlers — static binding (monomorphization resolved dispatch)
 lowerExpr (CLMHANDLE body _effName lets ops) = do
@@ -709,8 +735,9 @@ lowerOneCheck (CLMCheckLit lit scrutExpr) = do
 lowerFunction :: Name -> CLMLam -> HashMap Name (Name, [LType], LType)
               -> ExternMap
               -> HSet.HashSet Name   -- ^ Constructor names represented as null (from compilation plan)
+              -> HashMap Name (Int, Int)  -- ^ Phase N8: className -> (tag, fieldCount)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
-lowerFunction name clmLam funcMap extMap nullaryTags = do
+lowerFunction name clmLam funcMap extMap nullaryTags classMeta = do
   let llvmName = "tulam_" ++ sanitizeName name
       vars = clmLamParams clmLam
       -- Use types from funcTypeMap if available (correct ADT types from Lambda annotations)
@@ -741,6 +768,7 @@ lowerFunction name clmLam funcMap extMap nullaryTags = do
         , lsAllocaRefs = allocaRefs
         , lsBodyUseCounts = bodyUseCounts
         , lsFuncParams = funcParamNames
+        , lsClassMeta = classMeta
         }
   result <- runLowerM initState $ case clmLam of
     CLMLam _vars body -> do
@@ -1142,7 +1170,8 @@ lowerModule modName clmLams clmInsts requested extMap = do
   -- Nullary-as-null disabled in lowerModule (used by unit tests).
   -- Full null optimization is computed in NativeCompile.hs with access to Environment.
   let globalNullary = HSet.empty :: HSet.HashSet Name
-  results <- mapM (\(n, lam) -> lowerFunction n lam funcMap extMap globalNullary) toCompile
+      emptyClassMeta = Map.empty :: HashMap Name (Int, Int)
+  results <- mapM (\(n, lam) -> lowerFunction n lam funcMap extMap globalNullary emptyClassMeta) toCompile
 
   case sequence results of
     Left err -> return (Left err)
@@ -1210,7 +1239,7 @@ intrinsicToLIR _ = Nothing
 -- ============================================================================
 
 emptyLowerState :: LowerState
-emptyLowerState = LowerState 0 0 [] [] "entry" [] Map.empty Map.empty Map.empty Map.empty "" [] 0 Map.empty HSet.empty HSet.empty Map.empty HSet.empty
+emptyLowerState = LowerState 0 0 [] [] "entry" [] Map.empty Map.empty Map.empty Map.empty "" [] 0 Map.empty HSet.empty HSet.empty Map.empty HSet.empty Map.empty
 
 clmLamParams :: CLMLam -> [CLMVar]
 clmLamParams (CLMLam vars _)      = vars

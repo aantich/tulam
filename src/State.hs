@@ -407,7 +407,10 @@ data InterpreterState = InterpreterState {
     moduleParsedExprs :: HashMap String ([(Expr, SourceInfo)], Set.Set Name, HashMap String ModuleEnv),
     -- Modules whose type checking was deferred because imports weren't loaded yet.
     -- Each entry: (filePath, parsedExprs, list of required module keys not yet loaded)
-    deferredTCModules :: [(String, [(Expr, SourceInfo)], [String])]
+    deferredTCModules :: [(String, [(Expr, SourceInfo)], [String])],
+    -- Set after any strict front-end failure. Backends must refuse to compile
+    -- because phase 1 may already have populated declarations from that module.
+    compilationBlocked :: Maybe String
 }
 
 instance Show InterpreterState where
@@ -435,7 +438,8 @@ emptyIntState = InterpreterState {
     defaultHandlerCount = 0,
     tcErrorCount = 0,
     moduleParsedExprs = Map.empty,
-    deferredTCModules = []
+    deferredTCModules = [],
+    compilationBlocked = Nothing
 }
 
 -- | Per-pass optimization flags
@@ -468,13 +472,12 @@ defaultFlags = CurrentFlags
     , safePurity = PolicyWarn          -- effect purity stays a warning until inference is tighter
     , safeOrphan = PolicyOff           -- T2.10: orphan-instance check opt-in; enable via :s safety orphan warn
     , failOnResidualDispatch = True    -- T1.4: unresolved monomorphization is fatal by default
-    -- T1.3: we detect unresolved type metas that escape the type checker, but
-    -- shipping stdlib still generates many (~900) such residuals because
-    -- generalization at top-level is incomplete. Default to allow so existing
-    -- code keeps compiling; flip to False once generalization is fixed and
-    -- residual count reaches zero on lib/Base.tl. The infrastructure and
-    -- diagnostics are live: `:s allow-unresolved-metas off` enables the check.
-    , allowUnresolvedMetas = True
+    -- T1.3: unresolved type metas at TC exit are fatal by default.
+    -- Top-level Hindley-Milner generalization (in generalizeEnvironmentMetas)
+    -- renames free metas to rigid type variables, so legitimate polymorphic
+    -- functions pass cleanly. A residual "?tN" here now indicates a real
+    -- inference bug. Escape hatch: `:s allow-unresolved-metas on`.
+    , allowUnresolvedMetas = False
     , monomorphLevel = MonoFull  -- full monomorphization by default (all instance dispatch resolved)
     , specLevel = SpecFull      -- full specialization by default (for bytecode/native)
     , debugTrace = False
@@ -563,7 +566,8 @@ initializeInterpreter = return $ InterpreterState {
     defaultHandlerCount = 0,
     tcErrorCount = 0,
     moduleParsedExprs = Map.empty,
-    deferredTCModules = []
+    deferredTCModules = [],
+    compilationBlocked = Nothing
 }
 
 -- | Look up a handler op by name in the handler stack (innermost first)

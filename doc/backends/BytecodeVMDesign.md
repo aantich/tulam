@@ -1,21 +1,27 @@
 # Bytecode VM Design
 
+This document defines bytecode backend mechanics. It does not define surface
+syntax or project phase ordering; those are owned by `../LanguageReference.md`
+and `../ImplementationPlan.md`. The milestones below are backend-local.
+
 ## Overview
 
-The tulam bytecode VM replaces the tree-walking CLM interpreter with a register-based
-bytecode machine that compiles CLM expressions to a flat instruction stream. This
-provides 10-100x speedup over tree-walking while maintaining full feature parity.
+The tulam bytecode VM replaces the tree-walking CLM interpreter with a
+register-based bytecode machine that compiles runtime core expressions to a flat
+instruction stream. It is intended to provide backend parity; current gaps and
+verified test status are tracked in `../ImplementationPlan.md`.
 
 ## Architecture
 
 ```
-Source -> Parser -> Surface AST -> Pass 0-3 -> Monomorphize -> CLM -> Bytecode Compiler -> BytecodeModule
-                                                                  \-> CLMToLIR -> LIR -> LLVM IR (native)
+Source -> Surface -> closed Stage-R -> target plan -> runtime core -> BytecodeModule
+                                                        \-> LIR -> LLVM IR (native)
 ```
 
-Both the bytecode backend and the LLVM native backend share:
-- `Monomorphize.hs` - resolves implicit-param dispatch at the Surface level
-- `CompileDriver.hs` - reachability analysis and compilation plan building
+Both bytecode and LLVM consume the same resolved evidence, coercions, effects,
+repr, lazy operations, reachability set, and target plan. The current
+surface-level monomorphizer is migration infrastructure, not the final backend
+contract.
 - `CLM.hs` - the Core List Machine intermediate representation
 - `CLMOptimize.hs` - CLM-level optimization passes
 
@@ -189,7 +195,7 @@ D: [op:8][operand:24]                -- wide operand (jumps)
 | `CLMCASE checks body` | conditional jumps on tag/literal checks |
 | `CLMPROG exprs` | compile sequentially; last expr result is value |
 | `CLMBIND name expr` | compile expr, bind name to register |
-| `CLMIAP` | after monomorphize: shouldn't appear. Fallback: `DISPATCH` |
+| `CLMIAP` | invalid at backend entry; closed Stage-R must resolve or explicitly parameterize evidence |
 | `CLMTYPED inner _` | compile inner (type hint erased) |
 | `CLMARRAY elems` | `NEWARRAY` + `ARRSET` sequence |
 | `CLMMCALL obj meth args` | resolve method at compile time, `CALL` |
@@ -288,7 +294,7 @@ BytecodeModule (.tlb):
 
 Cached in `.tulam-cache/bc1/` alongside existing `.tli` caches.
 
-## 10. Implementation Phases
+## 10. Backend Milestones
 
 ### Phase 1: Core VM
 - Value type (tagged union)
@@ -303,12 +309,12 @@ Cached in `.tulam-cache/bc1/` alongside existing `.tli` caches.
 - Arrays
 - Test: map/filter/fold, higher-order functions
 
-### Phase 3: Full Feature Parity
-- Monomorphization integration
-- REPL fallback dispatch
+### Milestone 3: Semantic Parity
+- Consume resolved evidence and target-plan selections
+- Reject unresolved dispatch at backend entry
 - Effect handlers, mutable refs, IO intrinsics
 - String operations, class method dispatch
-- Test: all 1054 existing tests pass
+- Test: every configured bytecode conformance and differential test passes
 
 ### Phase 4: REPL Integration & Debug
 - `:s backend bytecode` command

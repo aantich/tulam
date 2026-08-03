@@ -1,0 +1,102 @@
+# tulam Design Document Index
+
+This index defines which document owns each part of the language. It is
+normative. Design notes may explain alternatives and implementation documents
+may describe incomplete code, but neither may introduce competing surface
+syntax or semantics.
+
+## Authority Order
+
+When documents overlap, use this order:
+
+1. [LanguageReference.md](LanguageReference.md) is the source of truth for
+   surface syntax, static semantics visible to programmers, and desugaring.
+2. [LanguageDesign.md](LanguageDesign.md) is the source of truth for core type,
+   effect, evidence, object, evaluation, and coherence semantics.
+3. [TargetDesign.md](TargetDesign.md) is the source of truth for compilation
+   targets, execution targets, placement policies, target implementations,
+   transfer, discovery, and fallback.
+4. Focused subsystem documents refine those contracts without changing them.
+5. [ImplementationPlan.md](ImplementationPlan.md) is the only authoritative
+   implementation-status and phase-order document.
+
+If code differs from a normative document, that is an implementation gap. It
+is not an alternative language rule.
+
+## Normative Documents
+
+| Document | Owns |
+|----------|------|
+| [LanguageReference.md](LanguageReference.md) | Complete surface language and grammar |
+| [LanguageDesign.md](LanguageDesign.md) | Unified semantic architecture |
+| [TargetDesign.md](TargetDesign.md) | Abstract target and placement model |
+| [CoreDesign.md](CoreDesign.md) | Universes, Pi, Sigma, equality, normalization |
+| [CategoricalDesign.md](CategoricalDesign.md) | Structures, algebras, morphisms, evidence, laws |
+| [ClassDesign.md](ClassDesign.md) | Classes, nominal subtyping, native object mapping |
+| [EffectDesign.md](EffectDesign.md) | Row effects and qualified handlers |
+| [PrimitiveDesign.md](PrimitiveDesign.md) | Primitive values, intrinsics, representations, bulk computation |
+| [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
+| [ImplementationPlan.md](ImplementationPlan.md) | Current status, dependencies, milestones, acceptance tests |
+
+## Supporting Documents
+
+The following documents supply detailed implementation or library design. They
+must use the normative surface language and terminology above:
+
+- [SigmaDesign.md](SigmaDesign.md) and
+  [SigmaCoreChanges.md](SigmaCoreChanges.md): dependent product implementation.
+- [RecordDesign.md](RecordDesign.md): nominal/structural record and projection
+  design within the canonical `type` syntax.
+- [SurfaceLanguageCompletion.md](SurfaceLanguageCompletion.md): surface
+  conformance checklist; grammar lives only in the language reference.
+- [UnifiedTypeDesign.md](UnifiedTypeDesign.md): closed typed elaboration
+  architecture and pass invariants.
+- [LanguageAnalysis.md](LanguageAnalysis.md): resolved design audit and remaining
+  research questions.
+- [InteropDesign.md](InteropDesign.md), [InteropPattern.md](InteropPattern.md), and
+  [AppleInteropDesign.md](AppleInteropDesign.md): foreign-platform integration.
+- [CollectionDesign.md](CollectionDesign.md): collection algebra contracts and
+  validated law inventory.
+- [NetworkingDesign.md](NetworkingDesign.md): effectful networking library and
+  target-provider contract.
+- [CodegenDesign.md](CodegenDesign.md): backend-neutral compilation architecture.
+- [DependencyDesign.md](DependencyDesign.md): content identity and packages.
+- [SeparateCompilationDesign.md](SeparateCompilationDesign.md): typed module
+  interfaces, invalidation, and target artifacts.
+- [StandardLibrary.md](StandardLibrary.md): generated library API reference; it
+  describes current library declarations, not additional language syntax.
+- [backends/LLVMBackendDesign.md](backends/LLVMBackendDesign.md),
+  [backends/BytecodeVMDesign.md](backends/BytecodeVMDesign.md), and
+  [backends/PerceusDesign.md](backends/PerceusDesign.md): backend implementation.
+- [backends/LazinessAndThreadingDesign.md](backends/LazinessAndThreadingDesign.md):
+  runtime mechanics for explicit laziness and shared-memory execution.
+
+## Historical and Planning Records
+
+The following files preserve useful implementation history or product/library
+brainstorming but are not language authorities:
+
+- [backends/PhaseA1_Design.md](backends/PhaseA1_Design.md): original LLVM
+  foundation plan.
+- [StdlibFixesPlan.md](StdlibFixesPlan.md): historical standard-library audit.
+- [MarketingPlan.md](MarketingPlan.md): outreach planning, not technical status.
+
+Any status, syntax, or phase label in a historical record is superseded by the
+authority order above.
+
+## Terminology
+
+- **Target** is the only language-level term for a compilation/execution
+  environment. A target may be local, accelerated, managed, isolated, or remote.
+- **Target profile** is the compile-time description of a target family.
+- **Target handle** is a live runtime instance of a target profile.
+- **Placement policy** chooses compatible target candidates and fallback order.
+- **Target block** supplies implementations; it is not a conditional expression.
+- **Representation** maps semantic values to target-suitable storage.
+- **Transfer** moves or translates values between target handles.
+- **Effect** states what a computation may do; a capability states where it can
+  be implemented. These are related by evidence, not conflated.
+
+The language has no separate `realm` concept and no GPU/CPU-specific semantic
+constructs. GPU, CPU, browser, container, and service names are provider-level
+examples of the general target model.

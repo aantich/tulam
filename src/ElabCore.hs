@@ -5,7 +5,7 @@ module ElabCore where
 import GHC.Generics (Generic)
 import Data.Binary (Binary)
 
-import Surface (Name, Expr, Lambda, Literal)
+import Surface (Name, Expr, Lambda, Literal, PatternCheck)
 import ElabMetadata (BinderInfo)
 import ElabObligation (SemanticObligation, SemanticWitness)
 
@@ -52,6 +52,7 @@ data ElabExpr
   | EProject (Name, Int) ElabExpr Expr
   | EIf ElabExpr ElabExpr ElabExpr Expr
   | ECase [ElabAlt] Expr
+  | EPatternGuard PatternCheck ElabExpr
   | ECall ElabCallKind ElabExpr [ElabArg] Expr
   | ESurface Expr
   deriving (Show, Eq, Generic)
@@ -73,8 +74,23 @@ countESurface = go
     go (EProject _ e _)= go e
     go (EIf c t f _)   = go c + go t + go f
     go (ECase alts _)  = sum (map (\a -> sum (map go (elabAltChecks a)) + go (elabAltBody a)) alts)
+    go (EPatternGuard _ e) = go e
     go (ECall _ h as _)= go h + sum (map (go . elabArgExpr) as)
     go _               = 0
+
+collectESurface :: ElabExpr -> [Expr]
+collectESurface = go
+  where
+    go (ESurface e) = [e]
+    go (EAnn e _) = go e
+    go (ELam _ b _) = go b
+    go (ELet bs b) = concatMap (go . snd) bs ++ go b
+    go (EProject _ e _) = go e
+    go (EIf c t f _) = go c ++ go t ++ go f
+    go (ECase alts _) = concatMap (\a -> concatMap go (elabAltChecks a) ++ go (elabAltBody a)) alts
+    go (EPatternGuard _ e) = go e
+    go (ECall _ h as _) = go h ++ concatMap (go . elabArgExpr) as
+    go _ = []
 
 -- | T1.5: per-lambda Stage-R fallback counts. Returns lambdas with at least
 -- one ESurface node in their body.

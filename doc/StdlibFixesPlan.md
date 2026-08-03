@@ -1,5 +1,10 @@
 # Standard Library Fixes Plan
 
+> Historical audit checklist. This file does not define current language
+> semantics or project phase order. Current library contracts follow
+> `LanguageReference.md`, `CategoricalDesign.md`, and `CollectionDesign.md`;
+> current implementation priorities are in `ImplementationPlan.md`.
+
 ## Overview
 
 35 fixes across 14 files identified during comprehensive stdlib review. Covers bugs, missing instances, and operator aliases.

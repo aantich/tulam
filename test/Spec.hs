@@ -89,6 +89,23 @@ main = do
                 let errCount = tcErrorCount st
                 errCount `shouldBe` 0
 
+            -- T1.3 regression: after top-level generalization, the stdlib env
+            -- must contain no residual metavariables (raw Meta nodes or "?tN"
+            -- placeholders). If this number goes above zero, a new code path
+            -- is slipping past generalization and needs to be wired in.
+            it "T1.3: stdlib env has zero residual type metavariables" $ do
+                let env = currentEnvironment st
+                    residuals = findResidualMetas env
+                residuals `shouldBe` []
+
+            it "T1.5: reports Stage-R surface fallback coverage for the stdlib" $ do
+                let env = currentEnvironment st
+                    stageRLams = Map.toList (topLambdasR env)
+                        ++ Map.toList (instanceLambdasR env)
+                    holes = findStageRHoles stageRLams
+                stageRLams `shouldSatisfy` (not . null)
+                holes `shouldBe` []
+
         llvmTests
         bytecodeTests
         describe "Parser" $ do
@@ -850,6 +867,18 @@ main = do
                             topLambdas = Map.fromList [("g", lam)]
                           }
                     findResidualMetas env `shouldBe` []
+
+                it "generalizes residual metas inside elaborated bodies" $ do
+                    let lam = mkLambda "polyBody" []
+                                (Typed (Id "Nothing") (App (Id "Maybe") [Id "?t42"]))
+                                (Id "Bool")
+                        env = initialEnvironment {
+                            topLambdasElab = Map.fromList [("polyBody", lam)]
+                          }
+                        env' = generalizeEnvironmentMetas env
+                    findResidualMetas env' `shouldBe` []
+                    body (topLambdasElab env' Map.! "polyBody")
+                        `shouldBe` Typed (Id "Nothing") (App (Id "Maybe") [Id "t42"])
 
             describe "tcWarnOrFail and strict mode" $ do
                 it "strict mode fails fatally on type mismatch" $ do

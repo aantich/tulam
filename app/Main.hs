@@ -969,6 +969,8 @@ loadFileNewImpl nm = do
                     safetyStrict = strictTypes (currentFlags stSafety)
                 if safetyErrs > 0 && safetyStrict
                   then do
+                    modify (\s -> s { compilationBlocked = Just
+                        ("safety checks failed in " ++ nm) })
                     compilerMsg Errors $ "[safety] " ++ show safetyErrs
                         ++ " safety error(s) in " ++ nm
                         ++ " — halting before type checking (strict mode). "
@@ -982,26 +984,12 @@ loadFileNewImpl nm = do
                         missingKeys = [k | k <- importedKeys, not (Map.member k loadedKeys)]
                         thisModuleParsed = parsedModule stPreTC
                     if Prelude.null missingKeys
-                      then do
-                        logDetail $ "Executing pass 3: " ++ TC.as [TC.bold, TC.underlined] "type checking"
-                        modify (\s -> s { tcErrorCount = 0 })
-                        timedPass "Pass 3 (typecheck)" typeCheckPass
-                        timedPass "Pass 3.1 (type annotate)" typeAnnotatePass
-                        timedPass "Pass 3.2 (type elaborate)" typeElaboratePass
-                        terminationCheckPass
-                        flushLogs
+                      then void $ runCurrentModulePhase2 nm
                       else do
                         logProgress $ "  Deferring type check: imports not yet loaded: " ++ intercalate ", " missingKeys
                         modify (\s -> s { deferredTCModules =
                             (nm, thisModuleParsed, missingKeys) : deferredTCModules s })
                     when (v >= Verbose) $ processCommand ([":e"])
-                    logDetail $ "Executing pass 4: " ++ TC.as [TC.bold, TC.underlined] "Lambdas to CLM"
-                    timedPass "Pass 4 (CLM)" lamToCLMPass
-                    flushLogs
-                    when (v >= Verbose) $ processCommand ([":e"])
-                    logDetail $ "Executing pass 4.5: " ++ TC.as [TC.bold, TC.underlined] "CLM optimization"
-                    timedPass "Pass 4.5 (CLM opt)" runCLMOptPasses
-                    flushLogs
                 -- Restore accumulated parsedModule (this module's + previous)
                 stAfterPasses <- get
                 let allParsed = parsedModule stAfterPasses ++ prevParsedModule
@@ -1043,20 +1031,46 @@ runDeferredTC = do
         stBefore <- get
         let prevPM = parsedModule stBefore
         put $ stBefore { parsedModule = modParsed }
-        modify (\s -> s { tcErrorCount = 0 })
-        timedPass "Pass 3 (deferred typecheck)" typeCheckPass
-        timedPass "Pass 3.1 (deferred type annotate)" typeAnnotatePass
-        timedPass "Pass 3.2 (deferred type elaborate)" typeElaboratePass
-        terminationCheckPass
-        flushLogs
+        compiled <- runCurrentModulePhase2 modNm
         -- Restore parsedModule
         modify (\s -> s { parsedModule = prevPM })
         -- Register module so other deferred modules can proceed
-        registerModuleByPath modNm
+        when compiled $ registerModuleByPath modNm
     -- Fixpoint: re-check if newly registered modules unblock others
     st' <- get
     when (not (Prelude.null ready) && not (Prelude.null (deferredTCModules st'))) $
         runDeferredTC
+
+-- | Run type checking and downstream CLM passes for the current parsed module.
+-- In strict mode, no code generation is allowed after a type error.
+runCurrentModulePhase2 :: String -> IntState Bool
+runCurrentModulePhase2 modNm = do
+    modify (\s -> s { tcErrorCount = 0 })
+    logDetail $ "Executing pass 3: " ++ TC.as [TC.bold, TC.underlined] "type annotation and checking"
+    timedPass "Pass 3 (type annotate)" typeAnnotatePass
+    timedPass "Pass 3.1 (typecheck)" typeCheckPass
+    timedPass "Pass 3.2 (type elaborate)" typeElaboratePass
+    terminationCheckPass
+    flushLogs
+    st <- get
+    let errs = tcErrorCount st
+        shouldHalt = strictTypes (currentFlags st) && errs > 0
+    if shouldHalt
+      then do
+        modify (\s -> s { compilationBlocked = Just
+            (show errs ++ " type error(s) in " ++ modNm) })
+        compilerMsg Errors $ "[TC] " ++ show errs ++ " type error(s) in " ++ modNm
+            ++ ". Halting before CLM generation (strict mode)."
+        flushLogs
+        pure False
+      else do
+        logDetail $ "Executing pass 4: " ++ TC.as [TC.bold, TC.underlined] "Lambdas to CLM"
+        timedPass "Pass 4 (CLM)" lamToCLMPass
+        flushLogs
+        logDetail $ "Executing pass 4.5: " ++ TC.as [TC.bold, TC.underlined] "CLM optimization"
+        timedPass "Pass 4.5 (CLM opt)" runCLMOptPasses
+        flushLogs
+        pure True
 
 -- | Register a module in loadedModules by its file path.
 -- Extracts the module key from the file path and registers it.

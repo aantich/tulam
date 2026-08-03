@@ -286,8 +286,8 @@ extractBCTagSwitch cases cs = go cases [] Nothing Nothing
       case lookupName scrut cs of
         Nothing -> Nothing
         Just r -> case mReg of
-          Nothing -> go rest ((tag, body) : tagBodies) defBody (Just r)
-          Just r' | r' == r -> go rest ((tag, body) : tagBodies) defBody mReg
+          Nothing -> go rest ((bytecodeTag tag, body) : tagBodies) defBody (Just r)
+          Just r' | r' == r -> go rest ((bytecodeTag tag, body) : tagBodies) defBody mReg
           _ -> Nothing
     go _ _ _ _ = Nothing
 
@@ -542,7 +542,7 @@ compileOneCheck (cs, jmpfPositions) check = case check of
             cs3 = emit (IGetTag tagReg scrReg) cs2
             -- Compare with expected tag
             (expectedReg, cs4) = allocReg cs3
-            cs5 = emit (ILoadInt expectedReg expectedTag) cs4
+            cs5 = emit (ILoadInt expectedReg (bytecodeTag expectedTag)) cs4
             (cmpReg, cs6) = allocReg cs5
             cs7 = emit (IEqI cmpReg tagReg expectedReg) cs6
             -- Record the absolute position BEFORE emitting JMPF
@@ -618,7 +618,7 @@ compileCLMExpr expr cs = case expr of
                     | nm == "Unit"  -> let (r, cs1) = allocReg cs in (r, emit (ILoadUnit r) cs1)
                     | otherwise ->
                         let (r, cs1) = allocReg cs
-                        in (r, emit (INewCon r tag 0) cs1)
+                        in (r, emit (INewCon r (bytecodeTag tag) 0) cs1)
                 Nothing ->
                     -- Unknown variable - emit as constant name for later dispatch
                     let (kidx, cs1) = addConstant (KName (T.pack nm)) cs
@@ -742,8 +742,8 @@ compileCLMExpr expr cs = case expr of
                           else s'
                 in s''
                 ) cs1 (zip [0..] fields)
-            cs3 = emit (INewCon dstReg tag nfields) cs2
-            cs4 = cs3 { csConsNames = (T.pack cname, tag) : csConsNames cs3 }
+            cs3 = emit (INewCon dstReg (bytecodeTag tag) nfields) cs2
+            cs4 = cs3 { csConsNames = (T.pack cname, bytecodeTag tag) : csConsNames cs3 }
         in (dstReg, cs4)
 
     -- Field access
@@ -866,10 +866,13 @@ compileCLMExpr expr cs = case expr of
 
     -- Class system nodes
     CLMNEW className args ->
-        -- Treat as constructor with class name
-        let (kidx, cs1) = addConstant (KName (T.pack className)) cs
+        -- Class tags share the constructor-tag namespace. Using a constant-pool
+        -- index here made dispatch depend on unrelated string constants.
+        let classTag = case Map.lookup className (csConsTagMap cs) of
+                Just tag -> tag
+                Nothing  -> 0
             nargs = length args
-            (baseReg, cs2) = allocRegs (nargs + 1) cs1
+            (baseReg, cs2) = allocRegs (nargs + 1) cs
             dstReg = baseReg
             cs3 = foldl' (\s (i, arg) ->
                 let (r, s') = compileCLMExpr arg (inTailPos False s)
@@ -877,7 +880,7 @@ compileCLMExpr expr cs = case expr of
                    then emit (IMov (baseReg + 1 + i) r) s'
                    else s'
                 ) cs2 (zip [0..] args)
-            cs4 = emit (INewCon dstReg kidx nargs) cs3
+            cs4 = emit (INewCon dstReg (bytecodeTag classTag) nargs) cs3
         in (dstReg, cs4)
 
     CLMMCALL objExpr methodName args ->
@@ -1093,6 +1096,12 @@ freeVarsExpr (CLMNEW _ args) = concatMap freeVarsExpr args
 freeVarsExpr (CLMHANDLE body _ lets ops) =
     freeVarsExpr body ++ concatMap (freeVarsExpr . snd) lets ++ concatMap (freeVarsExpr . snd) ops
 freeVarsExpr _ = []
+
+-- Bytecode Format A dedicates eight bits to constructor tags. Class tags live
+-- in a separate source-level range (1000+), so consistently compact them for
+-- allocation and pattern checks. This preserves 256 distinct runtime classes.
+bytecodeTag :: Int -> Int
+bytecodeTag tag = tag `mod` 256
 
 freeVarsCheck :: CLMPatternCheck -> [Name]
 freeVarsCheck (CLMCheckTag _ e) = freeVarsExpr e

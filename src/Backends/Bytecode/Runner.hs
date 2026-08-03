@@ -24,6 +24,7 @@ import State (Environment(..), InterpreterState(..), MonomorphLevel(..), Current
 import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), buildCompilationPlan)
 import CLM (CLMLam)
+import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
 import Backends.Bytecode.Compile (compileCLMModule, compileCLMModuleWith)
 import Backends.Bytecode.Module (BytecodeModule(..), dumpModule)
 import Backends.Bytecode.VM (VMState, VMError, initVM, runFunctionByName)
@@ -63,6 +64,9 @@ compileToBytecode = compileToBytecodeWith
 
 -- | Internal: compile with a given environment (allows temp function injection).
 compileToBytecodeWith :: Environment -> InterpreterState -> [Name] -> Either String BytecodeModule
+compileToBytecodeWith _env state _funcNames
+    | Just reason <- compilationBlocked state =
+        Left $ "Compilation blocked after strict front-end failure: " ++ reason
 compileToBytecodeWith env state funcNames =
     case Map.lookup "native" (targetExterns env) of
         Nothing -> Left
@@ -73,31 +77,38 @@ compileToBytecodeWith env state funcNames =
                 plan = buildCompilationPlan (debugTrace flags) funcNames "native"
                          (monomorphLevel flags) (specLevel flags) env state
 
-            -- Check for unresolved implicit dispatch (fatal for compiled backends)
-            case cpUnresolved plan of
-                xs@(_:_) -> Left $ "Monomorphization failed — " ++ show (length xs)
-                    ++ " unresolved implicit dispatch call(s):\n"
-                    ++ unlines (map ("  - " ++) (nub xs))
-                    ++ "Add type annotations or check that instances exist for these functions."
-                [] -> do
-                    let compilable = cpFunctions plan
-                    let compilableInsts = cpInstances plan
+            -- Compiled backends consume Stage-R as their semantic boundary.
+            case cpStageRIssues plan of
+                issues@(_:_) -> Left $ "Typed IR boundary failed:\n"
+                    ++ unlines (map ("  - " ++) issues)
+                [] -> case cpUnresolved plan of
+                    xs@(_:_) -> Left $ "Monomorphization failed — " ++ show (length xs)
+                        ++ " unresolved implicit dispatch call(s):\n"
+                        ++ unlines (map ("  - " ++) (nub xs))
+                        ++ "Add type annotations or check that instances exist for these functions."
+                    [] -> do
+                        let compilable = cpFunctions plan
+                        let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
 
-                    if Map.null compilable
-                        then Left
-                            "No compilable functions found. Check that the function exists and has concrete types."
-                        else do
-                            -- Step 2: Convert plan functions to CLM
-                            let clmFuncs = Map.map (lambdaToCLMLambda env) compilable
-                            let clmInsts = Map.map (lambdaToCLMLambda env) compilableInsts
-                            let allCLM = Map.union clmFuncs clmInsts
+                        if Map.null compilable
+                            then Left
+                                "No compilable functions found. Check that the function exists and has concrete types."
+                            else do
+                                -- Step 2: Convert plan functions to CLM
+                                let classPlan = buildClassDispatchPlan env
+                                let clmFuncs = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable
+                                let clmInsts = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilableInsts
+                                let allCLM = Map.unions [clmFuncs, clmInsts, cdpFunctions classPlan]
 
-                            -- Step 3: Compile CLM → BytecodeModule
-                            -- Build constructor tag map from environment for CLMID → NEWCON resolution
-                            let consTagMap = Map.map snd (constructors env)
-                            case compileCLMModuleWith "tulam_bytecode" allCLM consTagMap of
-                                Left err -> Left $ "Bytecode compilation error: " ++ show err
-                                Right bm -> Right bm
+                                -- Step 3: Compile CLM → BytecodeModule
+                                -- Build constructor tag map from environment for CLMID → NEWCON resolution
+                                let consTagMap = Map.map snd (constructors env)
+                                case compileCLMModuleWith "tulam_bytecode" allCLM consTagMap of
+                                    Left err -> Left $ "Bytecode compilation error: " ++ show err
+                                    Right bm -> Right bm
+  where
+    isRuntimeInstance lam = body lam /= Intrinsic
+        && body lam /= Derive && body lam /= UNDEFINED
 
 -- | Compile and run tulam functions via bytecode VM.
 -- Entry point is the last function in the list (or "main" if present).
