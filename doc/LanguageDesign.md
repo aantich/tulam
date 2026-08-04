@@ -25,6 +25,11 @@ The ambition is broad, but the core must remain small and compositional:
 7. Representations and targets describe how semantic programs become efficient
    artifacts and where those artifacts may execute.
 
+The tuple-lambda invariant is semantic, not merely a layout optimization.
+Lambdas bind an n-ary parameter telescope and applications provide an n-ary
+argument tuple. Data products are n-ary telescopes. No semantic IR may replace
+an n-tuple with compiler-generated nested binary pairs.
+
 Performance metadata, target availability, and object layout must not alter the
 meaning of a pure source function. They may select equivalent implementations.
 
@@ -147,9 +152,10 @@ that term. This preserves both dependency and target-native static typing.
 
 ### 3.4 Proper Sigma types and telescopes
 
-`(x:A) * B(x)` is a dependent product. Values consist of a witness `a:A` and a
-component of type `B(a)`. `exists` is existential presentation of the same core
-construct, with elimination enforcing witness abstraction and escape checks.
+`(x:A) * B(x)` is the two-field dependent-product view of a telescope. Values
+consist of a witness `a:A` and a component of type `B(a)`. `exists` hides one or
+more telescope witnesses, with elimination enforcing witness abstraction and
+escape checks.
 
 Multi-field products are represented as flat telescopes:
 
@@ -157,9 +163,11 @@ Multi-field products are represented as flat telescopes:
 (x1:A1, x2:A2(x1), ..., xn:An(x1,...,xn-1))
 ```
 
-The type checker may encode the telescope recursively, but runtime layout is a
-flat tuple or object. Projection of field `i` has the declared field type after
-substituting all preceding projected values.
+This sequence is the canonical semantic representation. The parser, checker,
+Stage-R, specialization, runtime core, and backend layout contract preserve its
+arity and field identity. Projection of field `i` has the declared field type
+after substituting all preceding projected values. Nested pairs arise only from
+explicitly nested source tuples.
 
 Sigma support is complete only when the compiler implements:
 

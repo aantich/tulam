@@ -469,7 +469,8 @@ freshMeta _env st =
 
 -- | Normalize a Surface AST expression into a form suitable for type checking.
 -- Replaces exprToTy: most Expr forms are already valid types (Id, App, Pi, etc.).
--- Only a few forms need conversion (UNDEFINED → fresh meta, RecordType → RowExtend chain, etc.).
+-- Only a few forms need conversion. Closed products normalize to one n-ary
+-- Telescope; open records retain row syntax for the row solver.
 normalizeTypeExpr :: Expr -> TC Expr
 normalizeTypeExpr UNDEFINED = freshMeta
 normalizeTypeExpr (U l) = tcPure (U l)
@@ -499,20 +500,23 @@ normalizeTypeExpr (Pi mn a b) =
 normalizeTypeExpr (Sigma mn a b) =
   normalizeTypeExpr a `tcBind` \a' ->
     normalizeTypeExpr b `tcBind` \b' ->
-      tcPure (Sigma mn a' b')
+      tcPure (Telescope [(mn, a'), (Nothing, b')])
+normalizeTypeExpr (Telescope fields) =
+  tcMapM normalizeTelescopeField fields `tcBind` \fields' ->
+    tcPure (Telescope fields')
+  where
+    normalizeTelescopeField (mn, fieldTy) =
+      normalizeTypeExpr fieldTy `tcBind` \fieldTy' -> tcPure (mn, fieldTy')
 normalizeTypeExpr (Implicit inner) = normalizeTypeExpr inner
 normalizeTypeExpr (NTuple fields) =
   tcMapM (\(mn, e) -> normalizeTypeExpr e `tcBind` \ty -> tcPure (mn, ty)) fields `tcBind` \typedFields ->
-    case typedFields of
-      []        -> tcPure (Id "Unit")
-      [(_, t)]  -> tcPure t
-      _         -> tcPure (Prelude.foldr (\(mn, t) acc -> Sigma mn t acc) (snd (Prelude.last typedFields)) (Prelude.init typedFields))
+    tcPure (Telescope typedFields)
 normalizeTypeExpr (RecordType fields isOpen) =
   tcMapM (\(n, tpExpr) -> normalizeTypeExpr tpExpr `tcBind` \ty -> tcPure (n, ty)) fields `tcBind` \typedFields ->
     if isOpen
     then freshMeta `tcBind` \rv ->
            tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) rv typedFields)
-    else tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) RowEmpty typedFields)
+    else tcPure (Telescope (Prelude.map (\(n, t) -> (Just n, t)) typedFields))
 normalizeTypeExpr (EffType rowExpr resExpr) =
   normalizeEffRow rowExpr `tcBind` \row ->
     normalizeTypeExpr resExpr `tcBind` \resTy ->
@@ -577,9 +581,13 @@ normalizeTypeExpr (ERROR msg) =
   tcWarn (OtherError $ "Error node in type position: " ++ msg) `tcBind` \_ -> freshMeta
 
 -- | Convert an effect row expression to an Expr row.
--- Reuses normalizeTypeExpr for RecordType; defaults to fresh meta for unknowns.
+-- Effect rows always use the row solver, including syntactically closed rows.
 normalizeEffRow :: Expr -> TC Expr
-normalizeEffRow e@(RecordType _ _) = normalizeTypeExpr e
+normalizeEffRow (RecordType fields isOpen) =
+  tcMapM (\(n, tpExpr) -> normalizeTypeExpr tpExpr `tcBind` \ty -> tcPure (n, ty)) fields `tcBind` \typedFields ->
+    if isOpen
+    then freshMeta `tcBind` \rv -> tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) rv typedFields)
+    else tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) RowEmpty typedFields)
 normalizeEffRow _ = freshMeta
 
 -- ============================================================================
@@ -599,6 +607,7 @@ mapTypeChildren _ e@UNDEFINED    = e
 mapTypeChildren f (App c args)        = App (f c) (Prelude.map f args)
 mapTypeChildren f (Pi mn a b)         = Pi mn (f a) (f b)
 mapTypeChildren f (Sigma mn a b)      = Sigma mn (f a) (f b)
+mapTypeChildren f (Telescope fields)  = Telescope (Prelude.map (\(mn, e) -> (mn, f e)) fields)
 mapTypeChildren f (RowExtend l t r)   = RowExtend l (f t) (f r)
 mapTypeChildren f (EffType r t)       = EffType (f r) (f t)
 mapTypeChildren f (NTuple fields)     = NTuple (Prelude.map (\(mn, e) -> (mn, f e)) fields)
@@ -622,6 +631,7 @@ foldMapTypeChildren _ UNDEFINED    = mempty
 foldMapTypeChildren f (App c args)        = f c <> mconcat (Prelude.map f args)
 foldMapTypeChildren f (Pi _ a b)          = f a <> f b
 foldMapTypeChildren f (Sigma _ a b)       = f a <> f b
+foldMapTypeChildren f (Telescope fields)  = mconcat (Prelude.map (f . snd) fields)
 foldMapTypeChildren f (RowExtend _ t r)   = f t <> f r
 foldMapTypeChildren f (EffType r t)       = f r <> f t
 foldMapTypeChildren f (NTuple fields)     = mconcat (Prelude.map (f . snd) fields)
@@ -667,6 +677,9 @@ applySubst e = applySubstChildren e
       applySubst a `tcBind` \a' ->
         applySubst b `tcBind` \b' ->
           tcPure (Sigma mn a' b')
+    applySubstChildren (Telescope fields) =
+      tcMapM (\(mn, fieldTy) -> applySubst fieldTy `tcBind` \fieldTy' -> tcPure (mn, fieldTy')) fields `tcBind` \fields' ->
+        tcPure (Telescope fields')
     applySubstChildren (RowExtend l t r) =
       applySubst t `tcBind` \t' ->
         applySubst r `tcBind` \r' ->
@@ -732,6 +745,7 @@ typeChildren :: Expr -> [Expr]
 typeChildren (App c args)        = c : args
 typeChildren (Pi _ a b)          = [a, b]
 typeChildren (Sigma _ a b)       = [a, b]
+typeChildren (Telescope fields)  = Prelude.map snd fields
 typeChildren (RowExtend _ t r)   = [t, r]
 typeChildren (EffType r t)       = [r, t]
 typeChildren (NTuple fields)     = Prelude.map snd fields
@@ -805,6 +819,10 @@ unify' (U l1) (U l2) = case levelEq l1 l2 of
 -- Pi/Sigma unification uses shared helper (Phase 1: unifyBinder)
 unify' (Pi mn1 a1 r1) (Pi mn2 a2 r2) = unifyBinder mn1 a1 r1 mn2 a2 r2
 unify' (Sigma mn1 a1 r1) (Sigma mn2 a2 r2) = unifyBinder mn1 a1 r1 mn2 a2 r2
+unify' (Sigma mn1 a1 r1) t2 = unify (Telescope [(mn1, a1), (Nothing, r1)]) t2
+unify' t1 (Sigma mn2 a2 r2) = unify t1 (Telescope [(mn2, a2), (Nothing, r2)])
+unify' (Telescope fields1) (Telescope fields2)
+  | Prelude.length fields1 == Prelude.length fields2 = unifyTelescopeFields fields1 fields2
 unify' (Lit l1) (Lit l2) | l1 == l2 = tcPure ()
 -- Parsed/runtime constructors and normalized type-level constructors use two
 -- equivalent representations. Conversion compares their tags and fields.
@@ -855,6 +873,16 @@ unify' row@(RowExtend _ _ _) (Id name) =
         Nothing -> tcFail (Mismatch row (Id name))
       Nothing -> tcFail (Mismatch row (Id name))
 unify' t1 t2 = tcFail (Mismatch t1 t2)
+
+-- Telescope labels are observable projection names, so their shapes must
+-- agree. Dependency binders scope over every later field and are compared
+-- left-to-right after their domains have unified.
+unifyTelescopeFields :: [(Maybe Name, Expr)] -> [(Maybe Name, Expr)] -> TC ()
+unifyTelescopeFields [] [] = tcPure ()
+unifyTelescopeFields ((mn1, t1):rest1) ((mn2, t2):rest2)
+  | mn1 == mn2 = unify t1 t2 `tcBind` \_ -> unifyTelescopeFields rest1 rest2
+  | otherwise = tcFail (Mismatch (Telescope ((mn1, t1):rest1)) (Telescope ((mn2, t2):rest2)))
+unifyTelescopeFields fields1 fields2 = tcFail (Mismatch (Telescope fields1) (Telescope fields2))
 
 -- | Extract a field from a row. When the row is an open meta tail, emit a
 -- CRowLack constraint on the new (fresh) tail so that a later attempt to add
@@ -991,15 +1019,16 @@ isUniverseLike (Id "Type1") = True
 isUniverseLike (Id "Type2") = True
 isUniverseLike _ = False
 
--- | Substitute a term or type expression for a named variable. Pi and Sigma
--- binders are alpha-renamed when necessary, so dependent application cannot
--- capture free variables from the accepted argument term.
+-- | Substitute a term or type expression for a named variable. Pi, Sigma, and
+-- telescope binders are capture-avoiding. A telescope binder scopes over all
+-- later fields, never over its own field type.
 substTyVar :: Name -> Expr -> Expr -> Expr
 substTyVar n r = go
   where
     go (Id m) | n == m = r
     go (Pi mn a b) = substBinder Pi mn a b
     go (Sigma mn a b) = substBinder Sigma mn a b
+    go (Telescope fields) = Telescope (substTelescope fields)
     go (U l) = U (substLevel n (exprToLevel r) l)
     go (LevelConstrained cs ty) =
       LevelConstrained (Prelude.map substConstraint cs) (go ty)
@@ -1022,6 +1051,22 @@ substTyVar n r = go
                 in ctor (Just fresh) a' (go renamedBody)
           _ -> ctor mn a' (go b)
 
+    substTelescope [] = []
+    substTelescope ((mn, fieldTy):rest) =
+      let fieldTy' = go fieldTy
+      in case mn of
+          Just bound
+            | bound == n -> (mn, fieldTy') : rest
+            | Set.member bound replacementFree ->
+                let restExpr = Telescope rest
+                    used = replacementFree `Set.union` freeTermNamesSet restExpr `Set.union` Set.singleton n
+                    fresh = freshBinderName bound used
+                    renamedRest = case substTyVar bound (Id fresh) restExpr of
+                      Telescope fields' -> fields'
+                      _ -> rest
+                in (Just fresh, fieldTy') : substTelescope renamedRest
+          _ -> (mn, fieldTy') : substTelescope rest
+
     replacementFree = freeTermNamesSet r
     -- Phase 2D fix: handle Id "Type" / Id "Type1" in level conversion
     exprToLevel (U l') = l'
@@ -1042,6 +1087,12 @@ freeTermNamesSet (Pi (Just bound) a b) =
   freeTermNamesSet a `Set.union` Set.delete bound (freeTermNamesSet b)
 freeTermNamesSet (Sigma (Just bound) a b) =
   freeTermNamesSet a `Set.union` Set.delete bound (freeTermNamesSet b)
+freeTermNamesSet (Telescope fields) = freeNamesInTelescope Set.empty fields
+  where
+    freeNamesInTelescope _ [] = Set.empty
+    freeNamesInTelescope bound ((mn, fieldTy):rest) =
+      (freeTermNamesSet fieldTy `Set.difference` bound) `Set.union`
+        freeNamesInTelescope (maybe bound (`Set.insert` bound) mn) rest
 freeTermNamesSet (RecFieldAccess _ e) = freeTermNamesSet e
 freeTermNamesSet (ReprCast e t) = freeTermNamesSet e `Set.union` freeTermNamesSet t
 freeTermNamesSet (SubtypeCoerce e fromTy toTy) =
@@ -1099,6 +1150,7 @@ freeLevelVars (Pi (Just n) dom bodyTy)
   | isLevelDomain dom = freeLevelVars dom `Set.union` Set.delete n (freeLevelVars bodyTy)
 freeLevelVars (Pi _ a b) = freeLevelVars a `Set.union` freeLevelVars b
 freeLevelVars (Sigma _ a b) = freeLevelVars a `Set.union` freeLevelVars b
+freeLevelVars (Telescope fields) = Set.unions (Prelude.map (freeLevelVars . snd) fields)
 freeLevelVars (LevelConstrained cs ty) =
   Set.unions (freeLevelVars ty : Prelude.map levelConstraintVars cs)
 freeLevelVars e = Set.unions (Prelude.map freeLevelVars (typeChildren e))
@@ -1204,6 +1256,12 @@ freeRigidVarsSet (Id n)
   | otherwise = Set.empty
 freeRigidVarsSet (Pi (Just n) a b) = freeRigidVarsSet a `Set.union` Set.delete n (freeRigidVarsSet b)
 freeRigidVarsSet (Sigma (Just n) a b) = freeRigidVarsSet a `Set.union` Set.delete n (freeRigidVarsSet b)
+freeRigidVarsSet (Telescope fields) = freeRigidsInTelescope Set.empty fields
+  where
+    freeRigidsInTelescope _ [] = Set.empty
+    freeRigidsInTelescope bound ((mn, fieldTy):rest) =
+      (freeRigidVarsSet fieldTy `Set.difference` bound) `Set.union`
+        freeRigidsInTelescope (maybe bound (`Set.insert` bound) mn) rest
 freeRigidVarsSet e = Prelude.foldl (\acc child -> acc `Set.union` freeRigidVarsSet child) Set.empty (typeChildren e)
 
 -- | Replace a Meta with an Expr throughout a type.
@@ -1320,12 +1378,12 @@ gadtExprToTy mapping (Pi mn a b) =
   gadtExprToTy mapping a `tcBind` \ta ->
     gadtExprToTy mapping b `tcBind` \tb ->
       tcPure (Pi mn ta tb)
+gadtExprToTy mapping (Telescope fields) =
+  tcMapM (\(mn, e) -> gadtExprToTy mapping e `tcBind` \ty -> tcPure (mn, ty)) fields `tcBind` \fields' ->
+    tcPure (Telescope fields')
 gadtExprToTy mapping (NTuple fields) =
-  tcMapM (\(_, e) -> gadtExprToTy mapping e) fields `tcBind` \tys ->
-    case tys of
-      []  -> tcPure (Id "Unit")
-      [t] -> tcPure t
-      _   -> tcPure (Prelude.foldr1 (\a b -> Sigma Nothing a b) tys)
+  tcMapM (\(mn, e) -> gadtExprToTy mapping e `tcBind` \ty -> tcPure (mn, ty)) fields `tcBind` \fields' ->
+    tcPure (Telescope fields')
 gadtExprToTy _ (U l) = tcPure (U l)
 gadtExprToTy _ (Lit l) = tcPure (Lit l)
 gadtExprToTy _ e = normalizeTypeExpr e
@@ -1364,6 +1422,7 @@ normalizeTy env = normalForm
             in if reduced == rebuilt then rebuilt else normalForm reduced
           Pi mn a b -> Pi mn (normalForm a) (normalForm b)
           Sigma mn a b -> Sigma mn (normalForm a) (normalForm b)
+          Telescope fields -> Telescope (Prelude.map (\(mn, fieldTy) -> (mn, normalForm fieldTy)) fields)
           RowExtend l t r -> RowExtend l (normalForm t) (normalForm r)
           EffType row t -> EffType (normalForm row) (normalForm t)
           SubtypeCoerce e fromTy toTy ->
@@ -1482,6 +1541,7 @@ exprToCLMTC env (App f args) =
     stripTypedExpr (Typed e _) = stripTypedExpr e
     stripTypedExpr e = e
 exprToCLMTC env (ConTuple ct fields) = CLMCON ct (Prelude.map (exprToCLMTC env) fields)
+exprToCLMTC env (NTuple fields) = CLMTUPLE (Prelude.map (\(mn, ex) -> (mn, exprToCLMTC env ex)) fields)
 exprToCLMTC env (SubtypeCoerce e _ _) = exprToCLMTC env e
 exprToCLMTC env (LevelConstrained _ e) = exprToCLMTC env e
 exprToCLMTC env (Function lam) = CLMLAM (lambdaToCLMLam env lam)
@@ -1508,6 +1568,7 @@ varsToCLMVarsTC env = Prelude.map (\v -> (name v, exprToCLMTC env (val v)))
 clmToExpr :: CLMExpr -> Maybe Expr
 clmToExpr (CLMCON (ConsTag name _) [])   = Just (Id name)
 clmToExpr (CLMCON (ConsTag name _) args) = App (Id name) <$> mapM clmToExpr args
+clmToExpr (CLMTUPLE fields) = NTuple <$> mapM (\(mn, ex) -> (,) mn <$> clmToExpr ex) fields
 clmToExpr (CLMID "__Level")              = Just (Id "Level")
 clmToExpr (CLMID name)                   = Just (Id name)
 clmToExpr (CLMU l)                       = Just (U l)
@@ -1694,6 +1755,37 @@ findField fieldName idx constrs
       (t:ts) | Prelude.all (== t) ts -> Just t  -- All agree
       _     -> Nothing  -- Ambiguous — different types at same index
 
+-- | Resolve a projection from a canonical telescope. Before moving to each
+-- later field, substitute the preceding binder with a projection from the
+-- same tuple value. This makes the result of projecting a dependent field
+-- mention the actual preceding components, not an out-of-scope binder name.
+resolveTelescopeField :: Name -> Int -> Expr -> [(Maybe Name, Expr)] -> TC Expr
+resolveTelescopeField fieldName requestedIndex base fields =
+  resolveTelescopeFieldInfo fieldName requestedIndex base fields `tcBind` \(_, fieldTy) ->
+    tcPure fieldTy
+
+-- Return both the stable slot and its dependent type. Keeping the resolved
+-- slot in elaborated field-access nodes is what lets later IRs erase labels
+-- without guessing layout from global declarations.
+resolveTelescopeFieldInfo :: Name -> Int -> Expr -> [(Maybe Name, Expr)] -> TC (Int, Expr)
+resolveTelescopeFieldInfo fieldName requestedIndex base = go 0
+  where
+    go _ [] = tcFail (MissingField (if fieldName == "" then show requestedIndex else fieldName))
+    go current ((mn, fieldTy):rest)
+      | selects current mn = tcPure (current, fieldTy)
+      | otherwise =
+          let projection = RecFieldAccess (maybe "" id mn, current) base
+              rest' = case mn of
+                Just binder -> case substTyVar binder projection (Telescope rest) of
+                  Telescope substituted -> substituted
+                  _ -> rest
+                Nothing -> rest
+          in go (current + 1) rest'
+
+    selects current mn
+      | fieldName /= "" = mn == Just fieldName
+      | otherwise = current == requestedIndex
+
 -- | Synthesize/infer the type of an expression
 infer :: Expr -> TC Expr
 -- Literals
@@ -1801,17 +1893,11 @@ infer (ConTuple (ConsTag name _tag) args) =
                          (Prelude.zip ps args) `tcBind` \_ ->
                        gadtExprToTy mapping (lamType lam)
 
--- NTuple: positional → Sigma chain, named → RowExtend chain
-infer (NTuple fields)
-  | hasNamedFields fields =
-    tcMapM (\(mn, e) -> infer e `tcBind` \ty -> tcPure (case mn of Just n -> n; Nothing -> "", ty)) fields `tcBind` \typedFields ->
-      tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) RowEmpty typedFields)
-  | otherwise =
-    tcMapM (\(_, e) -> infer e) fields `tcBind` \tys ->
-      case tys of
-        []  -> tcPure (Id "Unit")
-        [t] -> tcPure t
-        _   -> tcPure (Prelude.foldr1 (\a b -> Sigma Nothing a b) tys)
+-- Every tuple literal synthesizes one type-level telescope with the same
+-- arity and labels. Singleton tuples remain singleton tuples.
+infer (NTuple fields) =
+  tcMapM (\(mn, e) -> infer e `tcBind` \ty -> tcPure (mn, ty)) fields `tcBind` \typedFields ->
+    tcPure (Telescope typedFields)
 
 -- Function definition (source info set inside inferLambda)
 infer (Function lam) = inferLambda lam
@@ -1895,6 +1981,23 @@ infer (Pi mn domTy codTy) =
     inferUniverse codTy `tcBind` \codLevel ->
       tcPure (U (levelMax domLevel codLevel))
 
+-- A telescope is formed left-to-right. Each named field is available as a
+-- term in every later field type, which is the defining dependency rule.
+infer (Telescope fields) = inferTelescopeUniverse fields (LConst 0)
+  where
+    inferTelescopeUniverse [] level = tcPure (U level)
+    inferTelescopeUniverse ((mn, fieldTy):rest) level =
+      normalizeTypeExpr fieldTy `tcBind` \fieldTy' ->
+        inferUniverse fieldTy' `tcBind` \fieldLevel ->
+          let next = inferTelescopeUniverse rest (levelMax level fieldLevel)
+          in case mn of
+              Just binder -> tcLocal (\env -> env { varTypes = Map.insert binder fieldTy' (varTypes env) }) next
+              Nothing -> next
+
+-- Binary Sigma remains an admissible mathematical view, but immediately
+-- delegates formation to the canonical two-field telescope.
+infer (Sigma mn a b) = infer (Telescope [(mn, a), (Nothing, b)])
+
 -- If-then-else
 infer (IfThenElse cond thenE elseE) =
   check cond (Id "Bool") `tcBind` \_ ->
@@ -1944,6 +2047,11 @@ infer (RecFieldAccess (fieldName, idx) e) =
   infer e `tcBind` \eTy ->
     applySubst eTy `tcBind` \eTy' ->
       case eTy' of
+        Telescope fields ->
+          tcTry (resolveTelescopeField fieldName idx e fields) `tcBind` \result ->
+            case result of
+              Just ty -> tcPure ty
+              Nothing -> resolveConstructorField fieldName idx eTy'
         RowExtend _ _ _ ->
           tcTry (rowExtract fieldName eTy') `tcBind` \result ->
             case result of
@@ -2105,6 +2213,7 @@ collectFreeTypeVarIds (Id n) = Set.singleton n
 collectFreeTypeVarIds (App f args) = collectFreeTypeVarIds f <> foldMap collectFreeTypeVarIds args
 collectFreeTypeVarIds (Pi _ a b) = collectFreeTypeVarIds a <> collectFreeTypeVarIds b
 collectFreeTypeVarIds (Sigma _ a b) = collectFreeTypeVarIds a <> collectFreeTypeVarIds b
+collectFreeTypeVarIds (Telescope fields) = Set.unions (Prelude.map (collectFreeTypeVarIds . snd) fields)
 collectFreeTypeVarIds (RowExtend _ t r) = collectFreeTypeVarIds t <> collectFreeTypeVarIds r
 collectFreeTypeVarIds _ = Set.empty
 
@@ -2192,6 +2301,14 @@ typeHeadName _ = Nothing
 -- | Check that an expression has the expected type
 check :: Expr -> Expr -> TC ()
 
+-- Telescope introduction is checked component-by-component so later field
+-- types can depend on the actual earlier component terms.
+check tuple@(NTuple fields) expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    case expectedTy' of
+      Telescope expectedFields -> checkTelescopeFields fields expectedFields
+      _ -> checkByInference tuple expectedTy'
+
 -- Pattern matches
 check (PatternMatches cases) expectedTy =
   tcMapM_ (\c -> check c expectedTy) cases
@@ -2221,7 +2338,10 @@ check expr expectedTy
       checkReflIndices lhs rhs
 
 -- Subsumption
-check expr expectedTy =
+check expr expectedTy = checkByInference expr expectedTy
+
+checkByInference :: Expr -> Expr -> TC ()
+checkByInference expr expectedTy =
   infer expr `tcBind` \inferredTy ->
     tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \result ->
       case result of
@@ -2231,6 +2351,32 @@ check expr expectedTy =
             case subResult of
               Just _  -> tcPure ()
               Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy)
+
+checkTelescopeFields :: [(Maybe Name, Expr)] -> [(Maybe Name, Expr)] -> TC ()
+checkTelescopeFields [] [] = tcPure ()
+checkTelescopeFields actual expected
+  | Prelude.length actual /= Prelude.length expected =
+      tcWarnOrFail (ArityMismatch (Prelude.length expected) (Prelude.length actual))
+checkTelescopeFields ((actualName, actualExpr):actualRest) ((expectedName, expectedTy):expectedRest) =
+  checkTelescopeLabel actualName expectedName `tcBind` \_ ->
+    check actualExpr expectedTy `tcBind` \_ ->
+      let expectedRest' = substituteTelescopeTail expectedName actualExpr expectedRest
+      in checkTelescopeFields actualRest expectedRest'
+checkTelescopeFields _ _ = tcPure ()
+
+checkTelescopeLabel :: Maybe Name -> Maybe Name -> TC ()
+checkTelescopeLabel Nothing _ = tcPure ()
+checkTelescopeLabel actual expected
+  | actual == expected = tcPure ()
+  | otherwise = tcWarnOrFail (OtherError $ "tuple field label mismatch: expected "
+      ++ maybe "an unnamed field" id expected ++ " but got " ++ maybe "an unnamed field" id actual)
+
+substituteTelescopeTail :: Maybe Name -> Expr -> [(Maybe Name, Expr)] -> [(Maybe Name, Expr)]
+substituteTelescopeTail Nothing _ rest = rest
+substituteTelescopeTail (Just binder) acceptedTerm rest =
+  case substTyVar binder acceptedTerm (Telescope rest) of
+    Telescope rest' -> rest'
+    _ -> rest
 
 -- ============================================================================
 -- Elaboration: TC produces Typed-wrapped AST
@@ -2357,17 +2503,22 @@ inferElab (IfThenElse cond thenE elseE) =
 inferElab (LetIn binds bodyExpr) = inferLetBindsElabAndBody binds bodyExpr
 
 -- Field access
-inferElab (RecFieldAccess fa@(fieldName, idx) e) =
+inferElab (RecFieldAccess (fieldName, idx) e) =
   inferElab e `tcBind` \(e', eTy) ->
     applySubst eTy `tcBind` \eTy' ->
       (case eTy' of
+        Telescope fields ->
+          tcTry (resolveTelescopeFieldInfo fieldName idx e fields) `tcBind` \result ->
+            case result of
+              Just fieldInfo -> tcPure fieldInfo
+              Nothing -> resolveConstructorField fieldName idx eTy' `tcBind` \ty -> tcPure (idx, ty)
         RowExtend _ _ _ ->
           tcTry (rowExtract fieldName eTy') `tcBind` \result ->
             case result of
-              Just (ty, _) -> tcPure ty
-              Nothing -> resolveConstructorField fieldName idx eTy'
-        _ -> resolveConstructorField fieldName idx eTy') `tcBind` \resTy ->
-        tcPure (Typed (RecFieldAccess fa e') resTy, resTy)
+              Just (ty, _) -> tcPure (idx, ty)
+              Nothing -> resolveConstructorField fieldName idx eTy' `tcBind` \ty -> tcPure (idx, ty)
+        _ -> resolveConstructorField fieldName idx eTy' `tcBind` \ty -> tcPure (idx, ty)) `tcBind` \(resolvedIndex, resTy) ->
+        tcPure (Typed (RecFieldAccess (fieldName, resolvedIndex) e') resTy, resTy)
 
 -- Array literal
 inferElab (ArrayLit es) =
@@ -2452,6 +2603,8 @@ inferElab e@(FixityDecl _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Constructors _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Binding _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Pi _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
+inferElab e@(Sigma _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
+inferElab e@(Telescope _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(RecordType _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(DeclBlock _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Action _) = infer e `tcBind` \ty -> tcPure (e, ty)
@@ -2461,6 +2614,14 @@ inferElab e = infer e `tcBind` \ty -> tcPure (e, ty)
 
 -- | Check an expression against an expected type and return the elaborated expression.
 checkElab :: Expr -> Expr -> TC Expr
+
+checkElab tuple@(NTuple fields) expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    case expectedTy' of
+      Telescope expectedFields ->
+        checkTelescopeFieldsElab fields expectedFields `tcBind` \fields' ->
+          tcPure (Typed (NTuple fields') expectedTy')
+      _ -> checkElabByInference tuple expectedTy'
 
 -- Pattern matches: check each case
 checkElab (PatternMatches cases) expectedTy =
@@ -2495,7 +2656,10 @@ checkElab refl expectedTy
         tcPure (Typed refl expectedTy)
 
 -- Subsumption fallback: infer then unify
-checkElab expr expectedTy =
+checkElab expr expectedTy = checkElabByInference expr expectedTy
+
+checkElabByInference :: Expr -> Expr -> TC Expr
+checkElabByInference expr expectedTy =
   inferElab expr `tcBind` \(elab, inferredTy) ->
     tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \result ->
       case result of
@@ -2506,6 +2670,20 @@ checkElab expr expectedTy =
               Just _  -> tcPure (Typed (SubtypeCoerce elab inferredTy expectedTy) expectedTy)
               Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy) `tcBind` \_ ->
                 tcPure elab  -- keep untyped on error
+
+checkTelescopeFieldsElab :: [(Maybe Name, Expr)] -> [(Maybe Name, Expr)] -> TC [(Maybe Name, Expr)]
+checkTelescopeFieldsElab [] [] = tcPure []
+checkTelescopeFieldsElab actual expected
+  | Prelude.length actual /= Prelude.length expected =
+      tcWarnOrFail (ArityMismatch (Prelude.length expected) (Prelude.length actual)) `tcBind` \_ ->
+        tcMapM (\(mn, e) -> inferElab e `tcBind` \(e', _) -> tcPure (mn, e')) actual
+checkTelescopeFieldsElab ((actualName, actualExpr):actualRest) ((expectedName, expectedTy):expectedRest) =
+  checkTelescopeLabel actualName expectedName `tcBind` \_ ->
+    checkElab actualExpr expectedTy `tcBind` \actualExpr' ->
+      let expectedRest' = substituteTelescopeTail expectedName actualExpr' expectedRest
+      in checkTelescopeFieldsElab actualRest expectedRest' `tcBind` \rest' ->
+           tcPure ((actualName, actualExpr') : rest')
+checkTelescopeFieldsElab _ _ = tcPure []
 
 -- | Apply a function type to arguments, producing elaborated output.
 -- Takes elaborated f, its type, and raw args.
@@ -2794,6 +2972,9 @@ zonkExpr (ConTuple ct args) =
 zonkExpr (NTuple fields) =
   tcMapM (\(mn, e) -> zonkExpr e `tcBind` \e' -> tcPure (mn, e')) fields `tcBind` \fs' ->
     tcPure (NTuple fs')
+zonkExpr (Telescope fields) =
+  tcMapM (\(mn, fieldTy) -> zonk fieldTy `tcBind` \fieldTy' -> tcPure (mn, fieldTy')) fields `tcBind` \fields' ->
+    tcPure (Telescope fields')
 zonkExpr (ActionBlock stmts) =
   tcMapM zonkActionStmt stmts `tcBind` \stmts' ->
     tcPure (ActionBlock stmts')
@@ -3058,6 +3239,7 @@ childrenOfExpr :: Expr -> [Expr]
 childrenOfExpr e = case e of
     Pi _ dom cod  -> [dom, cod]
     Sigma _ dom cod -> [dom, cod]
+    Telescope fs  -> Prelude.map snd fs
     ArrowType a b -> [a, b]
     App f xs      -> f : xs
     NTuple fs     -> Prelude.map snd fs
@@ -3121,6 +3303,7 @@ transformIdsInEnv f env = env
       in case e' of
            Pi mn a b -> Pi mn (walk fn a) (walk fn b)
            Sigma mn a b -> Sigma mn (walk fn a) (walk fn b)
+           Telescope fs -> Telescope [(mn, walk fn fieldTy) | (mn, fieldTy) <- fs]
            ArrowType a b -> ArrowType (walk fn a) (walk fn b)
            App h xs -> App (walk fn h) (Prelude.map (walk fn) xs)
            NTuple fs -> NTuple [(n, walk fn v) | (n, v) <- fs]
@@ -3185,6 +3368,7 @@ resolveMetasInExpr subst = resolveDeep
     resolveDeep (PatternMatches cases) = PatternMatches (Prelude.map resolveDeep cases)
     resolveDeep (ConTuple ct args) = ConTuple ct (Prelude.map resolveDeep args)
     resolveDeep (NTuple fields) = NTuple (Prelude.map (\(mn, e) -> (mn, resolveDeep e)) fields)
+    resolveDeep (Telescope fields) = Telescope (Prelude.map (\(mn, fieldTy) -> (mn, resolveType fieldTy)) fields)
     resolveDeep (BinaryOp op l r) = BinaryOp op (resolveDeep l) (resolveDeep r)
     resolveDeep (UnaryOp op e) = UnaryOp op (resolveDeep e)
     resolveDeep (IfThenElse c t e) = IfThenElse (resolveDeep c) (resolveDeep t) (resolveDeep e)
@@ -3362,6 +3546,7 @@ toStageRExpr env wmap expr = case expr of
   RowEmpty -> EType expr
   RowExtend _ _ _ -> EType expr
   Sigma _ _ _ -> EType expr
+  Telescope _ -> EType expr
   Implicit _ -> EType expr
   NamedRef _ _ -> EType expr
   PropEq _ _ -> EType expr
@@ -4064,6 +4249,15 @@ showTy (Pi Nothing a b) = showTyArg a ++ " -> " ++ showTy b
 showTy (Pi (Just n) a b) = "(" ++ n ++ ":" ++ showTy a ++ ") -> " ++ showTy b
 showTy (Sigma Nothing a b) = "(" ++ showTy a ++ ", " ++ showTy b ++ ")"
 showTy (Sigma (Just n) a b) = "(" ++ n ++ ":" ++ showTy a ++ " * " ++ showTy b ++ ")"
+showTy (Telescope []) = "{}"
+showTy (Telescope [(Nothing, fieldTy)]) = "{" ++ showTy fieldTy ++ "}"
+showTy (Telescope [(Just n, fieldTy)]) = "{" ++ n ++ ":" ++ showTy fieldTy ++ "}"
+showTy (Telescope fields) = intercalate " * " (Prelude.map showTelescopeField fields)
+  where
+    showTelescopeField (Nothing, fieldTy) = showTelescopeAtom fieldTy
+    showTelescopeField (Just n, fieldTy) = "(" ++ n ++ ":" ++ showTy fieldTy ++ ")"
+    showTelescopeAtom fieldTy@(Telescope _) = "(" ++ showTy fieldTy ++ ")"
+    showTelescopeAtom fieldTy = showTy fieldTy
 showTy (EffType r t) = "Eff {" ++ showRow r ++ "} " ++ showTy t
 showTy (U (LConst 0)) = "Type"
 showTy (U (LConst n)) = "Type" ++ show n
@@ -4105,6 +4299,10 @@ showExprBrief = go 3
     go d (Pi (Just n) a b) = "(" ++ n ++ ":" ++ go (d-1) a ++ ") -> " ++ go (d-1) b
     go d (Sigma Nothing a b) = go (d-1) a ++ " * " ++ go (d-1) b
     go d (Sigma (Just n) a b) = "(" ++ n ++ ":" ++ go (d-1) a ++ ") * " ++ go (d-1) b
+    go _ (Telescope []) = "{}"
+    go d (Telescope [(Nothing, fieldTy)]) = "{" ++ go (d-1) fieldTy ++ "}"
+    go d (Telescope [(Just n, fieldTy)]) = "{" ++ n ++ ":" ++ go (d-1) fieldTy ++ "}"
+    go d (Telescope fields) = intercalate " * " (Prelude.map (goTelescopeField (d-1)) fields)
     go d (RowExtend n t r) = "{" ++ n ++ ":" ++ go (d-1) t ++ " | " ++ go (d-1) r ++ "}"
     go _ RowEmpty = "{}"
     go d (NTuple fields) = "{" ++ intercalate ", " (Prelude.map (goField (d-1)) fields) ++ "}"
@@ -4121,6 +4319,8 @@ showExprBrief = go 3
     go _ e = let s = show e in if Prelude.length s > 60 then Prelude.take 57 s ++ "..." else s
     goField d (Nothing, e) = go d e
     goField d (Just n, e) = n ++ " = " ++ go d e
+    goTelescopeField d (Nothing, fieldTy) = go d fieldTy
+    goTelescopeField d (Just n, fieldTy) = "(" ++ n ++ ":" ++ go d fieldTy ++ ")"
 
 -- | Find a lambda by name in a list
 findLam :: Name -> [Lambda] -> Maybe Lambda

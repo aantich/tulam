@@ -970,6 +970,7 @@ substExprTypes subst = go
     go (PatternMatches cases) = PatternMatches (Prelude.map go cases)
     go (ConTuple ct args) = ConTuple ct (Prelude.map go args)
     go (NTuple fields) = NTuple (Prelude.map (\(mn, e) -> (mn, go e)) fields)
+    go (Telescope fields) = Telescope (Prelude.map (\(mn, fieldTy) -> (mn, substInType fieldTy)) fields)
     go (ActionBlock stmts) = ActionBlock (Prelude.map goAS stmts)
     go (IfThenElse c t e) = IfThenElse (go c) (go t) (go e)
     go (BinaryOp op l r) = BinaryOp op (go l) (go r)
@@ -996,6 +997,7 @@ substExprTypes subst = go
         Nothing -> Id n
     substInType (App f args) = App (substInType f) (Prelude.map substInType args)
     substInType (Pi mn a b) = Pi mn (substInType a) (substInType b)
+    substInType (Telescope fields) = Telescope (Prelude.map (\(mn, fieldTy) -> (mn, substInType fieldTy)) fields)
     substInType (Implicit e) = Implicit (substInType e)
     substInType e = e
 
@@ -1624,11 +1626,11 @@ exprToCLM' env scope (Typed e t) =
             in if isConcreteRetType clmT then CLMTYPED clmE clmT else clmE
         _ -> clmE
 exprToCLM' _ _ (Pi _ _ _) = CLMEMPTY
+exprToCLM' _ _ (Sigma _ _ _) = CLMEMPTY
+exprToCLM' _ _ (Telescope _) = CLMEMPTY
 exprToCLM' _ _ (Implicit _) = CLMEMPTY
 exprToCLM' env scope (NTuple fields) =
-    let values = Prelude.map (\(_mn, e) -> exprToCLM' env scope e) fields
-        tag = if hasNamedFields fields then ConsTag "__Record" 0 else ConsTag "__Tuple" 0
-    in CLMCON tag values
+    CLMTUPLE (Prelude.map (\(mn, e) -> (mn, exprToCLM' env scope e)) fields)
 exprToCLM' _ _ (RecordType _ _) = CLMEMPTY
 exprToCLM' _ _ (ModuleDecl _) = CLMEMPTY
 exprToCLM' _ _ (Import _ _ _) = CLMEMPTY

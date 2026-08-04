@@ -102,8 +102,8 @@ data ElabType
   | TVar BinderId
   | TMeta MetaVar
   | TCon DeclId [ElabTerm]
-  | TPi Binder ElabType
-  | TSigma Binder ElabType
+  | TPi Telescope ElabType
+  | TTuple Telescope
   | TRecord Row
   | TEffect Row ElabType
   | TLazy ElabType
@@ -124,14 +124,13 @@ Representative Stage-R terms:
 data ElabTerm
   = EVar BinderId ElabType
   | EGlobal DeclId ElabType
-  | ELam Binder ElabTerm ElabType
+  | ELam Telescope ElabTerm ElabType
   | EApp ElabCall [ElabArg] ElabType
   | ELet Binder ElabTerm ElabTerm ElabType
   | ECon DeclId [ElabArg] ElabType
   | ECase ElabTerm [ElabAlternative] ElabType
-  | ESigmaPack Binder ElabTerm ElabTerm ElabType
-  | ESigmaUnpack Binder Binder ElabTerm ElabTerm ElabType
-  | ERecord [(Label, ElabTerm)] ElabType
+  | ETuple [ElabTerm] TelescopeLayout ElabType
+  | EUnpack [Binder] Binder ElabTerm ElabTerm ElabType
   | EProject ElabTerm Label ElabType
   | ECoerce Coercion ElabTerm ElabType
   | EEffect OperationId [ElabArg] ElabType
@@ -179,9 +178,10 @@ runtime lowering may then erase them.
 
 ## 9. Proper Sigma Elaboration
 
-For `(x:A) * B(x)`, introduction checks a witness `u:A`, then checks the second
-component against `B[x := u]`. Elimination introduces both the witness binder and
-the dependent value binder into the body scope.
+For a telescope, introduction checks fields left to right and substitutes every
+accepted field term into all later field types. `(x:A) * B(x)` is the two-field
+case. Elimination introduces the selected witness binders and dependent payload
+into the body scope.
 
 The escape check rejects a result whose type mentions an existential witness
 outside its scope. Retained witnesses are laid out in flat telescopes; erased
@@ -189,7 +189,8 @@ witnesses have no runtime field but remain available during elaboration and
 specialization.
 
 Existential target discovery and first-class evidence use this same mechanism.
-There is no special opaque package node after elaboration beyond Sigma.
+There is no nested-pair package representation after elaboration. Existential
+abstraction is metadata and scope over an ordinary typed telescope.
 
 ## 10. Equality, Unification, and Subtyping
 
@@ -348,14 +349,16 @@ A declaration is ready to leave typed elaboration only if:
    generalized;
 2. all binders have stable IDs and complete metadata;
 3. every node has a checked type and source origin;
-4. Pi applications contain the accepted argument term;
-5. Sigma scope and escape checks have passed;
-6. all evidence obligations are resolved or explicit parameters;
-7. all subtype uses contain explicit coercions;
-8. all effect operations, handlers, repr conversions, delay, and force points are
+4. Pi applications contain the accepted n-ary argument terms;
+5. every product and lambda parameter list is a canonical telescope, with no
+   compiler-generated nested pair chain;
+6. existential scope and escape checks have passed;
+7. all evidence obligations are resolved or explicit parameters;
+8. all subtype uses contain explicit coercions;
+9. all effect operations, handlers, repr conversions, delay, and force points are
    explicit;
-9. no surface AST escape node remains;
-10. invalid or warning-only declarations are excluded from artifacts.
+10. no surface AST escape node remains;
+11. invalid or warning-only declarations are excluded from artifacts.
 
 Assertions for these invariants should run in debug/test builds at every pass
 boundary.

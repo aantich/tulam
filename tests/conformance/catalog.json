@@ -182,6 +182,26 @@
       "features": ["classes.subtyping-casts", "classes.objects", "static.conversion", "static.subtyping", "laws.semantics"]
     },
     {
+      "id": "flat-telescope-values",
+      "file": "tests/programs/P43_Phase3_TelescopeValues.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 8, "llvm": 8},
+      "features": ["types.sum-product", "types.sigma", "data.tuples-records", "data.update-projection", "functions.application", "static.bidirectional"]
+    },
+    {
+      "id": "dependent-telescopes",
+      "file": "tests/programs/P44_Phase3_DependentTelescopes.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 8, "llvm": 8},
+      "features": ["types.sigma", "sigma.introduction", "data.dependent-fields", "data.tuples-records", "data.update-projection", "static.bidirectional", "static.conversion"]
+    },
+    {
       "id": "lexical-all-literals",
       "file": "tests/conformance/programs/C01_LexicalLiterals.tl",
       "entry": "run_all",
@@ -422,7 +442,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "record.*not.*keyword|unexpected.*record",
       "features": ["lexical.keywords", "data.implicit-constructor", "static.strict"],
-      "knownGap": {"phase": 13, "issue": "Remove transitional record syntax or gate it behind compatibility mode", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+      "knownGap": {"phase": 13, "issue": "Remove transitional record syntax or gate it behind compatibility mode", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-callsite-execute",
@@ -476,7 +496,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "final.*override|override.*final",
       "features": ["classes.inheritance", "static.strict"],
-      "knownGap": {"phase": 11, "issue": "Complete final and override validation", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+      "knownGap": {"phase": 11, "issue": "Complete final and override validation", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-affine-multi-resume",
@@ -486,7 +506,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "resume.*(?:affine|multiple|multiplicity)|(?:affine|multiple|multiplicity).*resume",
       "features": ["effects.resumption", "effects.declaration", "static.strict"],
-      "knownGap": {"phase": 5, "issue": "Enforce affine resumption multiplicity", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+      "knownGap": {"phase": 5, "issue": "Enforce affine resumption multiplicity", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-arbitrary-as",
@@ -496,7 +516,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "repr|representation|mapping",
       "features": ["primitives.cast", "interop.boundaries", "static.strict"],
-      "knownGap": {"phase": 4, "issue": "Resolve as exclusively through checked repr evidence", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+      "knownGap": {"phase": 4, "issue": "Resolve as exclusively through checked repr evidence", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-nonassoc-chain",
@@ -543,7 +563,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "ambiguous|duplicate|overlap|coherence",
       "features": ["evidence.instances", "evidence.coherence", "static.strict"],
-      "knownGap": {"phase": 4, "issue": "Reject ambiguous overlapping implicit evidence", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+      "knownGap": {"phase": 4, "issue": "Reject ambiguous overlapping implicit evidence", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-unhandled-effect",
@@ -553,7 +573,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "unhandled|effect row|pure|effectful",
       "features": ["types.effects", "effects.declaration", "effects.rows", "effects.unhandled-rejection", "static.strict"],
-      "knownGap": {"phase": 5, "issue": "Reject unhandled operations from pure function contracts", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+      "knownGap": {"phase": 5, "issue": "Reject unhandled operations from pure function contracts", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "top-level-value",
@@ -577,13 +597,13 @@
     },
     {
       "id": "dependent-sigma",
-      "file": "tests/conformance/future/F14_DependentSigma.tl",
+      "file": "tests/conformance/programs/C11_DependentSigma.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["types.sigma", "sigma.introduction", "data.tuples-records"],
-      "knownGap": {"phase": 3, "issue": "Parse and elaborate retained dependent Sigma pairs", "observedStage": "parse", "observedPattern": "unexpected.*:"}
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 1, "llvm": 1},
+      "features": ["types.sigma", "sigma.introduction", "data.tuples-records"]
     },
     {
       "id": "lazy-fields-binders",
@@ -644,6 +664,36 @@
       "targets": ["frontend"],
       "features": ["effects.declaration", "effects.handlers", "effects.resumption"],
       "knownGap": {"phase": 5, "issue": "Bind and type scoped resume inside a handler clause", "observedStage": "type", "observedPattern": "Unbound variable: F20Once"}
+    },
+    {
+      "id": "telescope-projection-in-type",
+      "file": "tests/conformance/future/F21_TelescopeProjectionInType.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.pi", "types.sigma", "data.dependent-fields", "data.update-projection", "static.bidirectional"],
+      "knownGap": {"phase": 3, "issue": "Parse value projection terms inside dependent type expressions", "observedStage": "parse", "observedPattern": "unexpected.*\\."}
+    },
+    {
+      "id": "positional-tuple-projection",
+      "file": "tests/conformance/future/F22_PositionalTupleProjection.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.sum-product", "data.tuples-records", "data.update-projection", "static.bidirectional"],
+      "knownGap": {"phase": 3, "issue": "Parse zero-based numeric projection for anonymous tuple fields", "observedStage": "parse", "observedPattern": "unexpected reserved operator.*\\."}
+    },
+    {
+      "id": "dependent-literal-expected-type",
+      "file": "tests/conformance/programs/C12_DependentLiteralExpectedType.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 1, "llvm": 1},
+      "features": ["types.sigma", "sigma.introduction", "data.dependent-fields", "data.tuples-records", "static.bidirectional"]
     }
   ]
 }

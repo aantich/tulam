@@ -196,6 +196,7 @@ freeVarsCLM (CLMMCALL obj _ args) = Set.union (freeVarsCLM obj) (Set.unions (Pre
 freeVarsCLM (CLMSCALL obj _ args) = Set.union (freeVarsCLM obj) (Set.unions (Prelude.map freeVarsCLM args))
 freeVarsCLM (CLMNEW _ args)       = Set.unions (Prelude.map freeVarsCLM args)
 freeVarsCLM (CLMCON _ exs)  = Set.unions (Prelude.map freeVarsCLM exs)
+freeVarsCLM (CLMTUPLE fields) = Set.unions (Prelude.map (freeVarsCLM . snd) fields)
 freeVarsCLM (CLMARRAY exs)  = Set.unions (Prelude.map freeVarsCLM exs)
 freeVarsCLM (CLMAPP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
 freeVarsCLM (CLMIAP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
@@ -231,6 +232,7 @@ clmSize (CLMMCALL obj _ args) = 1 + clmSize obj + sum (Prelude.map clmSize args)
 clmSize (CLMSCALL obj _ args) = 1 + clmSize obj + sum (Prelude.map clmSize args)
 clmSize (CLMNEW _ args)       = 1 + sum (Prelude.map clmSize args)
 clmSize (CLMCON _ exs) = 1 + sum (Prelude.map clmSize exs)
+clmSize (CLMTUPLE fields) = 1 + sum (Prelude.map (clmSize . snd) fields)
 clmSize (CLMARRAY exs) = 1 + sum (Prelude.map clmSize exs)
 clmSize (CLMAPP f exs) = 1 + clmSize f + sum (Prelude.map clmSize exs)
 clmSize (CLMIAP f exs) = 1 + clmSize f + sum (Prelude.map clmSize exs)
@@ -256,6 +258,7 @@ isPureCLM (CLMNEW _ _)  = False  -- construction (may have side effects)
 isPureCLM (CLMHANDLE _ _ _ _) = False  -- effect handler (inherently effectful)
 isPureCLM (CLMAPP f exs) = isPureCLM f && Prelude.all isPureCLM exs
 isPureCLM (CLMCON _ exs) = Prelude.all isPureCLM exs
+isPureCLM (CLMTUPLE fields) = Prelude.all (isPureCLM . snd) fields
 isPureCLM (CLMARRAY exs) = Prelude.all isPureCLM exs
 isPureCLM (CLMCASE checks body) = isPureCLM body
 isPureCLM (CLMLAM _)    = True  -- lambdas are values
@@ -275,6 +278,7 @@ isPureCLM (CLMMUTARRAY _) = True -- mut array handle is a value
 isValueCLM :: CLMExpr -> Bool
 isValueCLM (CLMLIT _)    = True
 isValueCLM (CLMCON _ exs) = Prelude.all isValueCLM exs
+isValueCLM (CLMTUPLE fields) = Prelude.all (isValueCLM . snd) fields
 isValueCLM (CLMLAM _)    = True
 isValueCLM (CLMARRAY exs) = Prelude.all isValueCLM exs
 isValueCLM CLMEMPTY       = True
@@ -297,6 +301,7 @@ descendCLM f (CLMAPP ex exs) = CLMAPP (f ex) (Prelude.map f exs)
 descendCLM f (CLMIAP ex exs) = CLMIAP (f ex) (Prelude.map f exs)
 descendCLM f (CLMPAP ex exs) = CLMPAP (f ex) (Prelude.map f exs)
 descendCLM f (CLMCON ct exs) = CLMCON ct (Prelude.map f exs)
+descendCLM f (CLMTUPLE fields) = CLMTUPLE (Prelude.map (\(mn, ex) -> (mn, f ex)) fields)
 descendCLM f (CLMFieldAccess ac ex) = CLMFieldAccess ac (f ex)
 descendCLM f (CLMCASE cts ex) = CLMCASE (Prelude.map goCheck cts) (f ex)
   where goCheck (CLMCheckTag ct e) = CLMCheckTag ct (f e)
@@ -458,9 +463,11 @@ knownConstructor = go
     allChecksKnown (CLMCheckLit _ e : cs) = isKnownScrutinee e && allChecksKnown cs
 
     isKnownScrutinee (CLMCON _ _) = True
+    isKnownScrutinee (CLMTUPLE _) = True
     isKnownScrutinee (CLMLIT _) = True
     -- Field access on known constructor
     isKnownScrutinee (CLMFieldAccess (_, n) (CLMCON _ tuple)) = n >= 0 && n < Prelude.length tuple
+    isKnownScrutinee (CLMFieldAccess (_, n) (CLMTUPLE fields)) = n >= 0 && n < Prelude.length fields
     isKnownScrutinee _ = False
 
 --------------------------------------------------------------------------------

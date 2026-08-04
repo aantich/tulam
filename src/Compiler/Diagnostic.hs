@@ -189,8 +189,13 @@ renderCompilerEvent opts CompilerEvent{..} = case renderFormat opts of
     , objectField "fields" eventFields ] ++ "}"
   FormatSARIF -> ""
   _ -> let timing = maybe "" (\s -> " (" ++ showMillis s ++ ")") eventDurationSeconds
-       in colorize opts "36" ("[" ++ unStageId eventStage ++ "]")
-            ++ " " ++ eventMessage ++ timing
+           header = colorize opts "36" ("[" ++ unStageId eventStage ++ "]")
+             ++ " " ++ eventMessage ++ timing
+           details
+             | renderDetail opts < DetailDetailed = []
+             | otherwise = ("event", eventKindName eventKind)
+                 : ("name", eventName) : eventFields
+       in intercalate "\n" (header : ["  " ++ key ++ ": " ++ value | (key, value) <- details])
 
 renderHuman :: RenderOptions -> Maybe Text -> Diagnostic -> String
 renderHuman opts source d

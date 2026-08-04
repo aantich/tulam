@@ -166,6 +166,15 @@ inspection. `NO_COLOR` disables color in `auto` mode. `auto` also disables ANSI
 when stderr is not a terminal or `TERM=dumb`. `always` and `never` are explicit
 overrides. Machine formats never contain ANSI.
 
+Detail applies to successful compilation as well as failures. At `detailed` or
+`explain` detail with `normal` verbosity, module loading names every discovered
+source, distinguishes cache restoration from source compilation, confirms each
+module result, and emits source-associated pass completion/timing for the
+requested program. `verbose` additionally expands pass results inside standard
+library and dependency modules regardless of detail. `trace` adds pass-start
+events and internal decision records. A successful message is emitted only
+after the applicable checking and lowering stages complete.
+
 Human color assignments are stable:
 
 - red: error;

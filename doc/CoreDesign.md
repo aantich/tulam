@@ -17,6 +17,10 @@ The core is a cumulative Calculus of Constructions extended with:
 - relevance and multiplicity annotations;
 - target-neutral representation and placement metadata.
 
+Unlike conventional presentations that derive every product from binary
+Sigma, tulam takes the finite telescope itself as primitive. Binary Pi and
+Sigma rules are admissible one-binder/two-field views of that n-ary core.
+
 The theorem-proving experience is not a near-term priority, but type checking
 must remain logically coherent enough that equality, laws, and dependent
 programs cannot be justified by fabricated terms.
@@ -88,6 +92,16 @@ Gamma |- f a : B[x := a]
 Substitution is capture avoiding and substitutes the elaborated argument term.
 Substituting `typeOf(a)` is incorrect whenever `B` depends on the value of `x`.
 
+An n-argument lambda has a parameter telescope and one codomain:
+
+```text
+Pi[(x1:A1), (x2:A2(x1)), ..., (xn:An(x1,...,xn-1))].B
+```
+
+Application checks one n-ary argument tuple from left to right. This is
+definitionally compatible with the usual iterated-Pi presentation but is not
+represented as a chain of unary lambdas or runtime tuple allocations.
+
 ### 4.2 Conversion checking
 
 Application checks the argument against the normalized domain. If checking uses
@@ -102,9 +116,22 @@ level, proof, and compile-time evidence binders are erased only when relevance
 analysis proves no runtime component remains. A structure dictionary containing
 runtime methods is retained even if supplied implicitly.
 
-## 5. Sigma Types and Telescopes
+## 5. N-Ary Telescopes and Sigma
 
-### 5.1 Formation and introduction
+### 5.1 Primitive telescope
+
+The primitive product type is a finite telescope:
+
+```text
+Tel[(x1:A1), (x2:A2(x1)), ..., (xn:An(x1,...,xn-1))]
+```
+
+Formation checks fields left to right under all preceding binders and has
+universe `U(max(i1,...,in))`. Introduction checks `{a1,...,an}` left to right,
+substituting each accepted term into all remaining field types. The empty,
+singleton, binary, and larger cases retain distinct arities.
+
+### 5.2 Binary Sigma view
 
 ```text
 Gamma |- A : U(i)
@@ -118,7 +145,10 @@ Gamma |- b : B[x := a]
 Gamma |- {a,b} : Sigma(x:A).B
 ```
 
-### 5.2 Elimination
+`Sigma(x:A).B` is `Tel[(x:A), (_:B)]`. It is a proper dependent product, but it
+does not impose a binary representation on larger telescopes.
+
+### 5.3 Elimination
 
 For `p : Sigma(x:A).B`:
 
@@ -127,10 +157,11 @@ fst(p) : A
 snd(p) : B[x := fst(p)]
 ```
 
-A flat telescope generalizes this rule: projection `i` substitutes all earlier
-projections into field `i`'s declared type.
+A projection from a telescope substitutes all earlier projections into the
+selected field's declared type. `{a,b,c}.2` addresses `c` directly; it is not a
+composition of `snd` projections.
 
-### 5.3 Existentials
+### 5.4 Existentials
 
 Existential introduction checks a witness and payload against a Sigma type, then
 hides the witness in the resulting interface. Elimination creates a fresh rigid

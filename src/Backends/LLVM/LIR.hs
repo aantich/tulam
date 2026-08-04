@@ -177,6 +177,7 @@ data LInstr
   -- Memory / Heap
   | LAlloc Int Int                   -- ^ alloc(tag, numFields) → ptr (via runtime call)
   | LAllocInline Int Int             -- ^ alloc(tag, numFields) → ptr (inline bump pointer)
+  | LAllocTupleInline Int            -- ^ allocate one flat n-tuple object
   | LStore LOperand LOperand Int     -- ^ store value into object at field index
   | LLoad LOperand Int LType         -- ^ load field from object at index
   | LGetTag LOperand                 -- ^ extract tag (i16) from heap object header
@@ -249,6 +250,7 @@ instrResultType (LAShr a _)     = operandType a
 instrResultType (LLShr a _)     = operandType a
 instrResultType (LAlloc _ _)    = LTPtr
 instrResultType (LAllocInline _ _) = LTPtr
+instrResultType (LAllocTupleInline _) = LTPtr
 instrResultType (LStore _ _ _)  = LTVoid
 instrResultType (LLoad _ _ ty)  = ty
 instrResultType (LGetTag _)     = LTInt16

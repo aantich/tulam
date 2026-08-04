@@ -193,8 +193,14 @@ Int * Bool
 (t:Type) * TargetHandle(t)
 ```
 
-`(x:A) * B(x)` binds `x` in the second component. A chain is a flat telescope
-at runtime even if the checker represents it recursively.
+`(x:A) * B(x)` binds `x` in the second component. Every product chain is one
+canonical n-ary telescope in the typed language and at runtime. The compiler
+does not encode `A * B * C` as `A * (B * C)` or `(A * B) * C`.
+
+Parentheses and tuple values can request actual nesting. Thus `{a,b,c}` is one
+three-field tuple while `{a,{b,c}}` is a two-field tuple whose second field is a
+two-field tuple. This distinction is preserved by checking, optimization,
+layout, reflection, and debugging.
 
 Existential syntax hides Sigma witnesses:
 
@@ -346,17 +352,22 @@ to source field order.
 ```
 
 Positional braces produce tuple/telescope values. Named braces produce
-structural record values. Both use flat runtime layout.
+structural record values. Both are canonical n-ary telescopes and use flat
+runtime layout. Field names affect projection and structural compatibility, not
+whether a value is represented as a tuple.
 
 ### 5.10 Record update and projection
 
 ```tulam
 point.x
 point { x = point.x + 1.0 }
+triple.0
 ```
 
 Update produces a new value unless the type and effect explicitly describe
-mutation.
+mutation. A labelled telescope field is projected by its label. An anonymous
+tuple field is projected by its zero-based numeric position. Projection never
+changes or recursively reassociates tuple structure.
 
 ## 6. Existential Values
 

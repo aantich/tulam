@@ -398,6 +398,7 @@ data InterpreterState = InterpreterState {
     -- this is being filled by the parser as we go, so last line in the file will be first here!
     parsedModule :: LTProgram,
     currentSource :: Text,
+    currentSourceFile :: FilePath,
     currentEnvironment :: Environment,
     currentModuleEnv :: ModuleEnv,
     libSearchPaths :: [FilePath],
@@ -444,6 +445,7 @@ emptyIntState = InterpreterState {
     currentFlags = defaultFlags,
     parsedModule = [],
     currentSource = "",
+    currentSourceFile = "",
     currentEnvironment = initialEnvironment,
     currentModuleEnv = emptyModuleEnv,
     libSearchPaths = ["lib/"],
@@ -588,6 +590,7 @@ initializeInterpreter = return $ InterpreterState {
     currentFlags = defaultFlags,
     parsedModule = [],
     currentSource = "",
+    currentSourceFile = "",
     currentEnvironment = initialEnvironment,
     currentModuleEnv = emptyModuleEnv,
     libSearchPaths = ["lib/"],
@@ -746,6 +749,7 @@ stripAllTypedExpr expr = case expr of
     ConTuple ct es          -> ConTuple ct (Prelude.map stripAllTypedExpr es)
     NTuple fields           -> NTuple [ (mn, stripAllTypedExpr e) | (mn, e) <- fields ]
     RowExtend n t r         -> RowExtend n (stripAllTypedExpr t) (stripAllTypedExpr r)
+    Telescope fields        -> Telescope [ (mn, stripAllTypedExpr e) | (mn, e) <- fields ]
     EffType row t           -> EffType (stripAllTypedExpr row) (stripAllTypedExpr t)
     Pi mn a b               -> Pi mn (stripAllTypedExpr a) (stripAllTypedExpr b)
     Sigma mn a b            -> Sigma mn (stripAllTypedExpr a) (stripAllTypedExpr b)
@@ -807,6 +811,7 @@ traverseExprM f (Typed e1 e2) = Typed <$> (f e1) <*> (f e2)
 traverseExprM f (App e exs) = App <$> (f e) <*> (mapM f exs)
 traverseExprM f (PatternMatches exs) = PatternMatches <$> (mapM f exs)
 traverseExprM f (NTuple fields) = NTuple <$> mapM (\(mn,e) -> (,) mn <$> f e) fields
+traverseExprM f (Telescope fields) = Telescope <$> mapM (\(mn,e) -> (,) mn <$> f e) fields
 traverseExprM f (DeclBlock exs) = DeclBlock <$> (mapM f exs)
 traverseExprM f (Statements exs) = Statements <$> (mapM f exs)
 traverseExprM f (UnaryOp nm e) = UnaryOp <$> (pure nm) <*> (f e)
@@ -1341,6 +1346,17 @@ emitCompilerEvent minLevel stage kind name msg duration fields = do
           (CompilerEvent kind stage name msg duration fields)
     when (not (Prelude.null rendered)) $ liftIO $ hPutStrLn stderr rendered
 
+-- | Successful-build detail is useful independently of error expansion.
+-- Detailed/explain mode requests these records at normal verbosity; verbose
+-- mode requests them regardless of diagnostic detail.
+emitDetailedCompilerEvent :: StageId -> EventKind -> String -> String
+                          -> Maybe Double -> [(String, String)] -> IntState ()
+emitDetailedCompilerEvent stage kind name msg duration fields = do
+  flags <- currentFlags <$> get
+  let enabled = verbosity flags >= Verbose
+        || (verbosity flags >= Normal && diagnosticDetail flags >= DetailDetailed)
+  when enabled $ emitCompilerEvent Normal stage kind name msg duration fields
+
 runRegisteredPass :: PassId -> IntState a -> IntState a
 runRegisteredPass ident action = case lookupPass ident of
   Nothing -> do
@@ -1360,11 +1376,19 @@ runRegisteredPass ident action = case lookupPass ident of
     started <- liftIO getCurrentTime
     result <- action
     finished <- liftIO getCurrentTime
+    sourceState <- get
     let seconds = realToFrac (diffUTCTime finished started)
-    when (verbosity flags >= Verbose) $
-      emitCompilerEvent Verbose (passStage descriptor) EventPassFinished
+    let passFields =
+          [("pass", unPassId ident)]
+          ++ [("source", currentSourceFile sourceState) | not (Prelude.null (currentSourceFile sourceState))]
+          ++ [("status", show (passStatus descriptor)), ("owner", passOwner descriptor)]
+        isLibraryPass = "lib/" `Data.List.isPrefixOf` currentSourceFile sourceState
+    when (verbosity flags >= Verbose
+          || (verbosity flags >= Normal && diagnosticDetail flags >= DetailDetailed
+              && not isLibraryPass)) $
+      emitCompilerEvent Normal (passStage descriptor) EventPassFinished
         (unPassId ident) ("finished " ++ passLabel descriptor) (Just seconds)
-        [("status", show (passStatus descriptor)), ("owner", passOwner descriptor)]
+        passFields
     pure result
 
 -- | Output a compiler progress/status message at a given verbosity threshold.

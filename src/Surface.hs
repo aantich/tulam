@@ -306,6 +306,10 @@ data Expr =
   | Meta !Int -- Unification metavariable (created during type checking)
   | RowEmpty -- Closed row (no more fields)
   | RowExtend Name Expr Expr -- Row field extension: {name:Type | rest}
+  | Telescope [(Maybe Name, Expr)]
+    -- Canonical n-ary product type. A named field binds its name in every
+    -- subsequent field type. Compiler-generated nested pair encodings are
+    -- forbidden; explicit nesting is represented by a nested Telescope field.
   | Sigma (Maybe Name) Expr Expr -- Dependent pair type: (x:A) * B(x)
   | Implicit Expr -- current solution for implicit parameter functions
   -- that result e.g. from structure (typeclass) expansions -
@@ -476,6 +480,7 @@ traverseExpr _ e@(U _) = e
 traverseExpr _ e@(Meta _) = e
 traverseExpr _ RowEmpty = RowEmpty
 traverseExpr f (RowExtend n t r) = RowExtend n (f $ traverseExpr f t) (f $ traverseExpr f r)
+traverseExpr f (Telescope fields) = Telescope (map (\(mn,e) -> (mn, f $ traverseExpr f e)) fields)
 traverseExpr f (Sigma mn e1 e2) = Sigma mn (f $ traverseExpr f e1) (f $ traverseExpr f e2)
 traverseExpr f (Instance nm mTag targs impls reqs) = Instance nm mTag (map (f . traverseExpr f) targs) (map (f . traverseExpr f) impls) (map (f . traverseExpr f) reqs)
 traverseExpr f (NamedRef e tag) = NamedRef (f $ traverseExpr f e) tag
@@ -610,6 +615,7 @@ collectIdRefs = go
     go (Lit _)            = []
     go UNDEFINED          = []
     go (RowExtend _ t r)  = go t ++ go r
+    go (Telescope fields) = concatMap (go . snd) fields
     go (Sigma _ a b)      = go a ++ go b
     go _                  = []
 
@@ -731,6 +737,9 @@ instance PrettyPrint Expr where
   ppr (Meta n) = "?" ++ show n
   ppr RowEmpty = "{}"
   ppr (RowExtend n t r) = "{" ++ n ++ ":" ++ ppr t ++ " | " ++ ppr r ++ "}"
+  ppr (Telescope []) = "{}"
+  ppr (Telescope [field]) = "{" ++ pprTelescopeSingleton field ++ "}"
+  ppr (Telescope fields) = showListPlainSep pprTelescopeField " * " fields
   ppr (Sigma Nothing a b) = ppr a ++ " * " ++ ppr b
   ppr (Sigma (Just n) a b) = "(" ++ n ++ ":" ++ ppr a ++ ") * " ++ ppr b
   ppr e = show e
@@ -745,6 +754,18 @@ pprConstructors e = ppr e
 pprNTupleField :: (Maybe Name, Expr) -> String
 pprNTupleField (Nothing, e) = ppr e
 pprNTupleField (Just n, e) = n ++ " = " ++ ppr e
+
+pprTelescopeField :: (Maybe Name, Expr) -> String
+pprTelescopeField (Nothing, e) = pprTelescopeAtom e
+pprTelescopeField (Just n, e) = "(" ++ n ++ ":" ++ ppr e ++ ")"
+
+pprTelescopeSingleton :: (Maybe Name, Expr) -> String
+pprTelescopeSingleton (Nothing, e) = ppr e
+pprTelescopeSingleton (Just n, e) = n ++ ":" ++ ppr e
+
+pprTelescopeAtom :: Expr -> String
+pprTelescopeAtom e@(Telescope _) = "(" ++ ppr e ++ ")"
+pprTelescopeAtom e = ppr e
 
 pprArrowLhs :: Expr -> String
 pprArrowLhs e@(Pi _ _ _) = "(" ++ ppr e ++ ")"

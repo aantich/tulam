@@ -8,9 +8,11 @@ This document refines proper Sigma semantics from
 in [SigmaCoreChanges.md](SigmaCoreChanges.md) and scheduled in
 [ImplementationPlan.md](ImplementationPlan.md).
 
-Sigma types are not a policy system, module system, class system, or typeclass
-system. They are the core dependent-product and existential mechanism reused by
-all of those systems when a hidden runtime witness is genuinely needed.
+Telescopes are tulam's primitive n-ary product mechanism. Binary Sigma is their
+two-field dependent-product view, and existential abstraction hides selected
+telescope witnesses. Neither construct is a policy, module, class, or typeclass
+system; those systems reuse telescopes when dependent data or hidden witnesses
+are genuinely needed.
 
 ## 2. Dependent Products
 
@@ -19,7 +21,8 @@ all of those systems when a hidden runtime witness is genuinely needed.
 ```
 
 contains a first component `x:A` and a second component whose type is `B(x)`.
-The non-dependent `A * B` is the special case where `B` does not mention `x`.
+It is the two-field case of the primitive n-ary telescope. The non-dependent
+`A * B` is the special case where `B` does not mention `x`.
 
 Formation, introduction, and projection follow:
 
@@ -40,7 +43,7 @@ its inferred type is not sufficient.
 
 ## 3. Flat Telescopes
 
-A telescope is a flat sequence:
+A telescope is a primitive n-ary sequence, not syntax for nested pairs:
 
 ```text
 (x1:A1, x2:A2(x1), ..., xn:An(x1,...,xn-1))
@@ -55,9 +58,11 @@ type MatrixBuffer(a:Type) =
   * values:Vec(a,multiply(rows,cols));
 ```
 
-Conceptually, projection `i` substitutes projections `0..i-1` into field `i`'s
-type. The runtime representation is flat; dependent typing does not force nested
-pair allocation.
+Projection `i` substitutes projections `0..i-1` into field `i`'s type. The
+sequence remains n-ary through parsing, checking, Stage-R, specialization, and
+runtime layout. Dependent typing never forces nested pair types or pair
+allocation. An explicitly nested tuple remains nested and is not flattened
+across its source boundary.
 
 ## 4. Existential Types
 

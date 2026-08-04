@@ -20,7 +20,7 @@ Source
   -> name/module/interface resolution
   -> positivity, required termination, and coverage checks
   -> bidirectional type/effect/elaboration
-  -> explicit evidence, coercions, handlers, Pi/Sigma terms (Stage-R)
+  -> explicit evidence, coercions, handlers, Pi/telescope terms (Stage-R)
   -> target-neutral optimization
   -> reachability and specialization
   -> placement/target graph planning
@@ -49,6 +49,7 @@ Contains:
 - stable declaration, constructor, class, method, effect, and member identities;
 - explicit implicit/evidence arguments;
 - dependent term applications and substitutions;
+- canonical n-ary parameter, argument, product, and payload telescopes;
 - explicit subtype coercions;
 - Sigma pack/unpack scope;
 - handler/resume nodes and continuation qualifiers;
@@ -60,10 +61,19 @@ Reachable generic `ESurface` fallback is forbidden.
 
 ### 3.3 CLM
 
-CLM remains a useful strict, flat constructor/function IR for evaluated code. It
+CLM remains a useful strict, flat tuple/constructor/function IR for evaluated code. It
 must be produced after typed decisions needed for dependency, evidence, effects,
 and erasure are explicit. `CLMEMPTY` represents an intentionally erased value,
 not unsupported lowering.
+
+CLM and every successor IR preserve semantic n-arity. A target may
+scalar-replace or ABI-lower a tuple, but no generic lowering pass may turn it
+into nested pairs.
+
+Target encodings may impose a temporary finite field-count limit. Such a limit
+is a target capability, not a semantic tuple bound, and must produce an explicit
+diagnostic before encoding. The current bytecode and LLVM object formats accept
+at most 255 retained fields; CLM itself has no 255-field limit.
 
 ### 3.4 LIR
 

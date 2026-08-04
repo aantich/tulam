@@ -165,6 +165,20 @@ main = do
                 sarif `shouldSatisfy` isInfixOf "\"version\":\"2.1.0\""
                 sarif `shouldSatisfy` isInfixOf "\"artifactChanges\":[{"
 
+            it "expands successful compiler events in detailed mode" $ do
+                let event = CompilerEvent EventPassFinished stageTypeCheck "types.check"
+                      "finished bidirectional type checking" (Just 0.012)
+                      [("pass", "types.check"), ("source", "sample.tl"), ("owner", "TypeCheck")]
+                    normal = renderCompilerEvent
+                      (defaultRenderOptions { renderColor = False, renderDetail = DetailNormal }) event
+                    detailed = renderCompilerEvent
+                      (defaultRenderOptions { renderColor = False, renderDetail = DetailDetailed }) event
+                normal `shouldSatisfy` isInfixOf "finished bidirectional type checking"
+                normal `shouldSatisfy` (not . isInfixOf "source: sample.tl")
+                detailed `shouldSatisfy` isInfixOf "pass: types.check"
+                detailed `shouldSatisfy` isInfixOf "source: sample.tl"
+                detailed `shouldSatisfy` isInfixOf "owner: TypeCheck"
+
             it "emits declaration provenance into bytecode source maps" $ do
                 let origin = SourceInfo 7 5 "origin.tl" ""
                     functions = Map.singleton "main" (CLMLam [] (CLMLIT (LInt 1)))
@@ -208,6 +222,15 @@ main = do
                       , looksLikeDiagnosticCode code
                       , explainDiagnosticCode code == Nothing]
                   `shouldBe` []
+
+            it "forbids legacy synthetic pair encodings for tuples" $ do
+                sourceFiles <- findHaskellSources ["src", "app"]
+                source <- concat <$> mapM readFile sourceFiles
+                source `shouldSatisfy` (not . isInfixOf "__Tuple")
+                source `shouldSatisfy` (not . isInfixOf "__Record")
+                source `shouldSatisfy` (not . isInfixOf "foldr Sigma")
+                source `shouldSatisfy` isInfixOf "CLMTUPLE"
+                source `shouldSatisfy` isInfixOf "LAllocTupleInline"
 
         -- Critical: verify stdlib compiles cleanly in strict mode (strictTypes=True is default)
         describe "Standard library strict mode compilation" $ do
@@ -595,12 +618,12 @@ main = do
                 it "infers record literal type" $ do
                     let recLit = RecordLit [("x", Lit (LInt 42)), ("y", Lit (LFloat 3.14))]
                     let Right (ty, _) = runTC (infer recLit) env0 st0
-                    ty `shouldBe` (RowExtend "x" (Id "Int") (RowExtend "y" (Id "Float64") RowEmpty))
+                    ty `shouldBe` Telescope [(Just "x", Id "Int"), (Just "y", Id "Float64")]
 
                 it "converts record type to Ty" $ do
                     let recTy = RecordType [("x", Id "Int"), ("y", Id "Bool")] False
                     let Right (ty, _) = runTC (normalizeTypeExpr recTy) env0 st0
-                    ty `shouldBe` (RowExtend "x" (Id "Int") (RowExtend "y" (Id "Bool") RowEmpty))
+                    ty `shouldBe` Telescope [(Just "x", Id "Int"), (Just "y", Id "Bool")]
 
                 it "converts open record type with row var" $ do
                     let recTy = RecordType [("x", Id "Int")] True
@@ -1950,19 +1973,69 @@ main = do
                         Left _ -> pure ()
 
             describe "Tuple type inference" $ do
-                it "empty tuple infers Unit" $ do
+                it "empty tuple preserves arity zero" $ do
                     let Right (ty, _) = runTC (infer (Tuple [])) env0 st0
-                    ty `shouldBe` Id "Unit"
+                    ty `shouldBe` Telescope []
 
-                it "single-element tuple infers element type" $ do
+                it "single-element tuple preserves arity one" $ do
                     let Right (ty, _) = runTC (infer (Tuple [Lit (LInt 42)])) env0 st0
-                    ty `shouldBe` Id "Int"
+                    ty `shouldBe` Telescope [(Nothing, Id "Int")]
 
-                it "multi-element tuple infers nested TSigma" $ do
+                it "multi-element tuple infers one flat telescope" $ do
                     let Right (ty, _) = runTC (infer (Tuple [Lit (LInt 1), Lit (LString "a"), Lit (LFloat 3.14)])) env0 st0
-                    case ty of
-                        Sigma Nothing (Id "Int") (Sigma Nothing (Id "String") (Id "Float64")) -> pure ()
-                        other -> expectationFailure $ "Expected (Int, String, Float64), got: " ++ show other
+                    ty `shouldBe` Telescope
+                        [(Nothing, Id "Int"), (Nothing, Id "String"), (Nothing, Id "Float64")]
+
+                it "keeps explicit nested tuple values nested" $ do
+                    let nested = Tuple [Tuple [Lit (LInt 1), Lit (LInt 2)], Lit (LString "tail")]
+                        Right (ty, _) = runTC (infer nested) env0 st0
+                    ty `shouldBe` Telescope
+                        [ (Nothing, Telescope [(Nothing, Id "Int"), (Nothing, Id "Int")])
+                        , (Nothing, Id "String")
+                        ]
+
+                it "substitutes a telescope binder through every later field" $ do
+                    let tel = Telescope
+                            [ (Just "n", Id "Nat")
+                            , (Just "items", App (Id "Vec") [Id "Int", Id "n"])
+                            , (Just "proof", App (Id "PropEq") [Id "Nat", Id "n", Id "n"])
+                            ]
+                        expected = Telescope
+                            [ (Just "n", Id "Nat")
+                            , (Just "items", App (Id "Vec") [Id "Int", App (Id "Succ") [Id "Z"]])
+                            , (Just "proof", App (Id "PropEq") [Id "Nat", App (Id "Succ") [Id "Z"], App (Id "Succ") [Id "Z"]])
+                            ]
+                    substTyVar "n" (App (Id "Succ") [Id "Z"]) tel `shouldBe` tel
+                    case tel of
+                        Telescope (first:rest) ->
+                            case substTyVar "n" (App (Id "Succ") [Id "Z"]) (Telescope rest) of
+                                Telescope rest' -> Telescope (first:rest') `shouldBe` expected
+                                other -> expectationFailure $ "Expected substituted telescope tail, got: " ++ show other
+                        _ -> expectationFailure "Expected telescope"
+
+                it "projects dependent fields using earlier tuple projections" $ do
+                    let tupleTy = Telescope
+                            [ (Just "n", Id "Nat")
+                            , (Just "items", App (Id "Vec") [Id "Int", Id "n"])
+                            ]
+                        env1 = env0 { varTypes = Map.singleton "packet" tupleTy }
+                        Right (ty, _) = runTC (infer (RecFieldAccess ("items", 1) (Id "packet"))) env1 st0
+                    ty `shouldBe` App (Id "Vec")
+                        [Id "Int", RecFieldAccess ("n", 0) (Id "packet")]
+
+                it "records the resolved telescope slot during elaboration" $ do
+                    let tupleTy = Telescope
+                            [ (Just "first", Id "Int")
+                            , (Just "middle", Id "String")
+                            , (Just "last", Id "Bool")
+                            ]
+                        env1 = env0 { varTypes = Map.singleton "triple" tupleTy }
+                        Right ((elaborated, ty), _) = runTC
+                            (inferElab (RecFieldAccess ("middle", -1) (Id "triple"))) env1 st0
+                    ty `shouldBe` Id "String"
+                    case elaborated of
+                        Typed (RecFieldAccess ("middle", 1) _) (Id "String") -> pure ()
+                        other -> expectationFailure $ "Expected resolved slot 1, got: " ++ show other
 
             describe "Array literal inference" $ do
                 it "empty array has polymorphic element type" $ do
@@ -2032,17 +2105,17 @@ main = do
                         other -> expectationFailure $ "Expected arrow type, got: " ++ show other
 
             describe "normalizeTypeExpr extended coverage" $ do
-                it "converts empty Tuple to Unit" $ do
+                it "normalizes empty Tuple to an empty telescope" $ do
                     let Right (ty, _) = runTC (normalizeTypeExpr (Tuple [])) env0 st0
-                    ty `shouldBe` Id "Unit"
+                    ty `shouldBe` Telescope []
 
-                it "converts single Tuple to inner type" $ do
+                it "normalizes a singleton without collapsing its arity" $ do
                     let Right (ty, _) = runTC (normalizeTypeExpr (Tuple [Id "Int"])) env0 st0
-                    ty `shouldBe` Id "Int"
+                    ty `shouldBe` Telescope [(Nothing, Id "Int")]
 
-                it "converts multi Tuple to Sigma chain" $ do
+                it "normalizes a product to one n-ary telescope" $ do
                     let Right (ty, _) = runTC (normalizeTypeExpr (Tuple [Id "Int", Id "Bool"])) env0 st0
-                    ty `shouldBe` Sigma Nothing (Id "Int") (Id "Bool")
+                    ty `shouldBe` Telescope [(Nothing, Id "Int"), (Nothing, Id "Bool")]
 
                 it "converts Implicit wrapper" $ do
                     let Right (ty, _) = runTC (normalizeTypeExpr (Implicit (Id "Int"))) env0 st0
@@ -2105,6 +2178,9 @@ main = do
                 it "showTy TArrow" $ showTy (Pi Nothing (Id "Int") (Id "Bool")) `shouldBe` "Int -> Bool"
                 it "showTy Pi dependent" $ showTy (Pi (Just "x") (Id "Int") (Id "Bool")) `shouldBe` "(x:Int) -> Bool"
                 it "showTy TSigma" $ showTy (Sigma Nothing (Id "Int") (Id "Bool")) `shouldBe` "(Int, Bool)"
+                it "showTy preserves zero- and one-field telescope arity" $ do
+                    showTy (Telescope []) `shouldBe` "{}"
+                    showTy (Telescope [(Nothing, Id "Int")]) `shouldBe` "{Int}"
                 it "showTy Sigma dependent" $ showTy (Sigma (Just "x") (Id "Int") (Id "Bool")) `shouldBe` "(x:Int * Bool)"
                 it "showTy TId" $ showTy (App (Id "PropEq") [(Id "Nat"), (Id "Z"), (Id "Z")]) `shouldBe` "PropEq(Nat, Z, Z)"
                 it "showTy TForall" $ showTy (Pi (Just "a") (U (LConst 0)) (Pi Nothing (Id "a") (Id "a"))) `shouldBe` "forall a. a -> a"
@@ -3858,8 +3934,25 @@ main = do
             it "I1: parses Int * Bool as product type annotation" $ do
                 res <- runFresh $ parseExpr (T.pack "42 : Int * Bool")
                 case res of
-                    Right (Typed (Lit (LInt 42)) _prodTy) -> return ()
+                    Right (Typed (Lit (LInt 42)) prodTy) ->
+                        prodTy `shouldBe` Telescope [(Nothing, Id "Int"), (Nothing, Id "Bool")]
                     other -> expectationFailure $ "Expected typed expr with product, got: " ++ show other
+
+            it "I1b: parses a three-dimensional product as one telescope" $ do
+                res <- runFresh $ parseExpr (T.pack "42 : Int * Bool * String")
+                case res of
+                    Right (Typed _ prodTy) -> prodTy `shouldBe` Telescope
+                        [(Nothing, Id "Int"), (Nothing, Id "Bool"), (Nothing, Id "String")]
+                    other -> expectationFailure $ "Expected flat 3-telescope, got: " ++ show other
+
+            it "I1c: preserves only source-explicit product nesting" $ do
+                res <- runFresh $ parseExpr (T.pack "42 : (Int * Bool) * String")
+                case res of
+                    Right (Typed _ prodTy) -> prodTy `shouldBe` Telescope
+                        [ (Nothing, Telescope [(Nothing, Id "Int"), (Nothing, Id "Bool")])
+                        , (Nothing, Id "String")
+                        ]
+                    other -> expectationFailure $ "Expected explicit nested telescope, got: " ++ show other
 
             it "I2: parses Int + Bool as sum type annotation" $ do
                 res <- runFresh $ parseExpr (T.pack "42 : Int + Bool")

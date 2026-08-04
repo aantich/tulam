@@ -101,3 +101,26 @@ authority order above.
 The language has no separate `realm` concept and no GPU/CPU-specific semantic
 constructs. GPU, CPU, browser, container, and service names are provider-level
 examples of the general target model.
+
+## Tuple-Lambda Core Invariant
+
+Tulam's semantic core is built from lambdas and explicit n-ary tuples. A
+**telescope** is the authoritative typed form of an n-tuple: an ordered sequence
+of binders in which each field may depend on all preceding fields.
+
+- An n-tuple is never encoded as a compiler-generated chain of binary pairs.
+- Lambda parameters and application arguments remain explicit n-ary binder and
+  argument telescopes; target ABI lowering must not change their semantics.
+- Products, dependent Sigma values, records, constructor payloads, class fields,
+  evidence packages, and target packages share the telescope machinery.
+- Binary Sigma is the two-field mathematical view of a telescope, not the
+  representation of larger products.
+- Only explicitly nested source tuples produce nested tuple structure.
+- Erasure produces one stable typed-field-to-runtime-field map. Backends may
+  unbox, scalar-replace, or ABI-lower fields, but may not reconstruct semantic
+  pair chains.
+
+This invariant applies to every compiler IR and overrides historical comments
+or implementations that recursively encode tuple types as `Sigma` or
+row-extension chains. `LanguageReference.md` owns its programmer-visible
+consequences; `LanguageDesign.md` and `CoreDesign.md` own its semantics.

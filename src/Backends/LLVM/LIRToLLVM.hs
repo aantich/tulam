@@ -129,48 +129,9 @@ emitNamedInstrs (name, LGetTag obj) =
 -- Inline bump-pointer allocation (Phase 1)
 -- Fast path: bump arena pointer. Slow path: call tlm_alloc_slow.
 emitNamedInstrs (name, LAllocInline tag nf) =
-  let sizeAligned = ((8 + nf * 8) + 7) `div` 8 * 8  -- header(8) + fields, aligned to 8
-      apName    = name ++ "_ap"
-      newApName = name ++ "_newap"
-      fitsName  = name ++ "_fits"
-      endName   = name ++ "_end"
-      fastLbl   = name ++ "_fast"
-      slowLbl   = name ++ "_slow"
-      mergeLbl  = name ++ "_merge"
-      slowName  = name ++ "_slowobj"
-      -- Header stores: tag(i16@0), arity(i8@2), flags(i8@3), rc(i32@4)
-      tagPtrName    = name ++ "_tagptr"
-      arityPtrName  = name ++ "_arityptr"
-      rcPtrName     = name ++ "_rcptr"
-  in [ -- Load arena pointer and end
-       "  %" ++ apName ++ " = load ptr, ptr @tlm_arena_ptr, align 8"
-     , "  %" ++ endName ++ " = load ptr, ptr @tlm_arena_end, align 8"
-       -- Compute new arena pointer
-     , "  %" ++ newApName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 " ++ show sizeAligned
-       -- Check if it fits
-     , "  %" ++ fitsName ++ " = icmp ule ptr %" ++ newApName ++ ", %" ++ endName
-     , "  br i1 %" ++ fitsName ++ ", label %" ++ fastLbl ++ ", label %" ++ slowLbl
-       -- Fast path: bump pointer, init header
-     , fastLbl ++ ":"
-     , "  store ptr %" ++ newApName ++ ", ptr @tlm_arena_ptr, align 8"
-       -- Store tag (i16 at offset 0)
-     , "  %" ++ tagPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 0"
-     , "  store i16 " ++ show tag ++ ", ptr %" ++ tagPtrName ++ ", align 2"
-       -- Store arity (i8 at offset 2)
-     , "  %" ++ arityPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 2"
-     , "  store i8 " ++ show nf ++ ", ptr %" ++ arityPtrName ++ ", align 1"
-       -- Store rc=1 (i32 at offset 4)
-     , "  %" ++ rcPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 4"
-     , "  store i32 1, ptr %" ++ rcPtrName ++ ", align 4"
-     , "  br label %" ++ mergeLbl
-       -- Slow path: call runtime
-     , slowLbl ++ ":"
-     , "  %" ++ slowName ++ " = call ptr @tlm_alloc_slow(i32 " ++ show tag ++ ", i32 " ++ show nf ++ ")"
-     , "  br label %" ++ mergeLbl
-       -- Merge
-     , mergeLbl ++ ":"
-     , "  %" ++ name ++ " = phi ptr [ %" ++ apName ++ ", %" ++ fastLbl ++ " ], [ %" ++ slowName ++ ", %" ++ slowLbl ++ " ]"
-     ]
+  emitInlineAlloc name tag nf
+emitNamedInstrs (name, LAllocTupleInline nf) =
+  emitInlineAlloc name llvmTupleTag nf
 
 -- Null/non-null checks (Phase 2)
 emitNamedInstrs (name, LIsNull obj) =
@@ -208,6 +169,46 @@ emitNamedInstrs (_name, LFree obj) =
 emitNamedInstrs (name, instr)
   | instrResultType instr == LTVoid = ["  " ++ emitInstr instr]
   | otherwise = ["  %" ++ name ++ " = " ++ emitInstr instr]
+
+-- The runtime header distinguishes tuples from user constructors, while the
+-- payload remains one contiguous n-field object.
+llvmTupleTag :: Int
+llvmTupleTag = 65534
+
+emitInlineAlloc :: Name -> Int -> Int -> [String]
+emitInlineAlloc name tag nf =
+  let sizeAligned = ((8 + nf * 8) + 7) `div` 8 * 8
+      apName = name ++ "_ap"
+      newApName = name ++ "_newap"
+      fitsName = name ++ "_fits"
+      endName = name ++ "_end"
+      fastLbl = name ++ "_fast"
+      slowLbl = name ++ "_slow"
+      mergeLbl = name ++ "_merge"
+      slowName = name ++ "_slowobj"
+      tagPtrName = name ++ "_tagptr"
+      arityPtrName = name ++ "_arityptr"
+      rcPtrName = name ++ "_rcptr"
+  in [ "  %" ++ apName ++ " = load ptr, ptr @tlm_arena_ptr, align 8"
+     , "  %" ++ endName ++ " = load ptr, ptr @tlm_arena_end, align 8"
+     , "  %" ++ newApName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 " ++ show sizeAligned
+     , "  %" ++ fitsName ++ " = icmp ule ptr %" ++ newApName ++ ", %" ++ endName
+     , "  br i1 %" ++ fitsName ++ ", label %" ++ fastLbl ++ ", label %" ++ slowLbl
+     , fastLbl ++ ":"
+     , "  store ptr %" ++ newApName ++ ", ptr @tlm_arena_ptr, align 8"
+     , "  %" ++ tagPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 0"
+     , "  store i16 " ++ show tag ++ ", ptr %" ++ tagPtrName ++ ", align 2"
+     , "  %" ++ arityPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 2"
+     , "  store i8 " ++ show nf ++ ", ptr %" ++ arityPtrName ++ ", align 1"
+     , "  %" ++ rcPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 4"
+     , "  store i32 1, ptr %" ++ rcPtrName ++ ", align 4"
+     , "  br label %" ++ mergeLbl
+     , slowLbl ++ ":"
+     , "  %" ++ slowName ++ " = call ptr @tlm_alloc_slow(i32 " ++ show tag ++ ", i32 " ++ show nf ++ ")"
+     , "  br label %" ++ mergeLbl
+     , mergeLbl ++ ":"
+     , "  %" ++ name ++ " = phi ptr [ %" ++ apName ++ ", %" ++ fastLbl ++ " ], [ %" ++ slowName ++ ", %" ++ slowLbl ++ " ]"
+     ]
 
 -- | Emit an instruction.
 emitInstr :: LInstr -> String
@@ -256,6 +257,8 @@ emitInstr (LAlloc tag nf) =
 emitInstr (LAllocInline tag nf) =
   -- Fallback: should be handled by emitNamedInstrs, but emit call as safety net
   "call ptr @tlm_alloc(i32 " ++ show tag ++ ", i32 " ++ show nf ++ ")"
+emitInstr (LAllocTupleInline nf) =
+  "call ptr @tlm_alloc(i32 " ++ show llvmTupleTag ++ ", i32 " ++ show nf ++ ")"
 emitInstr (LStore val obj idx) =
   "call void @tlm_set_field(ptr " ++ emitOperandBare obj
   ++ ", i32 " ++ show idx

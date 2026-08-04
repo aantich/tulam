@@ -34,6 +34,7 @@ data CompileError
     | UnsupportedCLM String
     | TooManyRegisters
     | TooManyConstants
+    | TupleArityExceedsBytecodeLimit Int
     deriving (Show, Eq)
 
 -- | Compiler state.
@@ -143,7 +144,9 @@ compileCLMModuleWith modName clmFuncs extraConsTags =
 -- added to the same debug vectors as parser origin tracking becomes richer.
 compileCLMModuleWithDebug :: Text -> HashMap Name CLMLam -> HashMap Name Int
                           -> HashMap Name SourceInfo -> Either CompileError BytecodeModule
-compileCLMModuleWithDebug modName clmFuncs extraConsTags sourceMap =
+compileCLMModuleWithDebug modName clmFuncs extraConsTags sourceMap
+  | tupleArity > 255 = Left (TupleArityExceedsBytecodeLimit tupleArity)
+  | otherwise =
     let -- Assign function indices
         funcNames = Map.keys clmFuncs
         funcMap = Map.fromList (zip funcNames [0..])
@@ -175,6 +178,43 @@ compileCLMModuleWithDebug modName clmFuncs extraConsTags sourceMap =
         , bmJumpTables = jumpTables
         , bmConsNames  = consNames
         }
+  where
+    tupleArity = maximumTupleArity clmFuncs
+
+-- The semantic IR has arbitrary finite arity. The current bytecode instruction
+-- format has an eight-bit field-count operand, so reject unsupported target
+-- layouts before register allocation or instruction encoding can truncate it.
+maximumTupleArity :: HashMap Name CLMLam -> Int
+maximumTupleArity = maximum . (0 :) . concatMap tupleAritiesLam . Map.elems
+  where
+    tupleAritiesLam (CLMLam _ body) = tupleArities body
+    tupleAritiesLam (CLMLamCases _ cases) = concatMap tupleArities cases
+
+    tupleArities (CLMTUPLE fields) =
+        length fields : concatMap (tupleArities . snd) fields
+    tupleArities (CLMLAM lam) = tupleAritiesLam lam
+    tupleArities (CLMBIND _ e) = tupleArities e
+    tupleArities (CLMAPP f args) = tupleArities f ++ concatMap tupleArities args
+    tupleArities (CLMPAP f args) = tupleArities f ++ concatMap tupleArities args
+    tupleArities (CLMCON _ fields) = concatMap tupleArities fields
+    tupleArities (CLMIAP f args) = tupleArities f ++ concatMap tupleArities args
+    tupleArities (CLMFieldAccess _ e) = tupleArities e
+    tupleArities (CLMCASE checks body) =
+        concatMap tupleAritiesCheck checks ++ tupleArities body
+    tupleArities (CLMPROG es) = concatMap tupleArities es
+    tupleArities (CLMTYPED e ty) = tupleArities e ++ tupleArities ty
+    tupleArities (CLMARRAY es) = concatMap tupleArities es
+    tupleArities (CLMMCALL obj _ args) = tupleArities obj ++ concatMap tupleArities args
+    tupleArities (CLMSCALL obj _ args) = tupleArities obj ++ concatMap tupleArities args
+    tupleArities (CLMNEW _ args) = concatMap tupleArities args
+    tupleArities (CLMHANDLE body _ lets ops) =
+        tupleArities body
+        ++ concatMap (tupleArities . snd) lets
+        ++ concatMap (tupleArities . snd) ops
+    tupleArities _ = []
+
+    tupleAritiesCheck (CLMCheckTag _ e) = tupleArities e
+    tupleAritiesCheck (CLMCheckLit _ e) = tupleArities e
 
 -- | Pre-scan CLM functions to collect all constructor name→tag mappings.
 -- This allows the compiler to resolve CLMID references to nullary constructors.
@@ -187,6 +227,7 @@ collectConstructorTags clmFuncs =
     lamExprs (CLMLamCases _ cases) = cases
     consTagsInExpr (CLMCON (ConsTag nm tag) fields) =
         (nm, tag) : concatMap consTagsInExpr fields
+    consTagsInExpr (CLMTUPLE fields) = concatMap (consTagsInExpr . snd) fields
     consTagsInExpr (CLMAPP f args) = consTagsInExpr f ++ concatMap consTagsInExpr args
     consTagsInExpr (CLMIAP f args) = consTagsInExpr f ++ concatMap consTagsInExpr args
     consTagsInExpr (CLMPROG es) = concatMap consTagsInExpr es
@@ -763,6 +804,20 @@ compileCLMExpr expr cs = case expr of
             cs4 = cs3 { csConsNames = (T.pack cname, bytecodeTag tag) : csConsNames cs3 }
         in (dstReg, cs4)
 
+    -- Canonical n-tuple. Labels have already resolved projections and are
+    -- erased here; arity and one flat field vector are preserved by HTuple.
+    CLMTUPLE fields ->
+        let values = Prelude.map snd fields
+            nfields = length values
+            (baseReg, cs1) = allocRegs (nfields + 1) cs
+            dstReg = baseReg
+            cs2 = foldl' (\s (i, fieldExpr) ->
+                let (r, s') = compileCLMExpr fieldExpr (inTailPos False s)
+                in if r /= baseReg + 1 + i
+                   then emit (IMov (baseReg + 1 + i) r) s'
+                   else s') cs1 (zip [0..] values)
+        in (dstReg, emit (INewTuple dstReg nfields) cs2)
+
     -- Field access
     CLMFieldAccess ("", idx) obj ->
         let (objReg, cs1) = compileCLMExpr obj (inTailPos False cs)
@@ -1100,6 +1155,7 @@ freeVarsExpr (CLMAPP f args) = freeVarsExpr f ++ concatMap freeVarsExpr args
 freeVarsExpr (CLMIAP f args) = freeVarsExpr f ++ concatMap freeVarsExpr args
 freeVarsExpr (CLMPAP f args) = freeVarsExpr f ++ concatMap freeVarsExpr args
 freeVarsExpr (CLMCON _ fields) = concatMap freeVarsExpr fields
+freeVarsExpr (CLMTUPLE fields) = concatMap (freeVarsExpr . snd) fields
 freeVarsExpr (CLMFieldAccess _ e) = freeVarsExpr e
 freeVarsExpr (CLMBIND nm e) = filter (/= nm) (freeVarsExpr e)
 freeVarsExpr (CLMPROG es) = concatMap freeVarsExpr es

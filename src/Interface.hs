@@ -31,7 +31,7 @@ import GHC.Generics (Generic)
 -- | Cache format version. Bump this when Environment/CLM/Surface types change
 -- to auto-invalidate stale caches.
 cacheVersion :: Int
-cacheVersion = 11  -- v11: HandlerDecl gains isDefault Bool, Environment gains effectOps/defaultHandlers
+cacheVersion = 12  -- v12: canonical n-ary Telescope product type
 
 -- | Cached module: an Environment slice + metadata for freshness checking.
 data ModuleCache = ModuleCache
@@ -65,7 +65,9 @@ writeModuleCache :: ModuleCache -> IO ()
 writeModuleCache mc = do
     ensureCacheDir
     let path = toCachePath (mcModuleKey mc)
-    BL.writeFile path (encode mc)
+    -- The writer owns the on-disk format version. Callers must not be able to
+    -- create a cache artifact that the matching reader immediately rejects.
+    BL.writeFile path (encode (mc { mcVersion = cacheVersion }))
 
 -- | Read a ModuleCache from disk. Returns Nothing on decode failure or missing file.
 readModuleCache :: String -> IO (Maybe ModuleCache)

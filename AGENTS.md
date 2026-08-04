@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Project Overview
 
-tulam is a type-theory based functional language compiler/interpreter written in Haskell. It targets JavaScript, .NET, and potentially x86 native. The language is built on two primitives: **tuples** and **lambdas** — everything else (sum types, product types, structures/typeclasses) is derived from these.
+tulam is a type-theory based functional language compiler/interpreter written in Haskell. It targets JavaScript, .NET, and potentially x86 native. The language is built on two primitives: **n-ary tuples/telescopes** and **lambdas**. A telescope is an ordered n-tuple of binders where each field may depend on preceding fields. Compiler-generated nested pair encodings are forbidden in every semantic IR; only explicitly nested source tuples may be nested.
 
 ## Documentation Authority
 
@@ -179,7 +179,7 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
 
 | Module | Role |
 |--------|------|
-| `src/Surface.hs` | Surface AST: `Expr`, `Lambda`, `Var`, `ConsTag`, `ClassInfo`, `ClassModifier` types. Core data structures for the entire compiler. |
+| `src/Surface.hs` | Surface AST and canonical `Telescope` product type: `Expr`, `Lambda`, `Var`, `ConsTag`, `ClassInfo`, `ClassModifier`. Core data structures for the entire compiler. |
 | `src/Parser.hs` | Parsec-based parser. Grammar rules for sum types, records, functions, structures. |
 | `src/Lexer.hs` | Tokenizer. Reserved keywords, operators, identifier rules. |
 | `src/Pipeline.hs` | All compilation passes. Environment building, case optimization, CLM conversion. |
@@ -191,7 +191,7 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
 | `src/Intrinsics.hs` | Intrinsic function registry. Maps `(funcName, typeName)` to Haskell evaluation functions for Int/Float64 arithmetic and comparison. |
 | `src/TypeElaborate.hs` | Pass 3.2: Type elaboration. Bidirectional: bottom-up inference + top-down expected-type propagation. `elaborateExpr env elabEnv mExpected expr` takes optional expected type from call site context (e.g., callee param types). `wrapTypedWithFallback` uses expected type when bottom-up produces unresolved type variables. `elaborateArgsWithCallee` propagates callee parameter types to each argument. `lookupConstructorLam` for constructor param type lookup. Downstream mono/spec reads from Typed wrappers. |
 | `src/CaseOptimization.hs` | Pass 2: Case optimization. Beta reduction, pattern expansion. Uses `lookupAnyConstructor` (not `lookupConstructor`) to support both sum-type and class constructors in pattern matching. |
-| `src/TypeCheck.hs` | Bidirectional type checker with row polymorphism. Internal types (`Ty`: TVar, TRigid, TCon, TApp, TPi, TSigma, TId, TForall, TRecord, TU), row types (REmpty, RExtend, RVar, RRigid), unification engine, structure constraint resolution. Permissive mode by default (errors are warnings). |
+| `src/TypeCheck.hs` | Bidirectional type checker over unified `Expr` terms, canonical n-ary telescopes, row polymorphism, dependent substitution, universe constraints, and structure resolution. It must never normalize n-tuples into binary Sigma chains. |
 | `src/Logs.hs` | Error handling with source location tracking. |
 | `src/Compiler/Source.hs` | Compiler-wide source positions/spans and legacy SourceInfo compatibility. |
 | `src/Compiler/Stage.hs` | Stable stage/pass/provider registry with implemented/foundation/planned status. |
@@ -213,6 +213,8 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 
 ### Key Design Decisions
 
+- **Tuple-lambda invariant**: `Telescope [(Maybe Name, Expr)]` is the canonical type of positional, named, and dependent n-tuples. Lambda parameter lists and application argument lists are n-ary telescopes/tuples. Binary Sigma is only the two-field mathematical view. Do not introduce `foldr Sigma`, nested pair encodings, or backend-specific semantic tuple trees. Erasure emits one typed-to-runtime field map.
+- **Tuple target limits**: semantic and CLM telescope arity is arbitrary finite. The current bytecode and LLVM layouts encode at most 255 retained fields and must reject wider tuples explicitly; never truncate arity or treat 255 as a language-level bound.
 - **Constructor tags**: Integer tags on tuples for discriminated union pattern matching (needed for .NET/JS targets, unlike GHC's tagless approach). Sum types use `+`-separated constructors (`A + B + C`), with `*` for named fields (`Just * val:a`). Pattern matching uses `match | pat -> expr` syntax.
 - **Implicit parameters**: Structure (typeclass) functions generate implicit-parameter functions, e.g. `(+) [a:Type] (x:a,y:a):a`. Instance declarations expand the case body.
 - **Dependent computation**: Type-level normalization and erased evidence run at compile time, while value-level dependent functions may execute at runtime. Erasure is determined per binder by relevance, not by whether a Pi type is dependent.
@@ -223,7 +225,7 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - **Intrinsics**: `intrinsic` keyword marks compiler-provided implementations. Works at instance level (`instance Num(Int) = intrinsic;`) or function level. The intrinsic registry in `src/Intrinsics.hs` maps `(funcName, typeName)` to Haskell evaluation functions. Intrinsics are checked before normal instance lookup in CLMIAP dispatch.
 - **Repr system**: `repr UserType as ReprType` declares a representation mapping. Stored in `reprMap` in `InterpreterState`. `toRepr`/`fromRepr` are registered as implicit-param wrapper lambdas + instance lambdas. `expr as Type` (`ReprCast`) resolves direction in `exprToCLM` using the repr map.
 - **Pi types (dependent functions)**: `a -> b` (non-dependent) and `(x:A) -> B(x)` (dependent) parse in all type positions via `pTypeArrow` (right-associative). `Pi (Maybe Name) Expr Expr` is the current surface node. Proper application capture-safely substitutes the accepted argument term, including an explicit coercion when subsumption is used; only binders marked erased disappear at runtime. Higher-kinded declarations check, but first-class runtime passage of type constructors remains an explicit gap. `Prim`/`PrimCall` are removed (use `Function` + `Intrinsic`).
-- **Type checker**: Bidirectional type checking (infer/check) uses unified `Expr` type terms, row polymorphism, controlled conversion, universe-level constraints, nominal subtyping, and structure-constraint resolution. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict mode is the default; relaxed REPL checking may accumulate warnings, but invalid declarations cannot enter artifacts. `NTuple [(Maybe Name, Expr)]` unifies positional and named tuple/record literals. `RecordType` remains separate for structural record types with open rows.
+- **Type checker**: Bidirectional type checking (infer/check) uses unified `Expr` type terms, canonical `Telescope` product types, row polymorphism for genuinely open records, controlled conversion, universe-level constraints, nominal subtyping, and structure-constraint resolution. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict mode is the default; relaxed REPL checking may accumulate warnings, but invalid declarations cannot enter artifacts.
 - **Class system (OOP)**: First-class classes have single inheritance, dynamic method dispatch, and abstract/sealed modifiers. The current CLM uses `CLMNEW`, `CLMMCALL`, and `CLMSCALL`; portable dispatch is tag-based. Target backends may map canonical classes to native .NET/JS/C++ class mechanisms. Nominal subtype acceptance elaborates an explicit upcast coercion and preserves it in dependent Pi results. Checked `downcast(Target, value)` returns `Maybe(Target)` and lowers to portable class-tag cases; `as` is repr-only. `lookupAnyConstructor` checks both ADT and class constructors. See `doc/ClassDesign.md`.
 
 ### Design Documents

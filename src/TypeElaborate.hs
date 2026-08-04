@@ -240,15 +240,14 @@ elaborateExpr env elabEnv mExpected expr = case expr of
                 Nothing  -> Nothing
         in wrapTyped (BinaryOp op l' r') retType
 
-    -- NTuple: elaborate fields, produce record type if all fields are named+typed
+    -- NTuple: elaborate fields and preserve the exact n-ary telescope shape.
     NTuple fields ->
         let fields' = map (\(mn, e) -> (mn, elaborateExpr env elabEnv Nothing e)) fields
-            -- If all fields have names and types, create a RecordType
-            namedTypes = [ (n, t) | (Just n, e) <- fields', Just t <- [typeOfExpr e] ]
-            recType = if length namedTypes == length fields' && not (null fields')
-                      then Just (RecordType [(n, t) | (n, t) <- namedTypes] False)
-                      else Nothing
-        in wrapTyped (NTuple fields') recType
+            fieldTypes = [ (mn, t) | (mn, e) <- fields', Just t <- [typeOfExpr e] ]
+            tupleType = if length fieldTypes == length fields'
+                        then Just (Telescope fieldTypes)
+                        else Nothing
+        in wrapTyped (NTuple fields') tupleType
 
     -- DeclBlock: elaborate members
     DeclBlock exprs ->

@@ -153,6 +153,7 @@ binderInfoFromVar (Var n ty _) =
     mentions ns (S.Id n') = n' `elem` ns
     mentions ns (S.App f args) = mentions ns f || any (mentions ns) args
     mentions ns (S.Pi _ a b) = mentions ns a || mentions ns b
+    mentions ns (S.Telescope fields) = any (mentions ns . snd) fields
     mentions ns (S.Sigma _ a b) = mentions ns a || mentions ns b
     mentions ns (S.Implicit e) = mentions ns e
     mentions ns (S.Typed e t) = mentions ns e || mentions ns t

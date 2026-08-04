@@ -182,6 +182,40 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       out <- compileAndRun ir
       out `shouldBe` Right "42\n"
 
+    it "lowers a flat three-field tuple without constructor semantics" $ do
+      let thirdLam = CLMLam [] $
+            CLMFieldAccess ("", 2) (CLMTUPLE
+              [ (Nothing, CLMLIT (LInt 7))
+              , (Just "middle", CLMLIT (LInt 11))
+              , (Nothing, CLMLIT (LInt 42))
+              ])
+          funcMap = Map.fromList
+            [("tupleThird", ("tulam_tupleThird", [], LTInt64))]
+      result <- lowerFunction "tupleThird" thirdLam funcMap Map.empty HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "Tuple lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          show funcs `shouldContain` "LAllocTupleInline 3"
+          let mainFunc = LFunction "main" [] LTInt32
+                [ LBlock "entry"
+                    [ ("r", LCall "tulam_tupleThird" [] LTInt64)
+                    , ("_p", LCall "tlm_print_int" [LVar "r" LTInt64] LTVoid)
+                    , ("_n", LCall "tlm_print_newline" [] LTVoid)
+                    ]
+                    (LRet (LLitInt 0 LTInt32))
+                ] False []
+              lmod = addRuntimeExterns $ LModule "test_tuple" globals (funcs ++ [mainFunc]) []
+          out <- compileAndRun (emitModule lmod)
+          out `shouldBe` Right "42\n"
+
+    it "rejects tuple arity that the current LLVM object layout cannot encode" $ do
+      let fields = replicate 256 (Nothing, CLMLIT (LInt 0))
+          tupleLam = CLMLam [] (CLMTUPLE fields)
+          funcMap = Map.fromList [("tooWide", ("tulam_tooWide", [], LTPtr))]
+      result <- lowerFunction "tooWide" tupleLam funcMap Map.empty HSet.empty Map.empty
+      result `shouldBe` Left (LowerError
+        "tuple arity 256 exceeds the current LLVM object-layout limit of 255 fields")
+
     it "does not emit null as an integer guarded-case result" $ do
       let pointSumLam = CLMLam [("p", CLMEMPTY)] $
             CLMCASE

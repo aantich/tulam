@@ -990,11 +990,17 @@ loadFileNewImpl nm = do
     -- Save and clear parsedModule so we only parse/check THIS file's expressions
     stPre <- get
     let prevParsedModule = parsedModule stPre
-    put $ stPre { parsedModule = [] }
+    let srcs = Map.insert nm fileText (loadedSources stPre)
+    put $ stPre { parsedModule = []
+                , currentSource = fileText
+                , currentSourceFile = nm
+                , loadedSources = srcs
+                }
+    emitDetailedCompilerEvent stageModule EventProgress nm
+      ("compiling entry module source " ++ nm) Nothing [("source", nm)]
     res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
     st <- get
-    let srcs = Map.insert nm fileText (loadedSources st)
-    put $ st { currentSource = fileText, loadedSources = srcs }
+    put $ st { currentSource = fileText, currentSourceFile = nm }
     -- liftIO $ print st
     case res of
         Left err -> do
@@ -1011,6 +1017,11 @@ loadFileNewImpl nm = do
                 st1 <- get
                 let thisModuleOnly = parsedModule st1
                 let deps = extractDependencies exprs
+                emitDetailedCompilerEvent stageModule EventSummary nm
+                  ("parsed entry module " ++ nm) Nothing
+                  [("source", nm)
+                  , ("declarations", show (Prelude.length thisModuleOnly))
+                  , ("imports", show (Prelude.length deps))]
                 when (not (Prelude.null deps)) $ do
                     let searchPaths = libSearchPaths st1
                     depFiles <- liftIO $ mapM (resolveModulePath searchPaths) deps
@@ -1019,12 +1030,14 @@ loadFileNewImpl nm = do
                         let depKey = intercalate "." depPath
                         loaded <- gets (loadedModules . currentModuleEnv)
                         when (not (Map.member depKey loaded)) $ do
-                            logProgress $ "  Loading dependency: " ++ depKey
+                            emitDetailedCompilerEvent stageModule EventProgress depKey
+                              ("compiling imported module " ++ depKey) Nothing
+                              [("source", depFile), ("importedBy", nm)]
                             loadFileQuiet depFile
                 -- Restore parsedModule to ONLY this module's expressions for passes
-                modify (\s -> s { parsedModule = thisModuleOnly })
-                logProgress "... successfully loaded."
-                logDetail $ "Received " ++ show (length thisModuleOnly) ++ " statements."
+                modify (\s -> s { parsedModule = thisModuleOnly
+                                , currentSource = fileText
+                                , currentSourceFile = nm })
                 timedPass (PassId "desugar.surface") afterparserPass
                 flushLogs
                 timedPass (PassId "desugar.strings") stringLiteralDesugarPass
@@ -1128,7 +1141,14 @@ runDeferredTC = do
 -- In strict mode, no code generation is allowed after a type error.
 runCurrentModulePhase2 :: String -> IntState Bool
 runCurrentModulePhase2 modNm = do
-    modify (\s -> s { tcErrorCount = 0 })
+    stStart <- get
+    let sourceText = case Map.lookup modNm (loadedSources stStart) of
+          Just text -> text
+          Nothing -> currentSource stStart
+    put $ stStart { tcErrorCount = 0
+                  , currentSource = sourceText
+                  , currentSourceFile = modNm
+                  }
     -- Conversion transparency must be established before annotation and type
     -- checking so definitional equality can unfold current-module functions.
     timedPass (PassId "safety.termination") terminationCheckPass
@@ -1153,6 +1173,14 @@ runCurrentModulePhase2 modNm = do
         flushLogs
         timedPass (PassId "clm.optimize") runCLMOptPasses
         flushLogs
+        completed <- get
+        let env = currentEnvironment completed
+        emitDetailedCompilerEvent stageModule EventSummary modNm
+          ("checked and lowered module " ++ modNm ++ " successfully") Nothing
+          [("source", modNm)
+          , ("errors", "0")
+          , ("environmentTypedFunctions", show (Map.size (topLambdasR env)))
+          , ("environmentCLMFunctions", show (Map.size (clmLambdas env)))]
         pure True
 
 -- | Register a module in loadedModules by its file path.

@@ -423,6 +423,8 @@ checkPositive typName pol (App _ args) =
     checkPositiveList typName pol args
 checkPositive typName pol (NTuple fields) =
     checkPositiveList typName pol (Prelude.map snd fields)
+checkPositive typName pol (Telescope fields) =
+    checkPositiveList typName pol (Prelude.map snd fields)
 checkPositive _ _ _ = Nothing
 
 checkPositiveList :: Name -> Polarity -> [Expr] -> Maybe String
@@ -599,6 +601,7 @@ conversionChildren (IfThenElse c t f) = [c, t, f]
 conversionChildren (LetIn bs x) = Prelude.map snd bs ++ [x]
 conversionChildren (Pi _ a b) = [a, b]
 conversionChildren (Sigma _ a b) = [a, b]
+conversionChildren (Telescope fs) = Prelude.map snd fs
 conversionChildren (RowExtend _ t r) = [t, r]
 conversionChildren (EffType r t) = [r, t]
 conversionChildren (Implicit x) = [x]

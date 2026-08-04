@@ -707,6 +707,14 @@ dispatch vm 0x50 a b c _ _ _ = do
     writeReg vm a w
     execLoop vm
 
+-- NEWTUPLE: r = Tuple(fields in r+1..r+nfields)
+dispatch vm 0x53 a _ c _ _ _ = do
+    let nfields = c
+    fields <- V.generateM nfields $ \i -> Val <$> readReg vm (a + 1 + i)
+    w <- heapAlloc (vmHeap vm) (HTuple fields)
+    writeReg vm a w
+    execLoop vm
+
 -- GETFIELD: r = obj.fields[idx]
 dispatch vm 0x51 a b c _ _ _ = do
     objW <- readReg vm b
@@ -716,6 +724,8 @@ dispatch vm 0x51 a b c _ _ _ = do
             obj <- heapRead (vmHeap vm) objW
             case obj of
                 HCon _ _ fields | idx < V.length fields ->
+                    writeReg vm a (unVal (fields V.! idx))
+                HTuple fields | idx < V.length fields ->
                     writeReg vm a (unVal (fields V.! idx))
                 _ -> writeReg vm a mkEmptyW
         else writeReg vm a mkEmptyW
@@ -1127,6 +1137,7 @@ getTagForSwitch vm w
         obj <- heapRead (vmHeap vm) w
         case obj of
             HCon tag _ _ -> return tag
+            HTuple _      -> return (-1)
             _            -> return (-1)
     | isBoolW w  = return (if getBoolW w then 0 else 1)
     | isIntW w   = return (getIntW w)
@@ -1150,6 +1161,9 @@ valToStringW vm w
                 fieldStrs <- mapM (\(Val fw) -> valToStringW vm fw) (V.toList fields)
                 return $ T.pack $ "Con(" ++ show tag ++ ", [" ++
                     concatMap (\s -> T.unpack s ++ ", ") fieldStrs ++ "])"
+            HTuple fields -> do
+                fieldStrs <- mapM (\(Val fw) -> valToStringW vm fw) (V.toList fields)
+                return $ "{" <> T.intercalate ", " fieldStrs <> "}"
             HArray xs -> do
                 elemStrs <- mapM (\(Val fw) -> valToStringW vm fw) (V.toList xs)
                 return $ "[" <> T.intercalate ", " elemStrs <> "]"

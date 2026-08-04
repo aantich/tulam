@@ -30,6 +30,7 @@ import Data.Maybe (mapMaybe, catMaybes, fromMaybe)
 import Surface
 import State
 import Monomorphize (resolveImplicitCalls, inferExprTypeName)
+import TypeCheck (substTyVar)
 
 -- | Conditional debug trace (mirrors Monomorphize.dbg).
 dbg :: Bool -> String -> a -> a
@@ -316,15 +317,29 @@ unifyTypes typeVars (Id n) concrete
         _ -> Nothing
 unifyTypes typeVars (App (Id pn) pargs) (App (Id cn) cargs)
     | pn == cn && length pargs == length cargs =
-        let bindings = catMaybes [unifyTypes typeVars pa ca | (pa, ca) <- zip pargs cargs]
-        in Just (foldl (Map.unionWith const) Map.empty bindings)
+        mergeBindings [unifyTypes typeVars pa ca | (pa, ca) <- zip pargs cargs]
+unifyTypes typeVars (Telescope patternFields) (Telescope concreteFields)
+    | length patternFields == length concreteFields
+    , and (zipWith compatibleLabel patternFields concreteFields) =
+        mergeBindings
+          [unifyTypes typeVars patternTy concreteTy
+          | ((_, patternTy), (_, concreteTy)) <- zip patternFields concreteFields]
 unifyTypes _ _ _ = Nothing
+
+compatibleLabel :: (Maybe Name, Expr) -> (Maybe Name, Expr) -> Bool
+compatibleLabel (patternName, _) (concreteName, _) =
+    concreteName == Nothing || patternName == concreteName
+
+mergeBindings :: [Maybe (HashMap Name Expr)] -> Maybe (HashMap Name Expr)
+mergeBindings candidates = do
+    bindings <- sequence candidates
+    pure (foldl (Map.unionWith const) Map.empty bindings)
 
 -- | Apply a type substitution to a type expression.
 applyTypeSubst :: HashMap Name Expr -> Expr -> Expr
-applyTypeSubst subst (Id n) = fromMaybe (Id n) (Map.lookup n subst)
-applyTypeSubst subst (App f args) = App (applyTypeSubst subst f) (map (applyTypeSubst subst) args)
-applyTypeSubst _ e = e
+applyTypeSubst subst ty = Map.foldlWithKey' substitute ty subst
+  where
+    substitute current name replacement = substTyVar name replacement current
 
 -- ============================================================================
 -- Type Variable Substitution in Lambda Bodies

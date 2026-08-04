@@ -255,7 +255,10 @@ def observe_case(
     fatal = bool(FATAL_RE.search(output)) or status not in (0, None) or run_status not in (0, None)
     pass_count = len(re.findall(r"\bPASS:", output))
     fail_count = len(re.findall(r"\bFAIL:", output))
-    loaded = "successfully loaded" in output
+    loaded = (
+        "successfully loaded" in output
+        or f"[driver] Loading file: {case['file']}" in output
+    )
     compiled = target != "llvm" or NATIVE_BINARY.is_file()
     return {
         "commandStatus": status,

@@ -215,6 +215,7 @@ rewriteExpr f expr = f $ case expr of
     CLMIAP fn args -> CLMIAP (rewriteExpr f fn) (Prelude.map (rewriteExpr f) args)
     CLMPAP fn args -> CLMPAP (rewriteExpr f fn) (Prelude.map (rewriteExpr f) args)
     CLMCON tag fields -> CLMCON tag (Prelude.map (rewriteExpr f) fields)
+    CLMTUPLE fields -> CLMTUPLE (Prelude.map (\(mn, ex) -> (mn, rewriteExpr f ex)) fields)
     CLMFieldAccess field obj -> CLMFieldAccess field (rewriteExpr f obj)
     CLMCASE checks bodyExpr -> CLMCASE (Prelude.map rewriteCheck checks) (rewriteExpr f bodyExpr)
     CLMPROG exprs -> CLMPROG (Prelude.map (rewriteExpr f) exprs)

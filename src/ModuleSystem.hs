@@ -44,6 +44,7 @@ import TypeCheck (typeCheckPass, typeAnnotatePass)
 import TypeElaborate (typeElaboratePass)
 
 import Control.Monad.IO.Class (liftIO)
+import Control.Monad (when)
 import Control.Monad.Trans.State.Strict (get, put, modify, evalStateT, execStateT)
 import qualified Data.Text.IO as TIO
 import qualified Data.Text as T
@@ -54,7 +55,7 @@ import qualified Data.Set as Set
 import Data.List (intercalate, nub)
 
 import Util.IOLogger (initLogState)
-import Interface (ModuleCache(..), writeModuleCache, loadCacheIfFresh, hashSource, toCachePath, ensureCacheDir)
+import Interface (ModuleCache(..), writeModuleCache, loadCacheIfFresh, hashSource, toCachePath, ensureCacheDir, cacheVersion)
 
 -- | Module tree entry points
 baseModulePath :: FilePath
@@ -365,7 +366,7 @@ finalizeModule nm fileText namesBefore _prevLoadedMods exprs = do
                                       , Just h <- [Map.lookup dk (moduleSourceHashes st'')]]
             let envSlice = sliceEnvironment pubNames (currentEnvironment st'')
             liftIO $ writeModuleCache ModuleCache
-                { mcVersion     = 1
+                { mcVersion     = cacheVersion
                 , mcModuleKey   = modKey
                 , mcSourceHash  = srcHash
                 , mcDepsHashes  = depsHashes
@@ -389,17 +390,23 @@ loadFileQuietPhase1 :: String -> IntState ()
 loadFileQuietPhase1 nm = do
     st <- get
     let prevParsedModule = parsedModule st
-    put $ st { parsedModule = [] }
     fileText <- liftIO (TIO.readFile nm)
+    let srcs = Map.insert nm fileText (loadedSources st)
+    put $ st { parsedModule = []
+             , currentSource = fileText
+             , currentSourceFile = nm
+             , loadedSources = srcs
+             }
+    emitDetailedCompilerEvent stageModule EventProgress nm
+      ("compiling module source " ++ nm) Nothing [("source", nm)]
     res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
     st2 <- get
     -- Snapshot environment names BEFORE this module's Phase 1
     let namesBefore = allEnvNames (currentEnvironment st2)
     let prevLoadedMods = loadedModules (currentModuleEnv st2)
-    let srcs = Map.insert nm fileText (loadedSources st2)
     put $ st2 { currentSource = fileText
+              , currentSourceFile = nm
               , currentModuleEnv = emptyModuleEnv { loadedModules = prevLoadedMods }
-              , loadedSources = srcs
               }
     case res of
         Left err -> do
@@ -420,6 +427,9 @@ loadFileQuietPhase1 nm = do
             -- Restore accumulated parsedModule
             let allParsed = thisModuleParsed ++ prevParsedModule
             modify (\s -> s { parsedModule = allParsed })
+            emitDetailedCompilerEvent stageModule EventSummary nm
+              ("finished module front end phase 1 for " ++ nm) Nothing
+              [("source", nm), ("declarations", show (Prelude.length thisModuleParsed))]
 
 -- | Run Phase 2 (TC + CLM) for a module that already went through Phase 1.
 -- Restores parsedModule from moduleParsedExprs, runs type checking and CLM,
@@ -432,11 +442,14 @@ runModulePhase2 nm = do
         Just (savedParsed, namesBefore, savedPrevLoadedMods) -> do
             -- Save current parsedModule and restore this module's
             let prevParsedModule = parsedModule st
-            put $ st { parsedModule = savedParsed }
             -- Load file text for finalize
             let fileText = case Map.lookup nm (loadedSources st) of
                     Just t  -> t
                     Nothing -> ""
+            put $ st { parsedModule = savedParsed
+                     , currentSource = fileText
+                     , currentSourceFile = nm
+                     }
             let exprs = Prelude.map fst savedParsed
             -- Check if all imported modules are loaded; defer TC if not
             let deps = extractDependencies exprs
@@ -449,6 +462,11 @@ runModulePhase2 nm = do
                 runPhase2Passes
                 -- Finalize module (visibility, cache, etc.)
                 _cm <- finalizeModule nm fileText namesBefore savedPrevLoadedMods exprs
+                completed <- get
+                when (tcErrorCount completed == 0) $
+                  emitDetailedCompilerEvent stageModule EventSummary nm
+                    ("checked and lowered module " ++ nm ++ " successfully") Nothing
+                    [("source", nm), ("cache", toCachePath (cmModuleKey _cm))]
                 -- Restore accumulated parsedModule
                 st' <- get
                 let allParsed = parsedModule st' ++ prevParsedModule
@@ -459,13 +477,17 @@ runModulePhase2 nm = do
                 _cm <- finalizeModule nm fileText namesBefore savedPrevLoadedMods exprs
                 modify (\s -> s { deferredTCModules =
                     (nm, savedParsed, missingKeys) : deferredTCModules s })
+                emitDetailedCompilerEvent stageModule EventProgress nm
+                  ("deferred type checking for module " ++ nm) Nothing
+                  [("source", nm), ("waitingFor", intercalate ", " missingKeys)]
                 -- Restore accumulated parsedModule
                 st' <- get
                 let allParsed = parsedModule st' ++ prevParsedModule
                 modify (\s -> s { parsedModule = allParsed })
 
 -- | Load a module from cache if fresh, otherwise compile from source and cache.
-loadFileWithCache :: String -> String -> IntState ()
+-- Returns True for a cache restoration and False for source compilation.
+loadFileWithCache :: String -> String -> IntState Bool
 loadFileWithCache modKey filePath = do
     fileText <- liftIO (TIO.readFile filePath)
     let srcHash = hashSource fileText
@@ -474,6 +496,9 @@ loadFileWithCache modKey filePath = do
     mCache <- liftIO $ loadCacheIfFresh modKey fileText (moduleSourceHashes st0)
     case mCache of
         Just mc -> do
+            emitDetailedCompilerEvent stageModule EventCache modKey
+              ("restored module " ++ modKey ++ " from cache") Nothing
+              [("source", filePath), ("cache", toCachePath modKey), ("result", "hit")]
             -- Cache hit: merge cached environment slice directly
             modify (\s -> s {
                 currentEnvironment = mergeEnvironment (currentEnvironment s) (mcEnvironment mc),
@@ -490,9 +515,14 @@ loadFileWithCache modKey filePath = do
                         prevLoadedMods
                 }
             put $ st { currentModuleEnv = menv }
+            return True
         Nothing -> do
             -- Cache miss: full compile (loadFileQuiet writes cache + records hash)
+            emitDetailedCompilerEvent stageModule EventCache modKey
+              ("cache miss for module " ++ modKey ++ "; compiling source") Nothing
+              [("source", filePath), ("cache", toCachePath modKey), ("result", "miss")]
             loadFileQuiet filePath
+            return False
 
 -- | Load a module tree starting from an entry file.
 -- Uses two-phase compilation: Phase 1 (env build) for ALL modules first,
@@ -506,11 +536,14 @@ loadModuleTree entryFile = do
     liftIO ensureCacheDir
     -- Load prelude first (primitives, no dependencies) — full pipeline (no cross-deps)
     compilerMsg Normal "  Loading Prelude..."
-    loadFileWithCache "Prelude" preludeModulePath
+    preludeRestored <- loadFileWithCache "Prelude" preludeModulePath
     -- Parse entry file to get its dependencies
     compilerMsg Normal "  Resolving module dependencies..."
     allModules <- liftIO $ resolveAllDeps searchPaths Set.empty [entryFile]
     compilerMsg Normal $ "  Loading " ++ show (length allModules) ++ " modules..."
+    mapM_ (\(modKey, filePath) ->
+      emitDetailedCompilerEvent stageModule EventProgress modKey
+        ("discovered module " ++ modKey) Nothing [("source", filePath)]) allModules
     -- Phase 1: All modules through env build + case optimization
     -- After this, currentEnvironment has ALL types, constructors, lambdas, instances
     compilerMsg Normal "  Phase 1: Building environments..."
@@ -521,6 +554,12 @@ loadModuleTree entryFile = do
     mapM_ (\(_, filePath) -> do
         runModulePhase2 filePath
         ) phase1Modules
+    emitDetailedCompilerEvent stageModule EventSummary "standard-library"
+      "standard library module load complete" Nothing
+      [("modules", show (Prelude.length allModules + 1))
+      , ("compiled", show (Prelude.length phase1Modules + if preludeRestored then 0 else 1))
+      , ("restored", show (Prelude.length allModules - Prelude.length phase1Modules
+          + if preludeRestored then 1 else 0))]
     compilerMsg Normal "  All modules loaded."
 
 -- | Load all modules through Phase 1 only (env build + case opt).
@@ -530,7 +569,6 @@ loadAllModulesPhase1 :: [(String, FilePath)] -> IntState [(String, FilePath)]
 loadAllModulesPhase1 modules = do
     -- For each module: try cache first, otherwise run Phase 1 only
     phase2Needed <- mapM (\(modKey, filePath) -> do
-        compilerMsg Verbose $ "    " ++ modKey
         needsPhase2 <- loadFileWithCacheOrPhase1 modKey filePath
         return (if needsPhase2 then Just (modKey, filePath) else Nothing)
         ) modules
@@ -546,6 +584,9 @@ loadFileWithCacheOrPhase1 modKey filePath = do
     mCache <- liftIO $ loadCacheIfFresh modKey fileText (moduleSourceHashes st0)
     case mCache of
         Just mc -> do
+            emitDetailedCompilerEvent stageModule EventCache modKey
+              ("restored module " ++ modKey ++ " from cache") Nothing
+              [("source", filePath), ("cache", toCachePath modKey), ("result", "hit")]
             -- Cache hit: merge cached environment slice directly (full load)
             modify (\s -> s {
                 currentEnvironment = mergeEnvironment (currentEnvironment s) (mcEnvironment mc),
@@ -563,6 +604,9 @@ loadFileWithCacheOrPhase1 modKey filePath = do
             return False  -- No Phase 2 needed
         Nothing -> do
             -- Cache miss: run Phase 1 only
+            emitDetailedCompilerEvent stageModule EventCache modKey
+              ("cache miss for module " ++ modKey ++ "; compiling source") Nothing
+              [("source", filePath), ("cache", toCachePath modKey), ("result", "miss")]
             loadFileQuietPhase1 filePath
             return True  -- Phase 2 still needed
 

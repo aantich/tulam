@@ -36,6 +36,30 @@ else
   sed -n '1,16p' "$TMP/err"
 fi
 
+if stack exec tulam -- check tests/diagnostics/D00_Valid.tl --color never \
+    --diagnostic-detail detailed --verbosity normal >"$TMP/out" 2>"$TMP/module-detail" && \
+    rg -q --fixed-strings "discovered module Core" "$TMP/module-detail" && \
+    rg -q --fixed-strings "restored module Core from cache" "$TMP/module-detail" && \
+    rg -q --fixed-strings "standard library module load complete" "$TMP/module-detail"; then
+  pass "detailed mode reports every library module and cache/compile status"
+else
+  fail "detailed mode reports every library module and cache/compile status"
+  sed -n '1,40p' "$TMP/module-detail"
+fi
+
+if stack exec tulam -- check tests/diagnostics/D05_StandaloneValid.tl --nostdlib \
+    --color never --diagnostic-detail detailed --verbosity normal \
+    >"$TMP/out" 2>"$TMP/pass-detail" && \
+    rg -q --fixed-strings "finished bidirectional type checking" "$TMP/pass-detail" && \
+    rg -q --fixed-strings "pass: types.check" "$TMP/pass-detail" && \
+    rg -q --fixed-strings "source: tests/diagnostics/D05_StandaloneValid.tl" "$TMP/pass-detail" && \
+    rg -q --fixed-strings "checked and lowered module tests/diagnostics/D05_StandaloneValid.tl successfully" "$TMP/pass-detail"; then
+  pass "detailed successful builds report source-associated pass results"
+else
+  fail "detailed successful builds report source-associated pass results"
+  sed -n '1,80p' "$TMP/pass-detail"
+fi
+
 expect_failure "parse diagnostic" "TLC-PARSE-0001" \
   check tests/diagnostics/D01_ParseError.tl --nostdlib --color never
 expect_failure "type diagnostic" "TLC-TYPE-0001" \

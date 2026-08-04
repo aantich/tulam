@@ -38,6 +38,7 @@ import qualified ElabMetadata as EM
 import ElabMetadata (binderRole, binderVisibility, defaultExplicitBinderInfo, isSemanticRole)
 import ElabCore
 import ElabObligation
+import TypeCheck (substTyVar)
 
 -- | Type environment: maps variable names to their concrete type names.
 -- Built from Lambda params (which now have concrete types after the TC annotation pass).
@@ -515,6 +516,7 @@ resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet =
             in CaseOf (map (\v -> v { val = goInner (val v) }) cv) (goInner ex) si
         ConTuple ct args -> ConTuple ct (map go args)
         NTuple fields -> NTuple (map (\(mn, e) -> (mn, go e)) fields)
+        Telescope fields -> Telescope (map (\(mn, fieldTy) -> (mn, go fieldTy)) fields)
         DeclBlock exprs -> DeclBlock (map go exprs)
         ActionBlock stmts -> ActionBlock (map goActionStmt stmts)
         IfThenElse c t e -> IfThenElse (go c) (go t) (go e)
@@ -857,9 +859,7 @@ resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet =
             _ -> result
 
     substRetType :: HashMap Name Expr -> Expr -> Expr
-    substRetType subst (Id n) = fromMaybe (Id n) (Map.lookup n subst)
-    substRetType subst (App f args) = App (substRetType subst f) (map (substRetType subst) args)
-    substRetType _ e = e
+    substRetType = applyTypeSubstitution
 
     -- | Try resolving via instanceLambdas when MonoFull.
     -- Intrinsic instances ARE resolved to their instance key — CLM/bytecode handle
@@ -1025,9 +1025,15 @@ extractPatternTypes env _outerTypeEnv caseVars =
 
     isLowerCase n = not (null n) && head n >= 'a' && head n <= 'z'
 
-    substTypeExpr subst (Id n) = fromMaybe (Id n) (Map.lookup n subst)
-    substTypeExpr subst (App f args) = App (substTypeExpr subst f) (map (substTypeExpr subst) args)
-    substTypeExpr _ e = e
+    substTypeExpr = applyTypeSubstitution
+
+-- Use the checker's capture-safe substitution for every type form. In
+-- particular this descends through telescope fields in left-to-right scope;
+-- the historical Id/App-only helpers silently left generic tuple fields open.
+applyTypeSubstitution :: HashMap Name Expr -> Expr -> Expr
+applyTypeSubstitution subst ty = Map.foldlWithKey' substitute ty subst
+  where
+    substitute current name replacement = substTyVar name replacement current
 
 -- ============================================================================
 -- (Unused callee-directed propagation removed — integrated into resolveImplicitCall)
@@ -1167,6 +1173,7 @@ substituteNames subst = go
     go (BinaryOp op l r) = BinaryOp op (go l) (go r)
     go (ConTuple ct args) = ConTuple ct (map go args)
     go (NTuple fields) = NTuple (map (\(mn, e) -> (mn, go e)) fields)
+    go (Telescope fields) = Telescope (map (\(mn, fieldTy) -> (mn, go fieldTy)) fields)
     go (ExpandedCase checks bodyExpr si) =
         ExpandedCase (map goPC checks) (go bodyExpr) si
     go (CaseOf cv ex si) = CaseOf (map (\v -> v { val = go (val v) }) cv) (go ex) si

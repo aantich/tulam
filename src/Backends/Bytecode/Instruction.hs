@@ -89,6 +89,7 @@ data OpCode
     | OP_NEWCON      -- 0x50  special: r = Con(tag, fields)
     | OP_GETFIELD    -- 0x51  C: r = obj.fields[idx]
     | OP_GETTAG      -- 0x52  A: r = obj.tag
+    | OP_NEWTUPLE    -- 0x53  special: r = Tuple(fields)
     -- Arrays
     | OP_NEWARRAY    -- 0x58  B: r = array(len)
     | OP_ARRGET      -- 0x59  A: r = arr[idx]
@@ -204,6 +205,7 @@ opToByte OP_PAP         = 0x4A
 opToByte OP_NEWCON      = 0x50
 opToByte OP_GETFIELD    = 0x51
 opToByte OP_GETTAG      = 0x52
+opToByte OP_NEWTUPLE    = 0x53
 opToByte OP_NEWARRAY    = 0x58
 opToByte OP_ARRGET      = 0x59
 opToByte OP_ARRSET      = 0x5A
@@ -302,6 +304,7 @@ byteToOp 0x4A = Just OP_PAP
 byteToOp 0x50 = Just OP_NEWCON
 byteToOp 0x51 = Just OP_GETFIELD
 byteToOp 0x52 = Just OP_GETTAG
+byteToOp 0x53 = Just OP_NEWTUPLE
 byteToOp 0x58 = Just OP_NEWARRAY
 byteToOp 0x59 = Just OP_ARRGET
 byteToOp 0x5A = Just OP_ARRSET
@@ -408,6 +411,7 @@ data Instruction
     | IPap       !Int !Int !Int   -- dst, funcIdx, nargs
     -- Constructors
     | INewCon    !Int !Int !Int   -- dst, tag, nfields (fields in dst+1..dst+nfields)
+    | INewTuple  !Int !Int        -- dst, nfields (fields in dst+1..dst+nfields)
     | IGetField  !Int !Int !Int   -- dst, obj, fieldIdx
     | IGetTag    !Int !Int        -- dst, obj
     -- Arrays
@@ -527,6 +531,7 @@ encodeInstr instr = case instr of
     ICallExt d e n  -> [mkA OP_CALLEXT d e n]
     IGetUpval d i   -> [mkB OP_GETUPVAL d i]
     INewCon d t n   -> [mkA OP_NEWCON d t n]
+    INewTuple d n   -> [mkA OP_NEWTUPLE d 0 n]
     IGetField d o i -> [mkA OP_GETFIELD d o i]
     IGetTag d o     -> [mkA OP_GETTAG d o 0]
     INewArray d l   -> [mkB OP_NEWARRAY d l]
@@ -668,6 +673,7 @@ decodeInstrWide w mNextWord =
         -- Format B PAP: [OP:8][dst:8][funcIdx:16]
         Just OP_PAP         -> single $ IPap a imm16 0
         Just OP_NEWCON      -> single $ INewCon a b c
+        Just OP_NEWTUPLE    -> single $ INewTuple a c
         Just OP_GETFIELD    -> single $ IGetField a b c
         Just OP_GETTAG      -> single $ IGetTag a b
         Just OP_NEWARRAY    -> single $ INewArray a imm16
@@ -768,6 +774,7 @@ disassembleOne pc instr = padRight 6 (show pc) ++ "  " ++ case instr of
     IGetUpval d i   -> "GETUPVAL  r" ++ show d ++ ", " ++ show i
     IPap d f n      -> "PAP       r" ++ show d ++ ", f" ++ show f ++ ", " ++ show n
     INewCon d t n   -> "NEWCON    r" ++ show d ++ ", tag" ++ show t ++ ", " ++ show n
+    INewTuple d n   -> "NEWTUPLE  r" ++ show d ++ ", " ++ show n
     IGetField d o i -> "GETFIELD  r" ++ show d ++ ", r" ++ show o ++ ", " ++ show i
     IGetTag d o     -> "GETTAG    r" ++ show d ++ ", r" ++ show o
     INewArray d l   -> "NEWARRAY  r" ++ show d ++ ", " ++ show l

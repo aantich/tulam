@@ -55,6 +55,9 @@ Snapshot taken on 2026-08-04 from the current worktree.
   maximum, cumulativity, contradiction, and positive-cycle solving.
 - Sigma parsing and internal nodes exist, but complete dependent introduction,
   elimination, witness scope, erasure, and runtime layout do not.
+- Runtime tuple values are flat, but the checker still folds positional tuple
+  types into nested binary `Sigma` and closed named values into row chains. This
+  violates the tuple-lambda invariant and is the first Phase 3 blocker.
 - Stable binder, declaration, call, obligation, and witness identities now
   exist. First-class evidence values, coherence, and higher-order evidence are
   Phase 4 work.
@@ -88,8 +91,8 @@ Snapshot taken on 2026-08-04 from the current worktree.
 | Suite | Result | Meaning |
 |-------|--------|---------|
 | `tests/run_conformance.sh` | 26 PASS, 39 expected XFAIL, 0 FAIL/XPASS across 65 target rows | primary acceptance inventory: 100 surface features, 52 programs, front end + bytecode + LLVM |
-| `stack test` | 598/598 passing | includes source-level negative rejection, closed Stage-R, dependent substitution, controlled conversion, universe solving, coercions, backend boundaries, and diagnostic registry enforcement |
-| `tests/run_diagnostics.sh` | 18/18 passing | real Tulam CLI programs cover exits, detail levels, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, and explanations |
+| `stack test` | 599/599 passing | includes source-level negative rejection, closed Stage-R, dependent substitution, controlled conversion, universe solving, coercions, backend boundaries, diagnostic registry enforcement, and detailed successful-event rendering |
+| `tests/run_diagnostics.sh` | 20/20 passing | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, and explanations |
 | standard-library strict check | passing | zero type errors and zero residual metas |
 | `tests/run_phase_programs.sh` | passing | four focused Phase 0-2 tulam programs; 43/43 assertions on bytecode and 43/43 on LLVM |
 | `tests/run_backends.sh` | passing | 120/120 assertions on bytecode and 120/120 on LLVM |
@@ -342,6 +345,19 @@ application of higher-kinded constructors remains the tracked reopening item.
 
 ## 8. Phase 3: Proper Sigma and Dependent Data
 
+**Status: in progress (2026-08-04).** Parsing, normalized product types, tuple
+inference/checking, dependent left-to-right substitution, CLM, bytecode, and
+LLVM now preserve one explicit n-ary telescope/tuple. The VM has a distinct
+flat tuple heap value and both concrete backends reject, rather than truncate,
+the current 255-retained-field target limit.
+
+Open foundation gaps are numeric positional projection syntax, projection terms
+inside dependent type syntax, unified Pi/product binder metadata, typed-to-
+runtime erasure maps, and use of the same telescope machinery for every
+constructor/class/evidence payload. Canonical label reordering between
+structural rows and ordered telescopes also remains incomplete. Proper
+existential scope and GADT refinement remain later Phase 3 work.
+
 ### Goals
 
 - complete dependent products and existential abstraction;
@@ -350,22 +366,37 @@ application of higher-kinded constructors remains the tracked reopening item.
 
 ### Work
 
-1. Elaborate Sigma introduction against dependent second-component types.
-2. Elaborate `unpack` with witness/value binders and escape checking.
-3. Define retained versus erased witness layout.
-4. Lower retained telescopes to flat runtime fields with stable layout metadata.
-5. Integrate dependent pattern refinement with GADT constructor results.
-6. Make record/product field dependency use the same telescope machinery.
-7. Add existential abstraction tests across functions and modules.
-8. Add negative tests for escaping witnesses and invalid dependent fields.
+1. Replace all compiler-generated binary Sigma/row chains for products with one
+   canonical n-ary telescope representation.
+2. Preserve n-ary lambda parameters, call arguments, products, records,
+   constructors, classes, and packages through every semantic pass.
+3. Elaborate dependent telescope introduction left to right.
+4. Elaborate `unpack` with witness/value binders and escape checking.
+5. Define retained versus erased witness layout.
+6. Lower retained telescopes to flat runtime fields with stable layout metadata.
+7. Integrate dependent pattern refinement with GADT constructor results.
+8. Add existential abstraction tests across functions and modules.
+9. Add negative tests for escaping witnesses and invalid dependent fields.
 
 ### Acceptance gate
 
-- Pi and Sigma share one binder/substitution implementation;
+- Pi and product telescopes share one binder/substitution implementation;
+- no pass-boundary invariant contains a compiler-generated nested pair encoding;
 - existential witnesses cannot escape scope;
 - erased witnesses affect typing but not runtime layout;
 - bytecode and LLVM agree on retained telescope representation;
 - GADT and dependent-record tests pass in strict mode.
+
+### Current executable evidence
+
+- `P43_Phase3_TelescopeValues.tl` exercises anonymous, labelled, nested, and
+  composed three-field values on bytecode and LLVM;
+- `P44_Phase3_DependentTelescopes.tl` exercises dependent construction,
+  projection, extension, and higher-order composition on both backends;
+- passing conformance programs exercise both helper-mediated and direct
+  expected-type dependent telescope introduction on bytecode and LLVM;
+- conformance future cases pin positional projection and projection-in-type
+  parsing until those normative forms are implemented.
 
 ## 9. Phase 4: Evidence, Coherence, Laws, and Repr
 
@@ -707,6 +738,15 @@ These run through all phases and do not get deferred to a cleanup phase.
   reject unregistered literal pass IDs/codes, raw tracing, and new legacy
   producers. Optimization passes emit selectable applied, missed, and summary
   remarks.
+- Detailed successful builds enumerate discovered modules, distinguish cache
+  hits from source compilation, confirm checked/lowered module results, and
+  report source-associated pass IDs, owners, status, and timing for the requested
+  program. Verbose mode additionally expands passes inside library/dependency
+  modules; trace adds pass starts and internal decisions.
+- Module cache writers stamp the active interface format version, and the
+  diagnostics acceptance gate primes then verifies a real standard-library
+  cache restoration. Cache claims therefore cannot pass while every artifact is
+  immediately rejected by the matching reader.
 - preserve exact source spans and declaration context through Stage-R, CLM,
   target IR, artifacts, and runtime frames; declaration-level point spans are
   the current compatibility foundation;
@@ -746,17 +786,19 @@ These run through all phases and do not get deferred to a cleanup phase.
 Phase 0 is complete. Phases 1 and 2 have green focused programs but were
 reopened by the broader source-conformance pass. The highest-value sequence is:
 
-1. route semantic dispatch inside class methods through the same closed Stage-R
+1. establish the canonical n-ary telescope and reject compiler-generated pair
+   chains at typed pass boundaries;
+2. route semantic dispatch inside class methods through the same closed Stage-R
    and specialization path as top-level functions;
-2. finish erasure/specialization for first-class higher-kinded constructor
+3. finish erasure/specialization for first-class higher-kinded constructor
    arguments, then promote both gap fixtures into passing conformance programs;
-3. complete Sigma introduction, elimination, existential escape checks, and
+4. complete Sigma introduction, elimination, existential escape checks, and
    retained-versus-erased witness representation;
-4. use telescopes consistently for dependent constructors, records, evidence,
+5. use telescopes consistently for dependent constructors, records, evidence,
    and target discovery;
-5. replace the Stage-R-to-Surface compatibility adapter with direct Stage-R to
+6. replace the Stage-R-to-Surface compatibility adapter with direct Stage-R to
    CLM lowering, preserving the closed Stage-R boundary established in Phase 1;
-6. then move evidence, algebra laws, effects, laziness, and target policies onto
+7. then move evidence, algebra laws, effects, laziness, and target policies onto
    that dependent core in the order specified by Phases 4 through 9.
 
 The complete surface-language conformance catalog is the main acceptance gate

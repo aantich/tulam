@@ -507,6 +507,19 @@ lowerExpr (CLMCON (ConsTag _cname tag) fields) = do
     emitFresh "_s_" LTVoid (LStore val64 obj i)
   return obj
 
+-- Canonical n-tuple: one flat allocation with no constructor semantics.
+-- Field labels are compile-time projection metadata and are erased in LIR.
+lowerExpr (CLMTUPLE fields) = do
+  when (length fields > 255) $
+    throwL ("tuple arity " ++ show (length fields)
+      ++ " exceeds the current LLVM object-layout limit of 255 fields")
+  ops <- mapM (lowerExpr . snd) fields
+  obj <- emitFresh "tuple_" LTPtr (LAllocTupleInline (length ops))
+  forM_ (zip [0..] ops) $ \(i, op) -> do
+    val64 <- coerceToI64ForStore op
+    emitFresh "_s_" LTVoid (LStore val64 obj i)
+  return obj
+
 -- Field access
 lowerExpr (CLMFieldAccess (_name, idx) obj) = do
   objOp <- lowerExpr obj
@@ -1436,6 +1449,7 @@ collectConTags (CLMCON (ConsTag _ tag) [])     = (HSet.singleton tag, HSet.empty
 collectConTags (CLMCON (ConsTag "True" _) _)   = (HSet.empty, HSet.empty)  -- Bool: unboxed
 collectConTags (CLMCON (ConsTag "False" _) _)  = (HSet.empty, HSet.empty)
 collectConTags (CLMCON (ConsTag _ tag) (_:_))  = (HSet.empty, HSet.singleton tag)
+collectConTags (CLMTUPLE fields) = foldMap (collectConTags . snd) fields
 collectConTags (CLMAPP f args) = mconcat (map collectConTags (f : args))
 collectConTags (CLMPROG es)    = mconcat (map collectConTags es)
 collectConTags (CLMBIND _ e)   = collectConTags e
@@ -1467,6 +1481,7 @@ countVarUses = go
     go (CLMTYPED e _) = go e
     go (CLMFieldAccess _ e) = go e
     go (CLMCON _ fields) = unionsWith (+) (map go fields)
+    go (CLMTUPLE fields) = unionsWith (+) (map (go . snd) fields)
     go (CLMLAM (CLMLam _ b)) = go b
     go (CLMLAM (CLMLamCases _ cs)) = unionsWith (+) (map go cs)
     go (CLMARRAY es) = unionsWith (+) (map go es)
@@ -1510,6 +1525,7 @@ isOnlyScrutineeUse scrutName cases = all checkCase cases
       all (onlyFieldAccessCheck nm) checks && onlyFieldAccess nm body
     onlyFieldAccess nm (CLMTYPED e _) = onlyFieldAccess nm e
     onlyFieldAccess nm (CLMCON _ fields) = all (onlyFieldAccess nm) fields
+    onlyFieldAccess nm (CLMTUPLE fields) = all (onlyFieldAccess nm . snd) fields
     onlyFieldAccess nm (CLMLAM (CLMLam _ b)) = onlyFieldAccess nm b
     onlyFieldAccess nm (CLMLAM (CLMLamCases _ cs)) = all (onlyFieldAccess nm) cs
     onlyFieldAccess _ _ = True  -- literals, etc.
@@ -1541,6 +1557,7 @@ localCaseUseCount nm cases = sum (map countInCase cases)
       sum (map countInCheck checks) + countInExpr body
     countInExpr (CLMTYPED e _) = countInExpr e
     countInExpr (CLMCON _ fields) = sum (map countInExpr fields)
+    countInExpr (CLMTUPLE fields) = sum (map (countInExpr . snd) fields)
     countInExpr (CLMLAM (CLMLam _ b)) = countInExpr b
     countInExpr (CLMLAM (CLMLamCases _ cs)) = sum (map countInExpr cs)
     countInExpr (CLMARRAY es) = sum (map countInExpr es)
@@ -1653,6 +1670,7 @@ collectRefUses (CLMPROG es) = concatMap collectRefUses es
 collectRefUses (CLMCASE _ body) = collectRefUses body
 collectRefUses (CLMTYPED e _) = collectRefUses e
 collectRefUses (CLMCON _ fields) = concatMap collectRefUsesUnsafe fields
+collectRefUses (CLMTUPLE fields) = concatMap (collectRefUsesUnsafe . snd) fields
 collectRefUses (CLMFieldAccess _ e) = collectRefUses e
 collectRefUses (CLMLAM (CLMLam _ b)) = collectRefUses b
 collectRefUses (CLMLAM (CLMLamCases _ cs)) = concatMap collectRefUses cs
@@ -1668,6 +1686,7 @@ collectRefUsesUnsafe (CLMPROG es) = concatMap collectRefUsesUnsafe es
 collectRefUsesUnsafe (CLMCASE _ b) = collectRefUsesUnsafe b
 collectRefUsesUnsafe (CLMTYPED e _) = collectRefUsesUnsafe e
 collectRefUsesUnsafe (CLMCON _ fs) = concatMap collectRefUsesUnsafe fs
+collectRefUsesUnsafe (CLMTUPLE fields) = concatMap (collectRefUsesUnsafe . snd) fields
 collectRefUsesUnsafe (CLMFieldAccess _ e) = collectRefUsesUnsafe e
 collectRefUsesUnsafe (CLMLAM (CLMLam _ b)) = collectRefUsesUnsafe b
 collectRefUsesUnsafe (CLMLAM (CLMLamCases _ cs)) = concatMap collectRefUsesUnsafe cs
@@ -1735,6 +1754,7 @@ freeVarsCLM CLMPRIMCALL         = HSet.empty
 freeVarsCLM (CLMERR _ _)        = HSet.empty
 freeVarsCLM (CLMAPP f args)     = HSet.unions (freeVarsCLM f : map freeVarsCLM args)
 freeVarsCLM (CLMCON _ fields)   = HSet.unions (map freeVarsCLM fields)
+freeVarsCLM (CLMTUPLE fields)   = HSet.unions (map (freeVarsCLM . snd) fields)
 freeVarsCLM (CLMFieldAccess _ e)= freeVarsCLM e
 freeVarsCLM (CLMTYPED e _)     = freeVarsCLM e
 freeVarsCLM (CLMPROG es)        = HSet.unions (map freeVarsCLM es)

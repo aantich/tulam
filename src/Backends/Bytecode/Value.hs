@@ -65,6 +65,7 @@ data HeapObj
     = HCon   {-# UNPACK #-} !Int   -- constructor tag
              {-# UNPACK #-} !Int   -- arity (redundant but fast)
              !(V.Vector Val)        -- fields (as NaN-boxed Word64)
+    | HTuple !(V.Vector Val)         -- canonical flat n-tuple fields
     | HClosure {-# UNPACK #-} !Int -- function index in module
                !(V.Vector Val)      -- captured upvalues (flat)
     | HPAP  {-# UNPACK #-} !Int    -- function index
@@ -76,6 +77,7 @@ data HeapObj
 
 instance Show HeapObj where
     show (HCon tag arity fields)   = "Con(" ++ show tag ++ ", " ++ show (V.toList fields) ++ ")"
+    show (HTuple fields)           = "Tuple(" ++ show (V.toList fields) ++ ")"
     show (HClosure fi upvals)      = "Closure(" ++ show fi ++ ", " ++ show (V.length upvals) ++ " upvals)"
     show (HPAP fi expected args)   = "PAP(" ++ show fi ++ ", " ++ show (V.length args) ++ "/" ++ show expected ++ ")"
     show (HArray xs)               = "[" ++ show (V.toList xs) ++ "]"
@@ -85,6 +87,7 @@ instance Show HeapObj where
 -- IORef and IOVector don't have Eq, so we use referential identity
 instance Eq HeapObj where
     HCon t1 a1 f1  == HCon t2 a2 f2  = t1 == t2 && a1 == a2 && f1 == f2
+    HTuple f1       == HTuple f2       = f1 == f2
     HClosure f1 u1  == HClosure f2 u2  = f1 == f2 && u1 == u2
     HPAP f1 e1 a1  == HPAP f2 e2 a2  = f1 == f2 && e1 == e2 && a1 == a2
     HArray xs       == HArray ys       = xs == ys

@@ -40,6 +40,7 @@ data CLMExpr =
   | CLMAPP CLMExpr [CLMExpr] -- direct function application (no dispatch needed)
   | CLMPAP CLMExpr [CLMExpr] -- partial application (type-known, no dispatch)
   | CLMCON ConsTag [CLMExpr] -- saturated constructor application (value)
+  | CLMTUPLE [(Maybe Name, CLMExpr)] -- canonical flat n-tuple value
   | CLMIAP CLMExpr [CLMExpr] -- implicit-param application: dispatches at runtime via
   -- type inference on args → intrinsic/instance lookup. Used for structure functions.
   | CLMFieldAccess (Name, Int) CLMExpr -- accessing a field of an expr by name or number
@@ -81,6 +82,10 @@ runPatternCheck (CLMCheckTag ct (CLMFieldAccess (nm, n) (CLMCON tag tuple)))
     | n >= 0 && n < length tuple = runPatternCheck (CLMCheckTag ct (tuple !! n))
 runPatternCheck (CLMCheckLit lit (CLMFieldAccess (nm, n) (CLMCON _ tuple)))
     | n >= 0 && n < length tuple = runPatternCheck (CLMCheckLit lit (tuple !! n))
+runPatternCheck (CLMCheckTag ct (CLMFieldAccess (_, n) (CLMTUPLE fields)))
+    | n >= 0 && n < length fields = runPatternCheck (CLMCheckTag ct (snd (fields !! n)))
+runPatternCheck (CLMCheckLit lit (CLMFieldAccess (_, n) (CLMTUPLE fields)))
+    | n >= 0 && n < length fields = runPatternCheck (CLMCheckLit lit (snd (fields !! n)))
 runPatternCheck _ = False
 
 
@@ -170,6 +175,7 @@ simultBetaReduce subst
     go (CLMIAP ex exs) = CLMIAP (go ex) (map go exs)
     go (CLMPAP ex exs) = CLMPAP (go ex) (map go exs)
     go (CLMCON ct exs) = CLMCON ct (map go exs)
+    go (CLMTUPLE fields) = CLMTUPLE (map (\(mn, ex) -> (mn, go ex)) fields)
     go (CLMFieldAccess ac ex) = CLMFieldAccess ac (go ex)
     go (CLMCASE cts ex) = CLMCASE (map goCheck cts) (go ex)
     go (CLMPROG exs) = CLMPROG (map go exs)
@@ -206,6 +212,7 @@ betaReduceCLM (nm,val) expr = go expr
         go (CLMIAP ex exs) = CLMIAP (go ex) (map go exs)
         go (CLMPAP ex exs) = CLMPAP (go ex) (map go exs)
         go (CLMCON ct exs) = CLMCON ct (map go exs)
+        go (CLMTUPLE fields) = CLMTUPLE (map (\(mn, ex) -> (mn, go ex)) fields)
         go (CLMFieldAccess ac ex) = CLMFieldAccess ac (go ex)
         go (CLMCASE cts ex) = CLMCASE (map goCheck cts) (go ex)
         go (CLMPROG exs) = CLMPROG (map go exs)
@@ -230,6 +237,7 @@ traverseCLMExpr f (CLMAPP ex exs) = CLMAPP (f $ traverseCLMExpr f ex) (map f (ma
 traverseCLMExpr f (CLMIAP ex exs) = CLMIAP (f $ traverseCLMExpr f ex) (map f (map (traverseCLMExpr f) exs) )
 traverseCLMExpr f (CLMPAP ex exs) = CLMPAP (f $ traverseCLMExpr f ex) (map f (map (traverseCLMExpr f) exs) )
 traverseCLMExpr f (CLMCON ct exs) = CLMCON ct (map f (map (traverseCLMExpr f) exs) )
+traverseCLMExpr f (CLMTUPLE fields) = CLMTUPLE (map (\(mn, ex) -> (mn, f $ traverseCLMExpr f ex)) fields)
 traverseCLMExpr f (CLMFieldAccess ac ex) = CLMFieldAccess ac (f $ traverseCLMExpr f ex)
 traverseCLMExpr f (CLMCASE cts ex) = CLMCASE (map traverseCheck cts) (f $ traverseCLMExpr f ex)
   where traverseCheck (CLMCheckTag ct e) = CLMCheckTag ct (f $ traverseCLMExpr f e)
@@ -256,6 +264,7 @@ countCLMIAP = go
     go (CLMAPP f xs) = go f + sum (map go xs)
     go (CLMPAP f xs) = go f + sum (map go xs)
     go (CLMCON _ xs) = sum (map go xs)
+    go (CLMTUPLE fields) = sum (map (go . snd) fields)
     go (CLMFieldAccess _ e) = go e
     go (CLMCASE cs scrut) = go scrut + sum (map goCheck cs)
     go (CLMPROG es) = sum (map go es)
@@ -293,6 +302,10 @@ instance PrettyPrint CLMExpr where
     ppr (CLMCASE cschecks ex) = showListWFormat ppr "{" "}" " && " "{}" cschecks ++ " -> " ++ ppr ex
     ppr (CLMCON (ConsTag nm i) exs) = as [bold,red] nm ++ " "
         ++ showListCuBr ppr exs
+    ppr (CLMTUPLE fields) = "{" ++ showListPlainSep pprField ", " fields ++ "}"
+      where
+        pprField (Nothing, ex) = ppr ex
+        pprField (Just nm, ex) = nm ++ "=" ++ ppr ex
     ppr (CLMAPP ex exs) = as [bold] (ppr ex) ++ " " 
         ++ showListRoBr ppr exs
     ppr (CLMIAP ex exs) = as [bold,yellow] (ppr ex) ++ " [?] " 
@@ -397,10 +410,13 @@ evalCLMPure lookupFn lookupInstanceFn = go
             _          -> CLMIAP f' args'
     -- Constructor: evaluate fields
     go d (CLMCON ct fields) = CLMCON ct (Prelude.map (go (d+1)) fields)
+    -- Tuple: preserve one flat n-ary value while evaluating every component.
+    go d (CLMTUPLE fields) = CLMTUPLE (Prelude.map (\(mn, ex) -> (mn, go (d+1) ex)) fields)
     -- Field access on known constructor
     go d (CLMFieldAccess (_, i) inner) =
         case go (d+1) inner of
             CLMCON _ fs | i >= 0 && i < Prelude.length fs -> go (d+1) (fs !! i)
+            CLMTUPLE fs | i >= 0 && i < Prelude.length fs -> go (d+1) (snd (fs !! i))
             inner' -> CLMFieldAccess ("", i) inner'
     -- Let binding: substitute value into body
     go d (CLMBIND nm ex) =
@@ -415,6 +431,7 @@ evalCLMPure lookupFn lookupInstanceFn = go
 -- For constructors, requires a lookup function to map constructor name → type name.
 inferTypePure :: (Name -> Maybe Name) -> CLMExpr -> Maybe Name
 inferTypePure consLookup (CLMCON (ConsTag consNm _) _) = consLookup consNm
+inferTypePure _ (CLMTUPLE _) = Just "Tuple"
 inferTypePure _ (CLMLIT lit) = litTypeName lit
 inferTypePure _ (CLMARRAY _) = Just "Array"
 -- Type-level arguments: extract head type name for associated type dispatch
@@ -428,4 +445,3 @@ normalizeLevel (LConst n) = LConst n
 normalizeLevel (LVar n) = LVar n
 normalizeLevel (LSucc l) = levelSucc (normalizeLevel l)
 normalizeLevel (LMax l1 l2) = levelMax (normalizeLevel l1) (normalizeLevel l2)
-

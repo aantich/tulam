@@ -968,12 +968,30 @@ pTypeSumOp = do
     rest <- many (try (symbol "+" >> pTypeProdOp))
     return $ foldl (\acc t -> BinaryOp "+" acc t) first rest
 
--- Type-level product: A * B * C (left-associative)
+-- Type-level product: A * B * C is one canonical n-ary telescope. A named
+-- field binds in all later fields: (x:A) * B(x) * C(x). Parenthesized products
+-- remain explicit nested telescope fields.
 pTypeProdOp :: Parser Expr
 pTypeProdOp = do
-    first <- pTypeApp
-    rest <- many (try (symbol "*" >> pTypeApp))
-    return $ foldl (\acc t -> BinaryOp "*" acc t) first rest
+    first <- pTelescopeTypeField
+    rest <- many (try (symbol "*" >> pTelescopeTypeField))
+    case (first, rest) of
+        ((Nothing, single), []) -> return single
+        ((Just _, _), []) -> fail "dependent product binder requires a following field"
+        _ -> return $ Telescope (first : rest)
+
+pTelescopeTypeField :: Parser (Maybe Name, Expr)
+pTelescopeTypeField = try named <|> anonymous
+  where
+    named = parens $ do
+        nm <- identifier
+        Control.Monad.guard (not (null nm) && isLowerFirst nm)
+        reservedOp ":"
+        tp <- concreteType
+        return (Just nm, tp)
+    anonymous = do
+        tp <- pTypeApp
+        return (Nothing, tp)
 
 -- Field type parser: like concreteType but stops at bare * and + (they're separators in type defs)
 -- Used by pFieldDecl for type definition field types
@@ -999,7 +1017,7 @@ pTypeApp = try pEffTypeApp
             Just args -> return $ App (Id nm) args
     )
     <|> try pRecordTypeExpr  -- record types in type position: {x:Int, y:Bool} or {x:Int, ..}
-    <|> try (braces (sepBy1 concreteType (reservedOp ",")) >>= \es -> return $ Lit (LNTuple (map (\e -> (Nothing, e)) es)))  -- tuple types {a, b}
+    <|> try (braces (sepBy concreteType (reservedOp ",")) >>= \es -> return $ Telescope (map (\e -> (Nothing, e)) es))
     <|> parens concreteType
 
 -- Eff { label: Type, ... | r } ResultType

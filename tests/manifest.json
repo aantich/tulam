@@ -9,10 +9,10 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 100,
-        "programs": 52,
-        "resultRows": 65,
-        "passRows": 26,
-        "knownGapRows": 39,
+        "programs": 57,
+        "resultRows": 74,
+        "passRows": 34,
+        "knownGapRows": 40,
         "failures": 0,
         "unexpectedPasses": 0
       },
@@ -24,7 +24,7 @@
       "kind": "compiler-product-acceptance",
       "command": ["./tests/run_diagnostics.sh"],
       "backends": ["frontend", "bytecode"],
-      "expected": {"policy": "exact-pass-count", "checks": 18, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "checks": 20, "failures": 0},
       "timeoutSeconds": 300,
       "requires": ["stack", "python3", "rg"]
     },
@@ -33,7 +33,7 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "bytecode", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 598},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 613},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "clang++"]
     },
@@ -42,7 +42,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "bytecode", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 4, "perBackend": 43, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 6, "perBackend": 59, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "clang++"]
     },

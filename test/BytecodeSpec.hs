@@ -61,6 +61,11 @@ instructionTests = describe "Instruction encoding" $ do
             [w] = encodeInstr instr
         decodeInstr w `shouldBe` Just instr
 
+    it "encodes and decodes NEWTUPLE" $ do
+        let instr = INewTuple 0 3
+            [w] = encodeInstr instr
+        decodeInstr w `shouldBe` Just instr
+
     it "encodes and decodes GETFIELD" $ do
         let instr = IGetField 0 1 2
             [w] = encodeInstr instr
@@ -108,6 +113,25 @@ compileTests = describe "CLM to bytecode compiler" $ do
             Left err -> expectationFailure $ "Compilation failed: " ++ show err
             Right bm -> do
                 V.length (bmFunctions bm) `shouldBe` 1
+
+    it "compiles a flat three-field tuple without a constructor tag" $ do
+        let lam = CLMLam [] (CLMTUPLE
+                    [ (Nothing, CLMLIT (LInt 1))
+                    , (Just "middle", CLMLIT (LInt 2))
+                    , (Nothing, CLMLIT (LInt 3))
+                    ])
+            funcs = Map.fromList [("triple", lam)]
+        case compileCLMModule "test" funcs of
+            Left err -> expectationFailure $ "Compilation failed: " ++ show err
+            Right bm -> do
+                let tupleArities = [n | Just (INewTuple _ n) <- map decodeInstr (V.toList (bmCode bm))]
+                tupleArities `shouldBe` [3]
+
+    it "rejects tuple arity that the bytecode format cannot encode" $ do
+        let fields = replicate 256 (Nothing, CLMLIT (LInt 0))
+            funcs = Map.fromList [("tooWide", CLMLam [] (CLMTUPLE fields))]
+        compileCLMModule "test" funcs `shouldBe`
+            Left (TupleArityExceedsBytecodeLimit 256)
 
 -- | VM execution tests.
 vmTests :: Spec
@@ -199,6 +223,21 @@ vmTests = describe "VM execution" $ do
                 vm <- initVM bm
                 result <- runFunction vm 0 []
                 result `shouldBe` Right (intVal 20)
+
+    it "constructs a flat tuple and accesses its third field" $ do
+        let lam = CLMLam []
+                    (CLMFieldAccess ("", 2) (CLMTUPLE
+                        [ (Nothing, CLMLIT (LInt 10))
+                        , (Just "middle", CLMLIT (LInt 20))
+                        , (Nothing, CLMLIT (LInt 42))
+                        ]))
+            funcs = Map.fromList [("third", lam)]
+        case compileCLMModule "test" funcs of
+            Left err -> expectationFailure $ "Compilation failed: " ++ show err
+            Right bm -> do
+                vm <- initVM bm
+                result <- runFunction vm 0 []
+                result `shouldBe` Right (intVal 42)
 
     it "disassembles a function" $ do
         let lam = CLMLam [] (CLMLIT (LInt 42))

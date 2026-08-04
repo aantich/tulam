@@ -6,26 +6,29 @@ This document is an implementation checklist for the semantics in
 [SigmaDesign.md](SigmaDesign.md). It does not define alternative syntax or phase
 ordering. Phase ownership is in [ImplementationPlan.md](ImplementationPlan.md).
 
-The central rule is that dependent types substitute elaborated terms. Existing
-code paths that substitute only inferred types must be replaced before Sigma is
-considered sound.
+The central rules are that dependent types substitute elaborated terms and that
+all products remain canonical n-ary telescopes. Existing code paths that
+substitute only inferred types or fold tuple fields into binary `Sigma` chains
+must be replaced before dependent products are considered sound.
 
 ## 2. Surface AST
 
-The surface already has `Sigma (Maybe Name) Expr Expr`, tuple/record values,
-annotations, and `unpack` syntax. The completed representation must distinguish
-parsed existential abstraction until skolemization/escape checking has occurred.
+The compatibility surface has binary `Sigma`, tuple/record values, annotations,
+and `unpack` syntax. Canonicalization must produce an explicit telescope and
+must distinguish parsed existential abstraction until skolemization/escape
+checking has occurred.
 
 Recommended parsed nodes are conceptually:
 
 ```haskell
-SigmaType (Maybe Binder) Expr Expr
+TelescopeType [Binder]
 ExistsType [Binder] Expr
 Unpack Expr [Binder] Pattern Expr
 ```
 
-An implementation may desugar `ExistsType` to Sigma after recording hidden
-binder scope. It must not desugar `unpack` to an ordinary `let` before checking.
+Binary Sigma syntax canonicalizes to a two-field `TelescopeType`. An
+implementation must not recursively encode larger products as Sigma, and must
+not desugar `unpack` to an ordinary `let` before checking.
 
 Tuple and record construction need no special existential syntax. Expected type
 drives introduction.
@@ -34,8 +37,8 @@ drives introduction.
 
 Replace bare `Maybe Name` dependency metadata in elaborated core with the common
 binder record from [CoreDesign.md](CoreDesign.md): domain, visibility, relevance,
-multiplicity, and source. Surface compatibility patterns may remain temporarily,
-but all new checking uses one binder representation for Pi and Sigma.
+multiplicity, and source. Pi parameter telescopes and product telescopes use the
+same binder representation.
 
 ## 4. Capture-Avoiding Term Substitution
 
@@ -71,13 +74,15 @@ dependency semantics.
 
 ## 6. Formation
 
-To infer `Sigma binder A B`:
+To infer a telescope, process every binder from left to right:
 
-1. infer `A : U(i)`;
-2. extend the context with rigid binder `x:A`;
-3. infer `B : U(j)`;
-4. return `U(max(i,j))`;
-5. record binder relevance from use and annotation.
+1. infer the field type at a universe under all preceding binders;
+2. extend the context with a rigid binder for named fields;
+3. retain the declared field identity and dependency term;
+4. return the maximum field universe;
+5. record each binder's visibility, relevance, multiplicity, and source.
+
+The binary Sigma rule is the two-field instance of this algorithm.
 
 Anonymous `A * B` still checks `B` under no accessible binder.
 
@@ -208,10 +213,10 @@ that map.
 
 ## 15. CLM and Stage-R
 
-Stage-R must represent dependent construction/elimination until checking and
-erasure are complete. CLM may continue to represent retained products as flat
-`CLMCON` fields, but this is an output of telescope erasure, not evidence that no
-typed IR change is needed.
+Stage-R must represent the n-ary telescope and dependent
+construction/elimination until checking and erasure are complete. Runtime CLM
+uses an explicit flat tuple/product node or an equivalently typed flat payload;
+an untyped synthetic constructor tag alone is insufficient layout metadata.
 
 Required call/elaboration information includes:
 
