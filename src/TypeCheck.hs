@@ -7,7 +7,7 @@
 -- No separate Ty/Row types — types ARE expressions (unified architecture).
 module TypeCheck
   ( -- * Type checker state and monad
-    TCState(..), TCEnv(..), TCMode(..), TCError(..), Constraint(..)
+    TCState(..), TCEnv(..), TCMode(..), TCError(..), Constraint(..), LevelConstraint(..)
   , initTCState, emptyTCEnv
     -- * Core operations
   , runTC, freshMeta
@@ -15,18 +15,18 @@ module TypeCheck
     -- * Generic type-expr traversal (Phase 1)
   , mapTypeChildren, foldMapTypeChildren
     -- * Unification & Subtyping
-  , unify, applySubst, subtype
+  , unify, definitionallyEqual, applySubst, subtype
     -- * Bidirectional checking
   , infer, check
     -- * Polymorphism
-  , instantiate, generalize, substTyVar
+  , instantiate, generalize, substTyVar, freeTermNames
     -- * Internal helpers (for testing)
   , tcBind, tcPure, tcWarn, tcWarnOrFail, tcHardWarn, tcTry, tcLocal, tcWithContext, tcFail, tcModify, withCompilerEnv
   , checkTopLevel, buildTCEnvFromEnvironment, inferLambda, inferLamType
   , resolveConstraints, showTCError, showExprBrief, showTy, showRow
   , tyToName, freeMetas, replaceMeta, occursIn
   , rowExtract  -- T2.9: exported for tests
-  , subtype, freshLevelName  -- T2.7: exported for tests
+  , freshLevelName, solveLevelConstraints, normalizeLevel
     -- * Type-level normalization
   , normalizeTy, clmToExpr, isConcreteTy, lambdaToCLMLam, exprToCLMTC
   , bind
@@ -64,7 +64,7 @@ import qualified ElabMetadata as EM
 import ElabCore
 import ElabObligation
 import CLM (CLMExpr(..), CLMLam(..), CLMPatternCheck(..), evalCLMPure, inferTypePure)
-import Logs
+import Logs hiding (mkLogPayload)
 
 import Control.Monad (when, unless, zipWithM_, forM_, forM, foldM)
 import Control.Monad.Trans.State.Strict (get, put, modify)
@@ -72,8 +72,12 @@ import Control.Monad.IO.Class (liftIO)
 import Data.HashMap.Strict as Map
 import qualified Data.IntSet as IntSet
 import qualified Data.Set as Set
-import Data.List (intercalate, nub)
+import Data.List (intercalate, nub, sortOn, isPrefixOf, isSuffixOf)
 import qualified Data.Maybe as Maybe
+
+mkLogPayload :: SourceInfo -> String -> LogPayload
+mkLogPayload origin body = mkDiagnostic "TLC-TYPE-0001" stageTypeCheck
+  SeverityError StaticDiagnostic origin "type checking failed" body
 
 -- ============================================================================
 -- Type Checker State & Monad
@@ -100,9 +104,14 @@ data Constraint
   | CEffect Name                   -- ^ Effect requirement: this function needs effect E (e.g. CEffect "Console")
   deriving (Show)
 
+-- | Constraints over universe levels are kept separate from term/type
+-- metavariables. Equality is symmetric conversion; 'LevelAtMost' is directed
+-- cumulativity and must never be discharged by ordinary unification.
 data TCState = TCState
   { nextMeta      :: !Int                       -- ^ Fresh metavariable counter
   , nextLevel     :: !Int                       -- ^ T2.7: Fresh level-variable counter
+  , levelSubstitution :: HashMap Name Level     -- ^ Solved universe-level variables
+  , levelConstraints :: [LevelConstraint]       -- ^ Residual symbolic level constraints
   , substitution  :: HashMap Int Expr           -- ^ Unified substitution (type vars AND row vars)
   , constraints   :: [Constraint]               -- ^ Deferred constraints
   , witnessMap    :: HashMap Name SemanticWitness -- ^ Selected semantic witnesses by method name
@@ -122,6 +131,8 @@ initTCState :: TCMode -> TCState
 initTCState mode = TCState
   { nextMeta      = 0
   , nextLevel     = 0
+  , levelSubstitution = Map.empty
+  , levelConstraints = []
   , substitution  = Map.empty
   , constraints   = []
   , witnessMap    = Map.empty
@@ -137,6 +148,209 @@ freshLevelName :: TC Name
 freshLevelName env st =
   let n = nextLevel st
   in Right ("ℓ" ++ show n, st { nextLevel = n + 1 })
+
+-- | Canonical max-of-atoms form. Successor distributes over max, duplicate
+-- atoms retain the largest offset, and ordering is stable for conversion.
+normalizeLevel :: Level -> Level
+normalizeLevel level =
+  let atoms = Map.toList (Map.fromListWith max (levelAtomList level))
+      hasVars = Prelude.any (maybe False (const True) . fst) atoms
+      useful = if hasVars
+               then Prelude.filter (\(base, offset) -> base /= Nothing || offset /= 0) atoms
+               else atoms
+      ordered = Data.List.sortOn (maybe "" id . fst) useful
+  in case Prelude.map atomLevel ordered of
+      [] -> LConst 0
+      (x:xs) -> Prelude.foldl LMax x xs
+  where
+    atomLevel (Nothing, offset) = LConst offset
+    atomLevel (Just n, offset) = Prelude.iterate LSucc (LVar n) !! offset
+
+levelAtomList :: Level -> [(Maybe Name, Int)]
+levelAtomList (LConst n) = [(Nothing, max 0 n)]
+levelAtomList (LVar n) = [(Just n, 0)]
+levelAtomList (LSucc l) = [(base, offset + 1) | (base, offset) <- levelAtomList l]
+levelAtomList (LMax a b) = levelAtomList a ++ levelAtomList b
+
+applyLevelSubstitution :: HashMap Name Level -> Level -> Level
+applyLevelSubstitution subst = normalizeLevel . go
+  where
+    go (LVar n) = case Map.lookup n subst of
+      Just l -> go l
+      Nothing -> LVar n
+    go (LSucc l) = LSucc (go l)
+    go (LMax a b) = LMax (go a) (go b)
+    go l = l
+
+levelOccurs :: Name -> Level -> Bool
+levelOccurs n (LVar m) = n == m
+levelOccurs n (LSucc l) = levelOccurs n l
+levelOccurs n (LMax a b) = levelOccurs n a || levelOccurs n b
+levelOccurs _ _ = False
+
+applyLevelConstraintSubst :: HashMap Name Level -> LevelConstraint -> LevelConstraint
+applyLevelConstraintSubst subst (LevelEqual a b) =
+  LevelEqual (applyLevelSubstitution subst a) (applyLevelSubstitution subst b)
+applyLevelConstraintSubst subst (LevelAtMost a b) =
+  LevelAtMost (applyLevelSubstitution subst a) (applyLevelSubstitution subst b)
+
+-- | Normalize and solve universe constraints. Constraints that genuinely
+-- depend on generalized variables are retained as scheme obligations; concrete
+-- contradictions, successor inversions, max-left inequalities, cycles, and
+-- incompatible lower/upper bounds are rejected here.
+solveLevelConstraints
+  :: HashMap Name Level
+  -> [LevelConstraint]
+  -> Either String (HashMap Name Level, [LevelConstraint])
+solveLevelConstraints subst0 constraints0 = go subst0 constraints0 []
+  where
+    go subst [] residual =
+      let residual' = Data.List.nub (Prelude.map (applyLevelConstraintSubst subst) (reverse residual))
+      in validateBounds residual' >> Right (subst, residual')
+    go subst (constraint:rest) residual =
+      case applyLevelConstraintSubst subst constraint of
+        LevelEqual a0 b0 ->
+          let a = normalizeLevel a0
+              b = normalizeLevel b0
+          in if a == b then go subst rest residual else
+          case (a, b) of
+            (LConst _, LConst _) -> Left (inconsistent "=" a b)
+            (LSucc x, LSucc y) -> go subst (LevelEqual x y : rest) residual
+            (LSucc x, LConst n)
+              | n > 0 -> go subst (LevelEqual x (LConst (n - 1)) : rest) residual
+              | otherwise -> Left (inconsistent "=" a b)
+            (LConst n, LSucc y)
+              | n > 0 -> go subst (LevelEqual (LConst (n - 1)) y : rest) residual
+              | otherwise -> Left (inconsistent "=" a b)
+            _ -> case equalityBinding a b of
+              Just (n, rhs)
+                | levelOccurs n rhs ->
+                    case selfMaxBounds n rhs of
+                      Just bounds -> go subst (bounds ++ rest) residual
+                      Nothing -> Left ("cyclic universe-level equation: "
+                                       ++ n ++ " = " ++ showLevel rhs)
+                | otherwise ->
+                    let one = Map.singleton n rhs
+                        subst' = Map.insert n rhs (Map.map (applyLevelSubstitution one) subst)
+                        pending = Prelude.map (applyLevelConstraintSubst one) (rest ++ reverse residual)
+                    in go subst' pending []
+              Nothing ->
+                -- Equality is represented canonically as both directed bounds.
+                go subst (LevelAtMost a b : LevelAtMost b a : rest) residual
+        LevelAtMost a0 b0 ->
+          let a = normalizeLevel a0
+              b = normalizeLevel b0
+          in if a == b then go subst rest residual else
+          case (a, b) of
+            (LConst x, LConst y)
+              | x <= y -> go subst rest residual
+              | otherwise -> Left (inconsistent "<=" a b)
+            (LMax x y, rhs) ->
+              go subst (LevelAtMost x rhs : LevelAtMost y rhs : rest) residual
+            (LSucc x, LSucc y) -> go subst (LevelAtMost x y : rest) residual
+            (LSucc x, LConst n)
+              | n > 0 -> go subst (LevelAtMost x (LConst (n - 1)) : rest) residual
+              | otherwise -> Left (inconsistent "<=" a b)
+            (LConst n, LSucc y)
+              | n == 0 -> go subst rest residual
+              | otherwise -> go subst (LevelAtMost (LConst (n - 1)) y : rest) residual
+            _ | Just (Just x, xo) <- atomicLevel a
+              , Just (Just y, yo) <- atomicLevel b
+              , x == y ->
+                if xo <= yo then go subst rest residual
+                else Left (inconsistent "<=" a b)
+            _ -> case levelLeq a b of
+              Just True -> go subst rest residual
+              Just False -> Left (inconsistent "<=" a b)
+              Nothing -> go subst rest (LevelAtMost a b : residual)
+
+    equalityBinding (LVar n) rhs = Just (n, rhs)
+    equalityBinding lhs (LVar n) = Just (n, lhs)
+    equalityBinding _ _ = Nothing
+
+    selfMaxBounds n rhs =
+      let atoms = Map.toList (Map.fromListWith max (levelAtomList rhs))
+      in case Map.lookup (Just n) (Map.fromList atoms) of
+          Just 0 -> Just
+            [LevelAtMost (atomToLevel atom) (LVar n) | atom@(base, _) <- atoms, base /= Just n]
+          _ -> Nothing
+
+    atomToLevel (Nothing, offset) = LConst offset
+    atomToLevel (Just n, offset) = Prelude.iterate LSucc (LVar n) !! offset
+
+    inconsistent relation a b = "universe-level inconsistency: " ++ showLevel a
+      ++ " " ++ relation ++ " " ++ showLevel b ++ " cannot hold"
+
+    validateBounds constraints' =
+      let lowers = Map.fromListWith max
+            [ (n, max 0 (c - offset))
+            | LevelAtMost (LConst c) rhs <- constraints'
+            , Just (n, offset) <- [variableAtom rhs]
+            ]
+          uppers = Map.fromListWith min
+            [ (n, c - offset)
+            | LevelAtMost lhs (LConst c) <- constraints'
+            , Just (n, offset) <- [variableAtom lhs]
+            ]
+          impossible =
+            [ (n, lo, hi)
+            | (n, lo) <- Map.toList lowers
+            , Just hi <- [Map.lookup n uppers]
+            , hi < 0 || lo > hi
+            ]
+      in case impossible of
+          ((n, lo, hi):_) -> Left ("universe-level inconsistency: " ++ n
+            ++ " must be at least " ++ show lo ++ " and at most " ++ show hi)
+          [] -> validateDifferenceCycles constraints'
+
+    -- Atomic level inequalities are ordinary difference constraints. A
+    -- negative cycle is precisely an impossible successor cycle.
+    validateDifferenceCycles constraints' =
+      let edges =
+            [ (rhsBase, lhsBase, rhsOffset - lhsOffset)
+            | LevelAtMost lhs rhs <- constraints'
+            , Just (lhsBase, lhsOffset) <- [atomicLevel lhs]
+            , Just (rhsBase, rhsOffset) <- [atomicLevel rhs]
+            ]
+          variables = Data.List.nub
+            ([base | (from, to, _) <- edges, base <- [from, to]] ++ [Nothing])
+          nonnegative = [(Just n, Nothing, 0) | Just n <- variables]
+          allEdges = edges ++ nonnegative
+          initial = Map.fromList [(node, 0 :: Int) | node <- variables]
+          relax distances (from, to, weight) =
+            let fromDistance = Maybe.fromMaybe 0 (Map.lookup from distances)
+                toDistance = Maybe.fromMaybe 0 (Map.lookup to distances)
+                candidate = fromDistance + weight
+            in if candidate < toDistance
+               then Map.insert to candidate distances
+               else distances
+          rounds = Prelude.length variables
+          beforeLast = Prelude.iterate (\d -> Prelude.foldl relax d allEdges) initial !! rounds
+          afterLast = Prelude.foldl relax beforeLast allEdges
+      in if afterLast /= beforeLast
+         then Left "universe-level inconsistency: successor constraints contain a positive cycle"
+         else Right ()
+
+    variableAtom (LVar n) = Just (n, 0)
+    variableAtom (LSucc l) = do
+      (n, offset) <- variableAtom l
+      Just (n, offset + 1)
+    variableAtom _ = Nothing
+
+    atomicLevel level = case Map.toList (Map.fromListWith max (levelAtomList level)) of
+      [atom] -> Just atom
+      _ -> Nothing
+
+recordLevelConstraint :: LevelConstraint -> TC ()
+recordLevelConstraint constraint =
+  tcGet `tcBind` \st ->
+    case solveLevelConstraints (levelSubstitution st)
+           (constraint : levelConstraints st) of
+      Left message -> tcFail (OtherError message)
+      Right (subst, residual) -> tcPut st
+        { levelSubstitution = subst
+        , levelConstraints = residual
+        }
 
 emptyTCEnv :: TCEnv
 emptyTCEnv = TCEnv
@@ -338,6 +552,12 @@ normalizeTypeExpr (PatternGuard _ _) = freshMeta
 normalizeTypeExpr (RecFieldAccess _ _) = freshMeta
 normalizeTypeExpr (Repr _ _ _ _ _) = freshMeta
 normalizeTypeExpr (ReprCast _ _) = freshMeta
+normalizeTypeExpr (SubtypeCoerce e fromTy toTy) =
+  normalizeTypeExpr fromTy `tcBind` \fromTy' ->
+    normalizeTypeExpr toTy `tcBind` \toTy' ->
+      tcPure (SubtypeCoerce e fromTy' toTy')
+normalizeTypeExpr (LevelConstrained cs ty) =
+  normalizeTypeExpr ty `tcBind` \ty' -> tcPure (LevelConstrained cs ty')
 normalizeTypeExpr (Law _ _) = freshMeta
 normalizeTypeExpr (PropEq _ _) = freshMeta
 normalizeTypeExpr (Implies _ _) = freshMeta
@@ -387,6 +607,8 @@ mapTypeChildren f (Typed e t)         = Typed (f e) (f t)
 mapTypeChildren f (ArrayLit exprs)    = ArrayLit (Prelude.map f exprs)
 mapTypeChildren f (Implicit e)        = Implicit (f e)
 mapTypeChildren f (RecordType fs o)   = RecordType (Prelude.map (\(n, e) -> (n, f e)) fs) o
+mapTypeChildren f (SubtypeCoerce e fromTy toTy) = SubtypeCoerce (f e) (f fromTy) (f toTy)
+mapTypeChildren f (LevelConstrained cs e) = LevelConstrained cs (f e)
 mapTypeChildren _ e                   = e  -- all other Expr forms are non-type atoms for our purposes
 
 -- | Accumulation variant: fold a monoid over all immediate type-relevant children.
@@ -408,6 +630,8 @@ foldMapTypeChildren f (Typed e t)         = f e <> f t
 foldMapTypeChildren f (ArrayLit exprs)    = mconcat (Prelude.map f exprs)
 foldMapTypeChildren f (Implicit e)        = f e
 foldMapTypeChildren f (RecordType fs _)   = mconcat (Prelude.map (f . snd) fs)
+foldMapTypeChildren f (SubtypeCoerce e fromTy toTy) = f e <> f fromTy <> f toTy
+foldMapTypeChildren f (LevelConstrained _ e) = f e
 foldMapTypeChildren _ _                   = mempty
 
 -- ============================================================================
@@ -427,6 +651,8 @@ applySubst (Meta v) =
           _ -> tcModify (\s -> s { substitution = Map.insert v resolved (substitution s) })
                `tcBind` \_ -> tcPure resolved
       Nothing -> tcPure (Meta v)
+applySubst (U l) =
+  tcGet `tcBind` \st -> tcPure (U (applyLevelSubstitution (levelSubstitution st) l))
 applySubst e = applySubstChildren e
   where
     applySubstChildren (App c args) =
@@ -467,6 +693,16 @@ applySubst e = applySubstChildren e
     applySubstChildren (RecordType fields isOpen) =
       tcMapM (\(n, e') -> applySubst e' `tcBind` \e'' -> tcPure (n, e'')) fields `tcBind` \fields' ->
         tcPure (RecordType fields' isOpen)
+    applySubstChildren (SubtypeCoerce e' fromTy toTy) =
+      applySubst e' `tcBind` \e'' ->
+        applySubst fromTy `tcBind` \fromTy' ->
+          applySubst toTy `tcBind` \toTy' ->
+            tcPure (SubtypeCoerce e'' fromTy' toTy')
+    applySubstChildren (LevelConstrained cs ty) =
+      tcGet `tcBind` \st ->
+        applySubst ty `tcBind` \ty' ->
+          tcPure (LevelConstrained
+            (Prelude.map (applyLevelConstraintSubst (levelSubstitution st)) cs) ty')
     applySubstChildren other = tcPure other  -- Id, U, Lit, RowEmpty, UNDEFINED, etc.
 
 -- ============================================================================
@@ -504,12 +740,17 @@ typeChildren (Typed e t)         = [e, t]
 typeChildren (ArrayLit exprs)    = exprs
 typeChildren (Implicit e)        = [e]
 typeChildren (RecordType fs _)   = Prelude.map snd fs
+typeChildren (SubtypeCoerce e fromTy toTy) = [e, fromTy, toTy]
+typeChildren (LevelConstrained _ e) = [e]
 typeChildren _                   = []  -- Meta, Id, U, Lit, RowEmpty, UNDEFINED, etc.
 
--- | Unify two types. Tries standard unification first; if that fails,
--- normalizes both sides (evaluating type-level functions) and retries.
+-- | Unification uses the same conversion engine as explicit definitional
+-- equality. It never consults nominal subtyping.
 unify :: Expr -> Expr -> TC ()
-unify t1 t2
+unify = unifyWithConversion
+
+unifyWithConversion :: Expr -> Expr -> TC ()
+unifyWithConversion t1 t2
   | t1 == t2  = tcPure ()  -- structural equality short-circuit
   | otherwise =
   applySubst t1 `tcBind` \t1' ->
@@ -519,12 +760,18 @@ unify t1 t2
           Right _ -> tcPure ()
           Left origErrs ->
             withCompilerEnv (tcFails origErrs) (\env ->
-              let t1n = normalizeTy env t1'
-                  t2n = normalizeTy env t2'
+              let t1n = normalizeTyWHNF env t1'
+                  t2n = normalizeTyWHNF env t2'
               in tcTryE (unify' t1n t2n) `tcBind` \r2 ->
                    case r2 of
                      Right _ -> tcPure ()
                      Left _  -> tcFails origErrs)  -- normalization didn't help, re-raise original error
+
+-- | Conversion checking is deliberately a separate API from nominal
+-- subtyping. It may solve inference metavariables through 'unify', but it never
+-- consults the class hierarchy or accepts a runtime coercion.
+definitionallyEqual :: Expr -> Expr -> TC ()
+definitionallyEqual = unifyWithConversion
 
 -- | Shared helper for Pi/Sigma unification (Phase 1: unifyBinder).
 -- Uses "#$sk_" prefix for Skolem variables — # and $ cannot appear in user identifiers (Phase 2A).
@@ -533,7 +780,11 @@ unifyBinder mn1 a1 r1 mn2 a2 r2 =
   unify a1 a2 `tcBind` \_ ->
   case (mn1, mn2) of
     (Just n1, Just n2) | n1 /= n2 ->
-      tcGet `tcBind` \st ->
+      if isLevelDomain a1 && isLevelDomain a2
+      then freshLevelName `tcBind` \fresh ->
+        let rigidLevel = U (LVar fresh)
+        in unify (substTyVar n1 rigidLevel r1) (substTyVar n2 rigidLevel r2)
+      else tcGet `tcBind` \st ->
         let freshName = "#$sk_" ++ show (nextMeta st)
             rigid = Id freshName
         in tcModify (\s -> s { nextMeta = nextMeta s + 1 }) `tcBind` \_ ->
@@ -546,17 +797,40 @@ unify' t (Meta v) = bind v t
 unify' (Id a) (Id b) | a == b = tcPure ()
 unify' (U l1) (U l2) = case levelEq l1 l2 of
   Just True -> tcPure ()
+  Nothing -> recordLevelConstraint (LevelEqual l1 l2)
   -- Cumulativity (U n <= U m) is handled in subtype', not here.
   -- Unification requires exact equality of universe levels.
-  _ -> tcFail (Mismatch (U l1) (U l2))
+  Just False -> tcFail (OtherError $ "universe-level inconsistency: "
+    ++ showLevel l1 ++ " = " ++ showLevel l2 ++ " cannot hold")
 -- Pi/Sigma unification uses shared helper (Phase 1: unifyBinder)
 unify' (Pi mn1 a1 r1) (Pi mn2 a2 r2) = unifyBinder mn1 a1 r1 mn2 a2 r2
 unify' (Sigma mn1 a1 r1) (Sigma mn2 a2 r2) = unifyBinder mn1 a1 r1 mn2 a2 r2
 unify' (Lit l1) (Lit l2) | l1 == l2 = tcPure ()
+-- Parsed/runtime constructors and normalized type-level constructors use two
+-- equivalent representations. Conversion compares their tags and fields.
+unify' (ConTuple (ConsTag n1 _) as1) (ConTuple (ConsTag n2 _) as2)
+  | n1 == n2 && Prelude.length as1 == Prelude.length as2 =
+      tcMapM_ (\(a, b) -> unify a b) (Prelude.zip as1 as2)
+unify' (ConTuple (ConsTag n _) as) (App (Id n') as')
+  | n == n' && Prelude.length as == Prelude.length as' =
+      tcMapM_ (\(a, b) -> unify a b) (Prelude.zip as as')
+unify' (App (Id n) as) (ConTuple (ConsTag n' _) as')
+  | n == n' && Prelude.length as == Prelude.length as' =
+      tcMapM_ (\(a, b) -> unify a b) (Prelude.zip as as')
+unify' (ConTuple (ConsTag n _) []) (Id n') | n == n' = tcPure ()
+unify' (Id n) (ConTuple (ConsTag n' _) []) | n == n' = tcPure ()
 unify' (App f1 as1) (App f2 as2)
   | Prelude.length as1 == Prelude.length as2 =
       unify f1 f2 `tcBind` \_ ->
         tcMapM_ (\(a, b) -> unify a b) (Prelude.zip as1 as2)
+unify' (SubtypeCoerce e1 from1 to1) (SubtypeCoerce e2 from2 to2) =
+  unify from1 from2 `tcBind` \_ ->
+    unify to1 to2 `tcBind` \_ ->
+      unify e1 e2
+unify' (LevelConstrained cs1 t1) t2 =
+  tcMapM_ recordLevelConstraint cs1 `tcBind` \_ -> unify t1 t2
+unify' t1 (LevelConstrained cs2 t2) =
+  tcMapM_ recordLevelConstraint cs2 `tcBind` \_ -> unify t1 t2
 -- Row unification (Remy-style) — merged into unify'
 unify' (RowExtend l1 t1 r1) row2 =
   rowExtract l1 row2 `tcBind` \(t2, r2') ->
@@ -619,10 +893,11 @@ expandNominalToRow typeName env =
 
 -- | Check if t1 is a subtype of t2 (t1 <: t2).
 subtype :: Expr -> Expr -> TC ()
+subtype (U l1) (U l2) = subtype' (U l1) (U l2)
 subtype t1 t2 =
   applySubst t1 `tcBind` \t1' ->
     applySubst t2 `tcBind` \t2' ->
-      tcTry (unify t1' t2') `tcBind` \result ->
+      tcTry (definitionallyEqual t1' t2') `tcBind` \result ->
         case result of
           Just _  -> tcPure ()
           Nothing -> subtype' t1' t2'
@@ -645,8 +920,26 @@ subtype' (App (Id a) as1) (App (Id b) as2)
 subtype' (Id "Level") (Id "Level") = tcPure ()
 subtype' (U l1) (U l2) = case levelLeq l1 l2 of
   Just True -> tcPure ()
-  _ -> tcFail (SubtypeMismatch (U l1) (U l2))
+  Nothing -> recordLevelConstraint (LevelAtMost l1 l2)
+  Just False -> tcFail (OtherError $ "universe-level inconsistency: "
+    ++ showLevel l1 ++ " <= " ++ showLevel l2 ++ " cannot hold")
 subtype' t1 t2 = tcFail (SubtypeMismatch t1 t2)
+
+-- | Validate the checked OOP downcast operation. The target must be the same
+-- nominal class or a subclass of the source's static class.
+checkDowncastTypes :: Expr -> Expr -> TC ()
+checkDowncastTypes sourceTy targetTy =
+  withCompilerEnv
+    (tcFail (OtherError "downcast requires class metadata"))
+    (\cenv ->
+      let sourceName = extractTypeName sourceTy
+          targetName = extractTypeName targetTy
+          sourceKnown = Map.member sourceName (classDecls cenv)
+          targetKnown = Map.member targetName (classDecls cenv)
+      in if sourceKnown && targetKnown && isSubclassOf targetName sourceName cenv
+         then tcPure ()
+         else tcFail (OtherError $ "Invalid class downcast from " ++ showTy sourceTy
+                    ++ " to " ++ showTy targetTy))
 
 -- ============================================================================
 -- Polymorphism: Instantiation & Generalization
@@ -656,11 +949,21 @@ subtype' t1 t2 = tcFail (SubtypeMismatch t1 t2)
 -- Handles any universe level (Type, Type1, Type2, ...), not just Type.
 -- Phase 2C: also recognizes Id "Type", Id "Type1" etc. as universe-like domains.
 instantiate :: Expr -> TC Expr
+instantiate (Pi (Just levelName) dom bodyTy)
+  | isLevelDomain dom =
+    freshLevelName `tcBind` \freshName ->
+      instantiate (substTyVar levelName (U (LVar freshName)) bodyTy)
 instantiate (Pi (Just a) dom bodyTy)
   | isUniverseLike dom =
     freshMeta `tcBind` \freshVar ->
       instantiate (substTyVar a freshVar bodyTy)
+instantiate (LevelConstrained cs ty) =
+  tcMapM_ recordLevelConstraint cs `tcBind` \_ -> instantiate ty
 instantiate ty = tcPure ty
+
+isLevelDomain :: Expr -> Bool
+isLevelDomain (Id "Level") = True
+isLevelDomain _ = False
 
 -- | Instantiate free lowercase type variable Ids with fresh metas.
 -- Used for constructor types (which use rigid type names from the type definition).
@@ -688,27 +991,72 @@ isUniverseLike (Id "Type1") = True
 isUniverseLike (Id "Type2") = True
 isUniverseLike _ = False
 
--- | Substitute a named type variable with an Expr throughout a type.
--- Special cases for: Id match, Pi/Sigma shadowing, U level substitution.
--- Falls through to mapTypeChildren for all other structural recursion (Phase 1).
+-- | Substitute a term or type expression for a named variable. Pi and Sigma
+-- binders are alpha-renamed when necessary, so dependent application cannot
+-- capture free variables from the accepted argument term.
 substTyVar :: Name -> Expr -> Expr -> Expr
 substTyVar n r = go
   where
     go (Id m) | n == m = r
-    go (Pi mn a b)
-      | mn == Just n = Pi mn (go a) b  -- shadowed in body
-      | otherwise    = Pi mn (go a) (go b)
-    go (Sigma mn a b)
-      | mn == Just n = Sigma mn (go a) b  -- shadowed in body
-      | otherwise    = Sigma mn (go a) (go b)
+    go (Pi mn a b) = substBinder Pi mn a b
+    go (Sigma mn a b) = substBinder Sigma mn a b
     go (U l) = U (substLevel n (exprToLevel r) l)
+    go (LevelConstrained cs ty) =
+      LevelConstrained (Prelude.map substConstraint cs) (go ty)
     go e = mapTypeChildren go e
+
+    substConstraint (LevelEqual a b) =
+      LevelEqual (substLevel n (exprToLevel r) a) (substLevel n (exprToLevel r) b)
+    substConstraint (LevelAtMost a b) =
+      LevelAtMost (substLevel n (exprToLevel r) a) (substLevel n (exprToLevel r) b)
+
+    substBinder ctor mn a b =
+      let a' = go a
+      in case mn of
+          Just bound
+            | bound == n -> ctor mn a' b
+            | Set.member bound replacementFree ->
+                let used = replacementFree `Set.union` freeTermNamesSet b `Set.union` Set.singleton n
+                    fresh = freshBinderName bound used
+                    renamedBody = substTyVar bound (Id fresh) b
+                in ctor (Just fresh) a' (go renamedBody)
+          _ -> ctor mn a' (go b)
+
+    replacementFree = freeTermNamesSet r
     -- Phase 2D fix: handle Id "Type" / Id "Type1" in level conversion
     exprToLevel (U l') = l'
     exprToLevel (Id "Type") = LConst 0
     exprToLevel (Id "Type1") = LConst 1
     exprToLevel (Id "Type2") = LConst 2
     exprToLevel _ = LConst 0  -- conservative fallback
+
+-- | Free term/type names in the unified expression representation. This is
+-- deliberately broader than freeRigidVars: capture avoidance must account for
+-- ordinary value variables as well as lowercase type variables.
+freeTermNames :: Expr -> [Name]
+freeTermNames = Set.toList . freeTermNamesSet
+
+freeTermNamesSet :: Expr -> Set.Set Name
+freeTermNamesSet (Id name') = Set.singleton name'
+freeTermNamesSet (Pi (Just bound) a b) =
+  freeTermNamesSet a `Set.union` Set.delete bound (freeTermNamesSet b)
+freeTermNamesSet (Sigma (Just bound) a b) =
+  freeTermNamesSet a `Set.union` Set.delete bound (freeTermNamesSet b)
+freeTermNamesSet (RecFieldAccess _ e) = freeTermNamesSet e
+freeTermNamesSet (ReprCast e t) = freeTermNamesSet e `Set.union` freeTermNamesSet t
+freeTermNamesSet (SubtypeCoerce e fromTy toTy) =
+  freeTermNamesSet e `Set.union` freeTermNamesSet fromTy `Set.union` freeTermNamesSet toTy
+freeTermNamesSet (LevelConstrained _ e) = freeTermNamesSet e
+freeTermNamesSet (Lit (LList es)) = Set.unions (Prelude.map freeTermNamesSet es)
+freeTermNamesSet (Lit (LVec es)) = Set.unions (Prelude.map freeTermNamesSet es)
+freeTermNamesSet (Lit (LNTuple fields)) = Set.unions (Prelude.map (freeTermNamesSet . snd) fields)
+freeTermNamesSet e = Set.unions (Prelude.map freeTermNamesSet (typeChildren e))
+
+freshBinderName :: Name -> Set.Set Name -> Name
+freshBinderName base used = Prelude.head
+  [candidate i | i <- [(0 :: Int)..], Set.notMember (candidate i) used]
+  where
+    candidate i = base ++ "$" ++ show i
 
 -- | Generalize a type by quantifying over free metavariables
 -- that are not bound in the environment.
@@ -717,6 +1065,7 @@ generalize :: Expr -> TC Expr
 generalize ty =
   applySubst ty `tcBind` \ty' ->
     tcAsk `tcBind` \env ->
+      tcGet `tcBind` \st ->
       let freeVars = nub (freeMetas ty')
           envVars = freeEnvVars env
           genVars = Prelude.filter (`Prelude.notElem` envVars) freeVars
@@ -724,10 +1073,45 @@ generalize ty =
           appHeadMetas = collectAppHeadMetas ty'
           metaKind v = if IntSet.member v appHeadMetas then U (LConst 1) else U (LConst 0)
           names = Prelude.zipWith (\v i -> (v, "t" ++ show i)) genVars [(0::Int)..]
-      in if Prelude.null genVars
-         then tcPure ty'
-         else let substed = Prelude.foldl (\t (v, nm) -> replaceMeta v (Id nm) t) ty' names
-              in tcPure (Prelude.foldr (\(v, nm) t -> Pi (Just nm) (metaKind v) t) substed names)
+          substed = Prelude.foldl (\t (v, nm) -> replaceMeta v (Id nm) t) ty' names
+          envLevels = Set.unions (Prelude.map freeLevelVars (Map.elems (varTypes env)))
+          allLevelConstraints = levelConstraints st
+          levelVars = Set.toList
+            ((freeLevelVars substed `Set.union`
+              Set.unions (Prelude.map levelConstraintVars allLevelConstraints))
+             `Set.difference` envLevels)
+          generalizedSet = Set.fromList levelVars
+          isGeneralized c = not (Set.null (levelConstraintVars c `Set.intersection` generalizedSet))
+          generalizedConstraints = Prelude.filter isGeneralized allLevelConstraints
+          remainingConstraints = Prelude.filter (not . isGeneralized) allLevelConstraints
+          constrained = if Prelude.null generalizedConstraints
+                        then substed
+                        else LevelConstrained generalizedConstraints substed
+          withTypes = Prelude.foldr (\(v, nm) t -> Pi (Just nm) (metaKind v) t) constrained names
+          withLevels = Prelude.foldr (\levelName t -> Pi (Just levelName) (Id "Level") t)
+                            withTypes levelVars
+      in tcPut st { levelConstraints = remainingConstraints } `tcBind` \_ ->
+           tcPure withLevels
+
+freeLevelVars :: Expr -> Set.Set Name
+freeLevelVars (U l) = levelVars l
+freeLevelVars (Pi (Just n) dom bodyTy)
+  | isLevelDomain dom = freeLevelVars dom `Set.union` Set.delete n (freeLevelVars bodyTy)
+freeLevelVars (Pi _ a b) = freeLevelVars a `Set.union` freeLevelVars b
+freeLevelVars (Sigma _ a b) = freeLevelVars a `Set.union` freeLevelVars b
+freeLevelVars (LevelConstrained cs ty) =
+  Set.unions (freeLevelVars ty : Prelude.map levelConstraintVars cs)
+freeLevelVars e = Set.unions (Prelude.map freeLevelVars (typeChildren e))
+
+levelConstraintVars :: LevelConstraint -> Set.Set Name
+levelConstraintVars (LevelEqual a b) = levelVars a `Set.union` levelVars b
+levelConstraintVars (LevelAtMost a b) = levelVars a `Set.union` levelVars b
+
+levelVars :: Level -> Set.Set Name
+levelVars (LVar n) = Set.singleton n
+levelVars (LSucc l) = levelVars l
+levelVars (LMax a b) = levelVars a `Set.union` levelVars b
+levelVars _ = Set.empty
 
 -- | T1.3: Generalize residual metavariables across a Lambda's types (params,
 -- return, body) into fresh rigid type variables. Each unique meta becomes a
@@ -965,59 +1349,103 @@ normalizeTyTC ty =
   applySubst ty `tcBind` \ty' ->
     withCompilerEnv (tcPure ty') (\env -> tcPure (normalizeTy env ty'))
 
--- | Normalize a type expression by evaluating type-level function applications.
+-- | Normalize a type expression with controlled declaration transparency.
+-- Beta reduction is always available. Named iota/unfolding is restricted to
+-- declarations admitted by the termination/purity pass.
 normalizeTy :: Environment -> Expr -> Expr
-normalizeTy env = go
+normalizeTy env = normalForm
   where
-    go (App (Id name) args) =
-        let args' = Prelude.map go args
-        in tryReduce name args'
-    go (Pi mn a b)    = Pi mn (go a) (go b)
-    go (Sigma (Just n) a b) =
-        let a' = go a
-        in if isConcreteTy a'
-           then Sigma (Just n) a' (go (substTyVar n a' b))
-           else Sigma (Just n) a' (go b)
-    go (Sigma Nothing a b) = Sigma Nothing (go a) (go b)
-    go (App f args)   = App (go f) (Prelude.map go args)
-    go (RowExtend l t r) = RowExtend l (go t) (go r)
-    go (EffType row t) = EffType (go row) (go t)
-    go t = t  -- Meta, Id, U, Lit, RowEmpty — already normal forms
+    normalForm expr =
+      let headNormal = normalizeTyWHNF env expr
+      in case headNormal of
+          App f args ->
+            let rebuilt = App (normalForm f) (Prelude.map normalForm args)
+                reduced = normalizeTyWHNF env rebuilt
+            in if reduced == rebuilt then rebuilt else normalForm reduced
+          Pi mn a b -> Pi mn (normalForm a) (normalForm b)
+          Sigma mn a b -> Sigma mn (normalForm a) (normalForm b)
+          RowExtend l t r -> RowExtend l (normalForm t) (normalForm r)
+          EffType row t -> EffType (normalForm row) (normalForm t)
+          SubtypeCoerce e fromTy toTy ->
+            SubtypeCoerce (normalForm e) (normalForm fromTy) (normalForm toTy)
+          LevelConstrained cs ty -> LevelConstrained cs (normalForm ty)
+          other -> other
+
+-- | Weak-head normalization used by conversion. Child types are forced only
+-- when structural comparison demands them through recursive unification.
+normalizeTyWHNF :: Environment -> Expr -> Expr
+normalizeTyWHNF env = loop (128 :: Int)
+  where
+    loop 0 expr = expr
+    loop fuel expr = case expr of
+      Typed e _ -> loop (fuel - 1) e
+      App (Function lam) args ->
+        case betaApply lam args of
+          Just reduced | reduced /= expr -> loop (fuel - 1) reduced
+          _ -> expr
+      App (Id name) args ->
+        let reduced = tryReduce name args
+        in if reduced == expr then expr else loop (fuel - 1) reduced
+      _ -> expr
+
+    betaApply lam args
+      | Prelude.length args < Prelude.length (params lam) = Nothing
+      | otherwise =
+          let (accepted, rest) = Prelude.splitAt (Prelude.length (params lam)) args
+              reduced = Prelude.foldl
+                (\acc (param, arg) -> substTyVar (Surface.name param) arg acc)
+                (body lam) (Prelude.zip (params lam) accepted)
+          in Just (if Prelude.null rest then reduced else App reduced rest)
 
     tryReduce name argTys
+        | Prelude.any containsCoercion argTys = App (Id name) argTys
         | Prelude.all isConcreteTy argTys =
             let argCLMs = Prelude.map (exprToCLMTC env) argTys
-                lookupFn n = case lookupLambda n env of
-                    Just lam -> Just (lambdaToCLMLam env lam)
-                    Nothing  -> Map.lookup n (clmLambdas env)
+                isTransparent key = Map.lookup key (conversionTransparent env) == Just True
+                lookupFn n
+                  | not (isTransparent n) = Nothing
+                  | otherwise = case lookupLambda n env of
+                      Just lam -> Just (lambdaToCLMLam env lam)
+                      Nothing  -> Map.lookup n (clmLambdas env)
                 consLookup cn = lookupTypeOfConstructor cn env
                 lookupInstanceFn funcNm args =
                     let typeNames = [t | Just t <- Prelude.map (inferTypePure consLookup) args]
                     in if Prelude.null typeNames then Nothing
                        else tryInstanceLookup funcNm typeNames
                 tryInstance funcNm tns =
-                    case lookupCLMInstance funcNm tns Nothing env of
-                        Just clm -> Just clm
-                        Nothing  -> case lookupInstanceLambda funcNm tns Nothing env of
-                            Just lam -> Just (lambdaToCLMLam env lam)
-                            Nothing  -> Nothing
+                    let base = mkInstanceKey funcNm tns Nothing
+                        prefix = base ++ "\0"
+                        allKeys = Data.List.nub
+                          (Map.keys (clmInstances env) ++ Map.keys (instanceLambdas env))
+                        candidates = base : Prelude.filter (Data.List.isPrefixOf prefix) allKeys
+                        lookupKey key
+                          | not (isTransparent key) = Nothing
+                          | otherwise = case Map.lookup key (clmInstances env) of
+                              Just clm -> Just clm
+                              Nothing -> lambdaToCLMLam env <$> Map.lookup key (instanceLambdas env)
+                    in firstJust lookupKey candidates
                 tryInstanceLookup funcNm typeNames =
                     case tryInstance funcNm typeNames of
                         Just clm -> Just clm
                         Nothing ->
-                            case lookupCLMInstancePrefix funcNm typeNames Nothing env of
-                                Just clm -> Just clm
-                                Nothing ->
-                                    let tryKeys [] = Nothing
-                                        tryKeys (t:ts) = case tryInstance funcNm [t] of
-                                            Just clm -> Just clm
-                                            Nothing  -> tryKeys ts
-                                    in tryKeys (Data.List.nub typeNames)
+                            let tryKeys [] = Nothing
+                                tryKeys (t:ts) = case tryInstance funcNm [t] of
+                                  Just clm -> Just clm
+                                  Nothing  -> tryKeys ts
+                            in tryKeys (Data.List.nub typeNames)
                 result = evalCLMPure lookupFn lookupInstanceFn 0 (CLMAPP (CLMID name) argCLMs)
             in case clmToExpr result of
                 Just ty -> ty
                 Nothing -> App (Id name) argTys
         | otherwise = App (Id name) argTys
+
+    containsCoercion (SubtypeCoerce _ _ _) = True
+    containsCoercion e = Prelude.any containsCoercion (typeChildren e)
+
+    firstJust _ [] = Nothing
+    firstJust f (x:xs) = case f x of
+      Just value -> Just value
+      Nothing -> firstJust f xs
 
 -- | Convert a Surface Lambda to CLMLam (pure, on-the-fly).
 -- NOTE: This operates on raw Surface representation. Deep-strips any Typed
@@ -1054,6 +1482,8 @@ exprToCLMTC env (App f args) =
     stripTypedExpr (Typed e _) = stripTypedExpr e
     stripTypedExpr e = e
 exprToCLMTC env (ConTuple ct fields) = CLMCON ct (Prelude.map (exprToCLMTC env) fields)
+exprToCLMTC env (SubtypeCoerce e _ _) = exprToCLMTC env e
+exprToCLMTC env (LevelConstrained _ e) = exprToCLMTC env e
 exprToCLMTC env (Function lam) = CLMLAM (lambdaToCLMLam env lam)
 exprToCLMTC env (PatternMatches exs) = CLMAPP CLMEMPTY (Prelude.map (exprToCLMTC env) exs)
 exprToCLMTC env (ExpandedCase checks ex _) = CLMCASE (Prelude.map (pcToCLM env) checks) (exprToCLMTC env ex)
@@ -1320,6 +1750,11 @@ infer (App (RecFieldAccess ("new", _) (Id className)) args) =
                 tcPure (Id className)
 
 -- Function application: f(args)
+infer (App (Id "downcast") [targetExpr, valueExpr]) =
+  normalizeTypeExpr targetExpr `tcBind` \targetTy ->
+    infer valueExpr `tcBind` \sourceTy ->
+      checkDowncastTypes sourceTy targetTy `tcBind` \_ ->
+        tcPure (App (Id "Maybe") [targetTy])
 infer (App f args) =
   infer f `tcBind` \fTy ->
     applySubst fTy `tcBind` \fTy' ->
@@ -1481,11 +1916,19 @@ infer (ReprCast e tp) =
   normalizeTypeExpr tp `tcBind` \targetTy ->
     tcAsk `tcBind` \env ->
       case envCompiler env of
-        Just cenv | isClassType targetTy cenv -> tcPure (App (Id "Maybe") [targetTy])
+        Just cenv | isClassType targetTy cenv ->
+          tcWarnOrFail (OtherError "'as' selects repr evidence and cannot downcast classes; use downcast(TargetClass, value)")
+            `tcBind` \_ -> tcPure targetTy
         _ -> tcPure targetTy
   where
     isClassType (Id n) cenv = Map.member n (classDecls cenv)
     isClassType _ _ = False
+infer (SubtypeCoerce e fromTy toTy) =
+  check e fromTy `tcBind` \_ ->
+    subtype fromTy toTy `tcBind` \_ ->
+      tcPure toTy
+infer (LevelConstrained cs ty) =
+  tcMapM_ recordLevelConstraint cs `tcBind` \_ -> infer ty
 infer (Value v _) = normalizeTypeExpr (typ v)
 
 -- Record type expression: universe is max of all field type universes
@@ -1560,25 +2003,20 @@ inferApp fTy [] = tcPure fTy
 -- the declared parameter type, preserving 1:1 mapping to target platforms.
 inferApp (Pi (Just name) paramTy retTy) (arg:rest) =
   infer arg `tcBind` \argTy ->
-    tcTry (tcWithContext "argument of dependent application" (unify argTy paramTy)) `tcBind` \unifyResult ->
-      let -- On exact unify: substitute with argTy (precise type)
-          -- On subtype: substitute with paramTy (declared static type)
-          substTy = case unifyResult of
-            Just _  -> argTy
-            Nothing -> paramTy
-          proceed =
-            withCompilerEnv (tcPure (substTyVar name substTy retTy)) (\env ->
-              let retTy' = normalizeTy env (substTyVar name substTy retTy)
+    tcTry (tcWithContext "argument of dependent application" (definitionallyEqual argTy paramTy)) `tcBind` \unifyResult ->
+      let proceed acceptedTerm =
+            withCompilerEnv (tcPure (substTyVar name acceptedTerm retTy)) (\env ->
+              let retTy' = normalizeTy env (substTyVar name acceptedTerm retTy)
               in tcPure retTy') `tcBind` \retTy'' ->
                 applySubst retTy'' `tcBind` \retTy''' ->
                    inferApp retTy''' rest
       in case unifyResult of
-        Just _  -> proceed
+        Just _  -> proceed arg
         Nothing ->
           tcTry (subtype argTy paramTy) `tcBind` \subResult ->
             case subResult of
-              Just _  -> proceed
-              Nothing -> tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed
+              Just _  -> proceed (SubtypeCoerce arg argTy paramTy)
+              Nothing -> tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed arg
 -- Non-dependent arrow
 inferApp (Pi Nothing paramTy retTy) (arg:rest) =
   tcWithContext "argument of application" (check arg paramTy) `tcBind` \_ ->
@@ -1713,6 +2151,44 @@ inferLetBindsAndBody ((v, e):rest) bodyExpr =
         inferLetBindsAndBody rest bodyExpr
       )
 
+-- Constructor names may be qualified by module loading, and expected types may
+-- retain internal wrappers. Keep equality introduction recognition independent
+-- of those representation details.
+isReflIntroduction :: Expr -> Bool
+isReflIntroduction (Id n) = n == "Refl" || ".Refl" `isSuffixOf` n
+isReflIntroduction (ConTuple (ConsTag n _) _) =
+  n == "Refl" || ".Refl" `isSuffixOf` n
+isReflIntroduction (App f _) = isReflIntroduction f
+isReflIntroduction (Typed e _) = isReflIntroduction e
+isReflIntroduction (LevelConstrained _ e) = isReflIntroduction e
+isReflIntroduction _ = False
+
+propEqIndices :: Expr -> Maybe (Expr, Expr, Expr)
+propEqIndices (App f [valueTy, lhs, rhs])
+  | typeHeadName f == Just "PropEq" = Just (valueTy, lhs, rhs)
+propEqIndices (ConTuple (ConsTag n _) [valueTy, lhs, rhs])
+  | n == "PropEq" || ".PropEq" `isSuffixOf` n = Just (valueTy, lhs, rhs)
+propEqIndices (Typed ty _) = propEqIndices ty
+propEqIndices (LevelConstrained _ ty) = propEqIndices ty
+propEqIndices _ = Nothing
+
+checkReflIndices :: Expr -> Expr -> TC ()
+checkReflIndices lhs rhs =
+  applySubst lhs `tcBind` \lhs' ->
+    applySubst rhs `tcBind` \rhs' ->
+      withCompilerEnv
+        (definitionallyEqual lhs' rhs')
+        (\env -> definitionallyEqual
+          (normalizeTy env lhs') (normalizeTy env rhs'))
+
+typeHeadName :: Expr -> Maybe Name
+typeHeadName (Id n)
+  | n == "PropEq" || ".PropEq" `isSuffixOf` n = Just "PropEq"
+  | otherwise = Just n
+typeHeadName (Typed e _) = typeHeadName e
+typeHeadName (LevelConstrained _ e) = typeHeadName e
+typeHeadName _ = Nothing
+
 -- | Check that an expression has the expected type
 check :: Expr -> Expr -> TC ()
 
@@ -1736,10 +2212,18 @@ check (ExpandedCase checks bodyExpr _si) expectedTy =
       let refinedExpected = Prelude.foldl (\t (n, r) -> substTyVar n r t) expectedTy refinements
       in tcLocal (applyGADTRefinements refinements) (check bodyExpr refinedExpected)
 
+-- Refl is an introduction form and must be checked from its expected indices.
+-- Inferring it first invents fresh indices, which discards the concrete terms
+-- needed for conversion (including transparent unfolding and beta reduction).
+check expr expectedTy
+  | isReflIntroduction expr
+  , Just (_valueTy, lhs, rhs) <- propEqIndices expectedTy =
+      checkReflIndices lhs rhs
+
 -- Subsumption
 check expr expectedTy =
   infer expr `tcBind` \inferredTy ->
-    tcTry (unify inferredTy expectedTy) `tcBind` \result ->
+    tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \result ->
       case result of
         Just _  -> tcPure ()
         Nothing ->
@@ -1774,6 +2258,13 @@ inferElab (Typed e tExpr) =
 inferElab e@(App (RecFieldAccess ("new", _) (Id _)) _) =
   infer e `tcBind` \ty ->
     tcPure (Typed e ty, ty)
+
+inferElab (App (Id "downcast") [targetExpr, valueExpr]) =
+  inferElab valueExpr `tcBind` \(valueExpr', sourceTy) ->
+    normalizeTypeExpr targetExpr `tcBind` \targetTy ->
+      checkDowncastTypes sourceTy targetTy `tcBind` \_ ->
+        let resultTy = App (Id "Maybe") [targetTy]
+        in tcPure (Typed (App (Id "downcast") [targetExpr, valueExpr']) resultTy, resultTy)
 
 -- Function application: f(args)
 inferElab (App f args) =
@@ -1900,6 +2391,11 @@ inferElab (ReprCast e tp) =
     infer (ReprCast e tp) `tcBind` \ty ->
       tcPure (Typed (ReprCast e' tp) ty, ty)
 
+inferElab (SubtypeCoerce e fromTy toTy) =
+  inferElab e `tcBind` \(e', _) ->
+    subtype fromTy toTy `tcBind` \_ ->
+      tcPure (Typed (SubtypeCoerce e' fromTy toTy) toTy, toTy)
+
 -- HandleWith
 inferElab (HandleWith comp handler) =
   inferElab comp `tcBind` \(comp', compTy) ->
@@ -1991,16 +2487,23 @@ checkElab (ExpandedCase checks bodyExpr si) expectedTy =
            (checkElab bodyExpr refinedExpected) `tcBind` \body' ->
              tcPure (Typed (ExpandedCase checks body' si) expectedTy)
 
+-- Preserve the expected indices while elaborating equality introduction.
+checkElab refl expectedTy
+  | isReflIntroduction refl
+  , Just (_valueTy, lhs, rhs) <- propEqIndices expectedTy =
+      checkReflIndices lhs rhs `tcBind` \_ ->
+        tcPure (Typed refl expectedTy)
+
 -- Subsumption fallback: infer then unify
 checkElab expr expectedTy =
   inferElab expr `tcBind` \(elab, inferredTy) ->
-    tcTry (unify inferredTy expectedTy) `tcBind` \result ->
+    tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \result ->
       case result of
         Just _  -> tcPure (Typed elab expectedTy)
         Nothing ->
           tcTry (subtype inferredTy expectedTy) `tcBind` \subResult ->
             case subResult of
-              Just _  -> tcPure (Typed elab expectedTy)
+              Just _  -> tcPure (Typed (SubtypeCoerce elab inferredTy expectedTy) expectedTy)
               Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy) `tcBind` \_ ->
                 tcPure elab  -- keep untyped on error
 
@@ -2037,25 +2540,28 @@ inferAppElab f' fTy args =
     goApp (Pi Nothing paramTy retTy) (arg:rest) acc =
       checkElab arg paramTy `tcBind` \arg' ->
         applySubst retTy `tcBind` \retTy' -> goApp retTy' rest (arg':acc)
-    -- Dependent Pi: with subsumption for class subtyping.
-    -- On subtype match, bind variable to paramTy (static type) for OOP semantics.
+    -- Dependent Pi: substitute the accepted elaborated term. Nominal
+    -- subsumption is explicit, and that coercion term enters the codomain.
     goApp (Pi (Just pname) paramTy retTy) (arg:rest) acc =
       inferElab arg `tcBind` \(arg', argTy) ->
-        tcTry (tcWithContext "argument of dependent application" (unify argTy paramTy)) `tcBind` \unifyResult ->
-          let substTy = case unifyResult of { Just _ -> argTy; Nothing -> paramTy }
-              proceed =
-                withCompilerEnv (tcPure (substTyVar pname substTy retTy)) (\env ->
-                  let retTy' = normalizeTy env (substTyVar pname substTy retTy)
+        tcTry (tcWithContext "argument of dependent application" (definitionallyEqual argTy paramTy)) `tcBind` \unifyResult ->
+          let rawArg = stripOuterType arg'
+              proceed acceptedArg acceptedTerm =
+                withCompilerEnv (tcPure (substTyVar pname acceptedTerm retTy)) (\env ->
+                  let retTy' = normalizeTy env (substTyVar pname acceptedTerm retTy)
                   in tcPure retTy') `tcBind` \retTy'' ->
                     applySubst retTy'' `tcBind` \retTy''' ->
-                      goApp retTy''' rest (arg':acc)
+                      goApp retTy''' rest (acceptedArg:acc)
           in case unifyResult of
-            Just _  -> proceed
+            Just _  -> proceed arg' rawArg
             Nothing ->
               tcTry (subtype argTy paramTy) `tcBind` \subResult ->
                 case subResult of
-                  Just _  -> proceed
-                  Nothing -> tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed
+                  Just _  ->
+                    let coercedTerm = SubtypeCoerce rawArg argTy paramTy
+                        coercedArg = Typed (SubtypeCoerce arg' argTy paramTy) paramTy
+                    in proceed coercedArg coercedTerm
+                  Nothing -> tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed arg' rawArg
     -- Unknown function type: create fresh vars
     goApp (Meta v) remaining acc =
       tcMapM inferElab remaining `tcBind` \pairs ->
@@ -2088,6 +2594,9 @@ inferAppElab f' fTy args =
            in reportErr `tcBind` \_ ->
              freshMeta `tcBind` \retTy ->
                tcPure (Prelude.reverse acc ++ args', retTy)
+
+    stripOuterType (Typed e _) = stripOuterType e
+    stripOuterType e = e
 
 -- | Infer type of a Lambda definition and return elaborated form.
 -- Returns (Function elaboratedLam, funcType).
@@ -2304,6 +2813,13 @@ zonkExpr (RecFieldAccess ac e) =
 zonkExpr (ReprCast e t) =
   zonkExpr e `tcBind` \e' ->
     tcPure (ReprCast e' t)
+zonkExpr (SubtypeCoerce e fromTy toTy) =
+  zonkExpr e `tcBind` \e' ->
+    applySubst fromTy `tcBind` \fromTy' ->
+      applySubst toTy `tcBind` \toTy' ->
+        tcPure (SubtypeCoerce e' fromTy' toTy')
+zonkExpr (LevelConstrained cs ty) =
+  applySubst ty `tcBind` \ty' -> tcPure (LevelConstrained cs ty')
 zonkExpr (HandleWith c h) =
   zonkExpr c `tcBind` \c' ->
     zonkExpr h `tcBind` \h' ->
@@ -2675,6 +3191,9 @@ resolveMetasInExpr subst = resolveDeep
     resolveDeep (ArrayLit es) = ArrayLit (Prelude.map resolveDeep es)
     resolveDeep (RecFieldAccess ac e) = RecFieldAccess ac (resolveDeep e)
     resolveDeep (ReprCast e t) = ReprCast (resolveDeep e) (resolveType t)
+    resolveDeep (SubtypeCoerce e fromTy toTy) =
+        SubtypeCoerce (resolveDeep e) (resolveType fromTy) (resolveType toTy)
+    resolveDeep (LevelConstrained cs ty) = LevelConstrained cs (resolveType ty)
     resolveDeep (HandleWith c h) = HandleWith (resolveDeep c) (resolveDeep h)
     resolveDeep (ActionBlock stmts) = ActionBlock (Prelude.map resolveDeepStmt stmts)
     resolveDeep (PatternGuard pc e) = PatternGuard pc (resolveDeep e)
@@ -2764,6 +3283,8 @@ toStageRExpr env wmap expr = case expr of
             callId = mkSemanticId CallSiteIdentity Nothing SourceInteractive (show expr) 0
         in ECall callId callOrigin callKind headR argRs ty  -- ty instead of UNDEFINED
       RecFieldAccess fa base -> EAnn (EProject fa (toStageRExpr env wmap base) ty) ty
+      SubtypeCoerce e fromTy toTy ->
+        EAnn (ECoerce (toStageRExpr env wmap e) fromTy toTy) ty
       IfThenElse c t f -> EAnn (EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) ty) ty
       CaseOf pats bodyExpr _ -> EAnn (ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] ty) ty
       ExpandedCase checks bodyExpr _ -> EAnn (ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] ty) ty
@@ -2810,6 +3331,9 @@ toStageRExpr env wmap expr = case expr of
   UnaryOp op e -> EUnary op (toStageRExpr env wmap e) UNDEFINED
   BinaryOp op l r -> EBinary op (toStageRExpr env wmap l) (toStageRExpr env wmap r) UNDEFINED
   ReprCast e ty -> EReprCast (toStageRExpr env wmap e) ty UNDEFINED
+  SubtypeCoerce e fromTy toTy ->
+    ECoerce (toStageRExpr env wmap e) fromTy toTy
+  LevelConstrained _ ty -> EType ty
   RecordConstruct n fields ->
     ERecordConstruct n (Prelude.map (\(fn, e) -> (fn, toStageRExpr env wmap e)) fields) UNDEFINED
   RecordUpdate base fields ->
@@ -2926,6 +3450,7 @@ scopeStageR owner origin initialLocals = go initialLocals []
       EUnary op e ty -> EUnary op (go locals (child path 0) e) ty
       EBinary op l r ty -> EBinary op (go locals (child path 0) l) (go locals (child path 1) r) ty
       EReprCast e target ty -> EReprCast (go locals (child path 0) e) target ty
+      ECoerce e fromTy toTy -> ECoerce (go locals (child path 0) e) fromTy toTy
       ERecordConstruct n fields ty -> ERecordConstruct n (goFields locals path fields) ty
       ERecordUpdate e fields ty -> ERecordUpdate (go locals (child path 0) e)
           (goFields locals (child path 1) fields) ty
@@ -3544,6 +4069,9 @@ showTy (U (LConst 0)) = "Type"
 showTy (U (LConst n)) = "Type" ++ show n
 showTy (U l) = "U(" ++ showLevel l ++ ")"
 showTy (Lit l) = show l
+showTy (SubtypeCoerce e fromTy toTy) =
+  "Coerce(" ++ showTy fromTy ++ " -> " ++ showTy toTy ++ ", " ++ showExprBrief e ++ ")"
+showTy (LevelConstrained cs ty) = showTy ty ++ " where " ++ show cs
 showTy e@(RowExtend _ _ _) = "{" ++ showRow e ++ "}"
 showTy RowEmpty = "{}"
 showTy _ = "?"

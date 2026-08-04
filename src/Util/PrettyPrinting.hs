@@ -4,6 +4,8 @@
 module Util.PrettyPrinting where
 
 import Control.Monad (join)
+import Data.IORef
+import System.IO.Unsafe (unsafePerformIO)
 
 class PrettyPrint a where
     -- | pretty print nicer terminal text with "ansifications", unicode etc
@@ -60,6 +62,17 @@ white       = "\ESC[97m"
 c256 n      = "\ESC[38;5;" ++ show n ++ "m"
         
 ansifyString :: [String] -> String -> String
-ansifyString params s = join params ++ s ++ reset
+ansifyString params s
+    | unsafePerformIO (readIORef ansiEnabled) = join params ++ s ++ reset
+    | otherwise = s
+
+{-# NOINLINE ansiEnabled #-}
+ansiEnabled :: IORef Bool
+ansiEnabled = unsafePerformIO (newIORef True)
+
+-- | Compatibility switch for older pretty-printers. Structured diagnostics
+-- carry color policy explicitly, while REPL tables still use 'as'.
+setAnsiEnabled :: Bool -> IO ()
+setAnsiEnabled = writeIORef ansiEnabled
 
 as = ansifyString

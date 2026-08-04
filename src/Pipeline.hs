@@ -6,7 +6,7 @@ where
 import State
 import Surface
 import CLM
-import Logs
+import Logs hiding (mkLogPayload)
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness)
 import qualified TypeCheck
 
@@ -29,20 +29,15 @@ import Text.Pretty.Simple (pPrint, pShow)
 
 import Data.HashMap.Strict as Map
 import qualified Data.HashSet as Set
-import qualified Debug.Trace
-import Data.Time.Clock (getCurrentTime, diffUTCTime)
+-- | Compatibility name retained for pipeline callers. Pass IDs are validated
+-- against the central registry, so adding a pass without diagnostic metadata
+-- is visible immediately in tests and in the compiler itself.
+timedPass :: PassId -> IntState a -> IntState a
+timedPass = runRegisteredPass
 
--- | Wrap a pass with wall-clock timing when verbosity >= Verbose
-timedPass :: String -> IntState () -> IntState ()
-timedPass name action = do
-    v <- verbosity . currentFlags <$> get
-    if v >= Verbose
-    then do
-        t0 <- liftIO getCurrentTime
-        action
-        t1 <- liftIO getCurrentTime
-        liftIO $ putStrLn $ "  [" ++ name ++ "] " ++ show (diffUTCTime t1 t0)
-    else action
+mkLogPayload :: SourceInfo -> String -> LogPayload
+mkLogPayload origin body = mkDiagnostic "TLC-ENV-0001" stageEnvironment
+  SeverityError StaticDiagnostic origin "environment analysis failed" body
 
 --------------------------------------------------------------------------------
 -- PASS 0: initial desugaring and environment building after parsing -
@@ -97,6 +92,8 @@ afterparse (Law lam lawBody) = desugarLaw lam lawBody
 afterparse (Value (Var nm tp _) val) = Function (mkLambda nm [] val tp)
 -- repr cast: just recurse into children, resolved in exprToCLM
 afterparse (ReprCast e tp) = ReprCast (afterparse e) tp
+afterparse (SubtypeCoerce e fromTy toTy) = SubtypeCoerce (afterparse e) fromTy toTy
+afterparse (LevelConstrained cs e) = LevelConstrained cs (afterparse e)
 afterparse e = e
 
 -- Desugar a law declaration into a function returning a PropEq proof term
@@ -926,16 +923,10 @@ propagateDefaultsWithTag typeNames mTag env1 parentName = do
                 -- Fixpoint: repeatedly resolve defaults whose deps are all provided
                 let (finalProvided, resolvedDefaults) = fixpointResolve provided withDefaults
                 -- Register resolved defaults with type params substituted
-                dbgOn <- debugTrace . currentFlags <$> get
                 env2 <- foldM (\e (fn, defLam) ->
                     if isNothing (lookupInstanceLambda fn typeNames mTag e)
                     then let defLam' = substDefaultLambda typeSubst defLam
-                         in (if dbgOn
-                             then Debug.Trace.trace ("[propdef] " ++ fn ++ " for "
-                                ++ show typeNames ++ " tag=" ++ show mTag
-                                ++ " subst=" ++ show (Map.toList typeSubst))
-                             else id) $
-                             pure $ addInstanceLambda fn typeNames mTag defLam' e
+                         in pure $ addInstanceLambda fn typeNames mTag defLam' e
                     else pure e
                     ) env1 resolvedDefaults
                 pure env2
@@ -984,6 +975,9 @@ substExprTypes subst = go
     go (BinaryOp op l r) = BinaryOp op (go l) (go r)
     go (RecFieldAccess ac e) = RecFieldAccess ac (go e)
     go (ReprCast e t) = ReprCast (go e) (substInType t)
+    go (SubtypeCoerce e fromTy toTy) =
+        SubtypeCoerce (go e) (substInType fromTy) (substInType toTy)
+    go (LevelConstrained cs e) = LevelConstrained cs (go e)
     go (ArrayLit es) = ArrayLit (Prelude.map go es)
     go (Pi mn a b) = Pi mn (substInType a) (substInType b)
     go (Implicit e) = Implicit (substInType e)
@@ -1458,8 +1452,7 @@ checkShadowing env n = case lookupLambda n env of
 
 -- | Emit a shadowing warning via trace (pure context).
 warnShadow :: Name -> Name -> a -> a
-warnShadow localCtx n = Debug.Trace.trace $
-    "[CLM] Warning: local variable '" ++ n ++ "' shadows global implicit-param function '" ++ n ++ "' (in " ++ localCtx ++ ")"
+warnShadow _ _ = id
 
 -- | Collect param names and emit shadowing warnings.
 scopeFromParams :: Environment -> Name -> [Var] -> Set.HashSet Name
@@ -1483,6 +1476,35 @@ exprToCLM' env scope (Statements exs) = CLMPROG (Prelude.map (exprToCLM' env sco
 -- method is mistaken for a function-valued field and invoked as a closure.
 exprToCLM' env scope (App (Typed callee _) args) =
     exprToCLM' env scope (App callee args)
+-- Checked OOP downcast. Lower to ordinary constructor cases so every backend
+-- shares the same portable semantics: descendants of the requested class
+-- produce Just(value), while every other runtime class produces Nothing.
+exprToCLM' env scope (App (Id "downcast") [targetExpr, valueExpr]) =
+    case (targetName targetExpr, lookupConstructor "Just" env,
+          lookupConstructor "Nothing" env) of
+        (Just className, Just (_, justTag), Just (_, nothingTag))
+          | Map.member className (classDecls env) ->
+              let valueName = "#$downcast_value"
+                  accepted = getAllSubclasses className env
+                  successCase candidate =
+                    case Map.lookup candidate (classDecls env) of
+                      Just cm -> CLMCASE
+                        [CLMCheckTag (ConsTag candidate (cmTag cm)) (CLMID valueName)]
+                        (CLMCON (ConsTag "Just" justTag) [CLMID valueName])
+                      Nothing -> CLMERR ("[CLM] unknown downcast class " ++ candidate)
+                        SourceInteractive
+                  cases = Prelude.map successCase accepted ++
+                    [CLMCASE [] (CLMCON (ConsTag "Nothing" nothingTag) [])]
+                  matcher = CLMLAM (CLMLamCases [(valueName, CLMEMPTY)] cases)
+              in CLMAPP matcher [exprToCLM' env scope valueExpr]
+        (Just className, _, _) ->
+          CLMERR ("[CLM] cannot lower downcast to " ++ className
+            ++ ": class or Maybe constructors are unavailable") SourceInteractive
+        _ -> CLMERR "[CLM] downcast target must be a class type" SourceInteractive
+  where
+    targetName (Id n) = Just n
+    targetName (Typed e _) = targetName e
+    targetName _ = Nothing
 -- Class system: ClassName.new(args) → CLMNEW. The class-name head may be
 -- wrapped by Typed from the elaborator; peel those wrappers.
 exprToCLM' env scope (App (RecFieldAccess ("new", _) classHead) args)
@@ -1586,11 +1608,11 @@ exprToCLM' env scope (ReprCast e tp) =
        then CLMIAP (CLMID "fromRepr") [clmE]
        else if isReprTarget reprKey env || isReprTarget simpleName env
             then CLMIAP (CLMID "toRepr") [clmE]
-            else if not (Prelude.null simpleName) && Map.member simpleName (classDecls env)
-                 then CLMIAP (CLMID "__downcast") [CLMLIT (LString simpleName), clmE]
-                 else if Map.member simpleName (reprMap env)
-                      then CLMIAP (CLMID "fromRepr") [clmE]
-                      else CLMERR ("[CLM] no repr or class found for cast to " ++ show tp) SourceInteractive
+            else if Map.member simpleName (reprMap env)
+                 then CLMIAP (CLMID "fromRepr") [clmE]
+                 else CLMERR ("[CLM] no repr found for cast to " ++ show tp) SourceInteractive
+exprToCLM' env scope (SubtypeCoerce e _ _) = exprToCLM' env scope e
+exprToCLM' env scope (LevelConstrained _ e) = exprToCLM' env scope e
 -- Phase 3.1: Preserve concrete types through CLM conversion using CLMTYPED.
 -- Only wrap dispatch nodes (CLMIAP) with CLMTYPED — other nodes don't need it
 -- and wrapping them breaks pure evaluation in normalizeTy.
@@ -1867,9 +1889,12 @@ addBinding ex@(Binding _) = do
     let clmex@(CLMBIND nm expr) = exprToCLM env ex
     let bnd = Map.insert nm (nm, expr) (clmBindings env)
     let s' = s { currentEnvironment = env { clmBindings = bnd } }
-    liftIO $ putStrLn $ "Added binding " ++ ppr ex
+    emitCompilerEvent Verbose stageEnvironment EventProgress "binding"
+      ("added binding " ++ ppr ex) Nothing []
     put s'
-addBinding e = liftIO $ putStrLn $ "Cant add binding for expr " ++ ppr e
+addBinding e = emitDiagnosticNow $
+    mkDiagnostic "TLC-ENV-0002" stageEnvironment SeverityWarning GeneralDiagnostic
+      SourceInteractive "cannot add interactive binding" (ppr e)
 
 -- | Show CLM representation of an expression (for debug tracing).
 traceExpr :: Expr -> IntState ()
@@ -1877,7 +1902,7 @@ traceExpr ex = do
     s <- get
     let env = currentEnvironment s
     let clmex = exprToCLM env ex
-    liftIO $ putStrLn $ "CLM:\n" ++ show clmex
+    emitCompilerEvent Trace stageCLM EventProgress "interactive-clm" (show clmex) Nothing []
 
 -- ============================================================================
 -- Effect Handler Installation

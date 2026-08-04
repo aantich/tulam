@@ -7,6 +7,7 @@
 module Backends.Bytecode.Compile
     ( compileCLMModule
     , compileCLMModuleWith
+    , compileCLMModuleWithDebug
     , compileCLMExpr
     , CompileError(..)
     ) where
@@ -53,6 +54,8 @@ data CompState = CompState
     , csConsNames  :: ![(Text, Int)]      -- constructor name -> tag mapping (for module output)
     , csConsTagMap :: !(HashMap Name Int) -- constructor name -> tag lookup (for CLMID resolution)
     , csInstrCount :: !Int                -- monotonic instruction counter (for jump offset calculation)
+    , csSourceMap  :: !(HashMap Name SourceInfo) -- top-level declaration origins
+    , csCurrentSource :: !(Maybe SourceInfo) -- inherited by generated closures
     } deriving (Show)
 
 -- Initial compiler state.
@@ -74,6 +77,8 @@ initCompState funcMap = CompState
     , csConsNames  = []
     , csConsTagMap = Map.empty
     , csInstrCount = 0
+    , csSourceMap  = Map.empty
+    , csCurrentSource = Nothing
     }
 
 -- | Allocate a fresh register.
@@ -132,17 +137,25 @@ compileCLMModule modName clmFuncs = compileCLMModuleWith modName clmFuncs Map.em
 -- | Compile with an explicit constructor tag map.
 compileCLMModuleWith :: Text -> HashMap Name CLMLam -> HashMap Name Int -> Either CompileError BytecodeModule
 compileCLMModuleWith modName clmFuncs extraConsTags =
+    compileCLMModuleWithDebug modName clmFuncs extraConsTags Map.empty
+
+-- | Compile with declaration-level provenance. Exact expression spans can be
+-- added to the same debug vectors as parser origin tracking becomes richer.
+compileCLMModuleWithDebug :: Text -> HashMap Name CLMLam -> HashMap Name Int
+                          -> HashMap Name SourceInfo -> Either CompileError BytecodeModule
+compileCLMModuleWithDebug modName clmFuncs extraConsTags sourceMap =
     let -- Assign function indices
         funcNames = Map.keys clmFuncs
         funcMap = Map.fromList (zip funcNames [0..])
         -- Pre-scan CLM for constructor tags, merged with externally provided tags
         consTagMap = Map.union extraConsTags (collectConstructorTags clmFuncs)
-        cs0 = (initCompState funcMap) { csConsTagMap = consTagMap }
+        cs0 = (initCompState funcMap) { csConsTagMap = consTagMap, csSourceMap = sourceMap }
 
         -- Compile each function
         cs1 = foldl' (\cs nm ->
             case Map.lookup nm clmFuncs of
-                Just lam -> snd (compileFunction nm lam cs)
+                Just lam -> snd (compileFunction nm lam
+                    (cs { csCurrentSource = Map.lookup nm sourceMap }))
                 Nothing  -> cs
             ) cs0 funcNames
 
@@ -234,7 +247,7 @@ compileFunctionWithCaptures captures name lam cs0 =
                     , fiEntry      = entryOffset
                     , fiCodeLen    = codeLen
                     , fiUpvalCount = nCaps
-                    , fiDebug      = DebugInfo V.empty ""
+                    , fiDebug      = functionDebug (csCurrentSource cs0)
                     }
                 cs5 = cs4 { csCompiledFuncs = fi : csCompiledFuncs cs4
                            , csAllCode = csCode cs4 ++ csAllCode cs4 }
@@ -263,11 +276,15 @@ compileFunctionWithCaptures captures name lam cs0 =
                     , fiEntry      = entryOffset
                     , fiCodeLen    = codeLen
                     , fiUpvalCount = nCaps
-                    , fiDebug      = DebugInfo V.empty ""
+                    , fiDebug      = functionDebug (csCurrentSource cs0)
                     }
                 cs6 = cs5 { csCompiledFuncs = fi : csCompiledFuncs cs5
                            , csAllCode = csCode cs5 ++ csAllCode cs5 }
             in (funcIdx, cs6)
+
+functionDebug :: Maybe SourceInfo -> DebugInfo
+functionDebug Nothing = DebugInfo V.empty ""
+functionDebug (Just source) = DebugInfo (V.singleton (DebugEntry 0 source)) ""
 
 -- | Try to extract a tag-switch pattern from case arms.
 -- Returns (scrutinee register, [(tag, body)], Maybe defaultBody) if all arms

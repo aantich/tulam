@@ -280,6 +280,9 @@ elaborateExpr env elabEnv mExpected expr = case expr of
     ReprCast e t ->
         Typed (ReprCast (elaborateExpr env elabEnv Nothing e) t) t
 
+    SubtypeCoerce e fromTy toTy ->
+        Typed (SubtypeCoerce (elaborateExpr env elabEnv (Just fromTy) e) fromTy toTy) toTy
+
     -- Instance: elaborate implementations
     Instance sn mTag ta impls reqs ->
         Instance sn mTag ta (map (elaborateExpr env elabEnv Nothing) impls) reqs

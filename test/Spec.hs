@@ -5,6 +5,7 @@ import Test.Hspec
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict
 import qualified Data.Text as T
+import Data.Char (isDigit, isUpper)
 
 import Surface
 import CLM
@@ -21,7 +22,8 @@ import Parser
 import Logs
 import Util.IOLogger (initLogState, LogState(..), LogMessage(..), LogLevel(..))
 import qualified Data.Sequence as Seq
-import System.Directory (doesFileExist)
+import System.Directory (doesFileExist, doesDirectoryExist, listDirectory)
+import System.FilePath ((</>), takeExtension)
 import CaseOptimization (positivityCheckPass, terminationCheckPass, coverageCheckPass)
 import Pipeline (installDefaultHandlers)
 import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
@@ -29,9 +31,14 @@ import LLVMSpec (llvmTests)
 import BytecodeSpec (bytecodeTests)
 import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName, rewriteClassCalls)
 import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabRef(..), ElabCallKind(..), validateStageRExpr)
-import ElabMetadata (defaultExplicitBinderInfo)
+import ElabMetadata (defaultExplicitBinderInfo, defaultImplicitBinderInfo,
+                     binderMultiplicity, Multiplicity(..))
 import ElabObligation (SemanticWitness(..), witnessSemanticId)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
+import CLMOptimize (CLMOptPass(..), allCLMPasses)
+import Backends.Bytecode.Compile (compileCLMModuleWithDebug)
+import Backends.Bytecode.Module (lookupSourceAtPC, bmFunctions, fiEntry)
+import qualified Data.Vector as V
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -76,6 +83,43 @@ isUnboundVar _ = False
 parseTestString :: String -> IO (Either String [Expr])
 parseTestString input = runParseOnly (T.pack input) "<test>"
 
+-- Source-level registry audits complement the runtime registry guard. They
+-- deliberately scan every current and future Haskell module under src/app.
+findHaskellSources :: [FilePath] -> IO [FilePath]
+findHaskellSources roots = concat <$> mapM walk roots
+  where
+    walk path = do
+      isDir <- doesDirectoryExist path
+      if isDir
+        then do
+          entries <- listDirectory path
+          concat <$> mapM (walk . (path </>)) entries
+        else pure [path | takeExtension path == ".hs"]
+
+extractQuotedAfter :: String -> String -> [String]
+extractQuotedAfter marker = go
+  where
+    go [] = []
+    go input@(_:rest)
+      | marker `isPrefixOf` input =
+          let valueStart = drop (length marker) input
+              value = takeWhile (/= '"') valueStart
+          in value : go (drop (length marker + length value + 1) input)
+      | otherwise = go rest
+
+looksLikeDiagnosticCode :: String -> Bool
+looksLikeDiagnosticCode value = case split '-' value of
+  ["TLC", area, number] -> not (null area) && all isUpper area
+    && length number == 4 && all isDigit number
+  _ -> False
+  where
+    split _ [] = [[]]
+    split delimiter (c:cs)
+      | c == delimiter = [] : split delimiter cs
+      | otherwise = case split delimiter cs of
+          [] -> [[c]]
+          first:rest -> (c:first) : rest
+
 -- Helper: check that an intrinsic exists
 hasIntrinsic :: String -> String -> IO ()
 hasIntrinsic func typName = case lookupIntrinsic func typName of
@@ -86,6 +130,85 @@ main :: IO ()
 main = do
     st <- setupEnv
     hspec $ do
+        describe "Compiler diagnostics and pass registry" $ do
+            it "has a valid, closed stage/pass registry" $ do
+                validateStageRegistry `shouldBe` []
+                validateDiagnosticRegistry `shouldBe` []
+
+            it "reserves provider insertion points for future language stages" $ do
+                let statuses = [(unStageId (stageId descriptor), stageStatus descriptor)
+                               | descriptor <- allStages]
+                lookup "effects" statuses `shouldBe` Just StagePlanned
+                lookup "laziness" statuses `shouldBe` Just StagePlanned
+                lookup "concurrency" statuses `shouldBe` Just StagePlanned
+                lookup "interop" statuses `shouldBe` Just StageFoundation
+
+            it "renders stable human, JSON Lines, and SARIF diagnostics" $ do
+                let span' = SourceSpan "sample.tl" (SourcePosition 2 3) (SourcePosition 2 7)
+                    diagnostic = withTarget "bytecode" $
+                      addFix (FixIt span' "1" "replace with an Int" MachineApplicable) $
+                      addLabel span' "this expression has type Bool" $
+                      addHelp "Choose an Int expression."
+                        (mkDiagnostic "TLC-TYPE-0001" stageTypeCheck SeverityError
+                          StaticDiagnostic (SourceInfo 2 3 "sample.tl" "")
+                          "type mismatch" "expected Int, found Bool")
+                    plain = defaultRenderOptions { renderColor = False, renderDetail = DetailDetailed }
+                    human = renderDiagnostic plain (Just "one\ntwo\nthree") diagnostic
+                    jsonl = renderDiagnostic (plain { renderFormat = FormatJSONLines }) Nothing diagnostic
+                    sarif = renderSARIF [diagnostic]
+                human `shouldSatisfy` isInfixOf "sample.tl:2:3"
+                human `shouldSatisfy` isInfixOf "TLC-TYPE-0001"
+                human `shouldSatisfy` isInfixOf "replace with an Int"
+                human `shouldSatisfy` (not . isInfixOf "\ESC[")
+                jsonl `shouldSatisfy` isInfixOf "\"kind\":\"diagnostic\""
+                jsonl `shouldSatisfy` isInfixOf "\"fixes\":[{"
+                sarif `shouldSatisfy` isInfixOf "\"version\":\"2.1.0\""
+                sarif `shouldSatisfy` isInfixOf "\"artifactChanges\":[{"
+
+            it "emits declaration provenance into bytecode source maps" $ do
+                let origin = SourceInfo 7 5 "origin.tl" ""
+                    functions = Map.singleton "main" (CLMLam [] (CLMLIT (LInt 1)))
+                case compileCLMModuleWithDebug "debug" functions Map.empty (Map.singleton "main" origin) of
+                  Left problem -> expectationFailure (show problem)
+                  Right bytecode -> do
+                    V.length (bmFunctions bytecode) `shouldBe` 1
+                    let entry = fiEntry (V.head (bmFunctions bytecode))
+                    lookupSourceAtPC bytecode entry `shouldBe` Just origin
+
+            it "routes all timed pipeline calls through registered IDs" $ do
+                sourceFiles <- findHaskellSources ["src", "app"]
+                sources <- mapM readFile sourceFiles
+                concat sources `shouldSatisfy` (not . isInfixOf "timedPass \"")
+                let usedPassIds = concatMap (extractQuotedAfter "PassId \"") sources
+                [ident | ident <- usedPassIds, lookupPass (PassId ident) == Nothing]
+                  `shouldBe` []
+                [ passName pass | pass <- allCLMPasses
+                  , lookupPass (PassId ("clm." ++ passName pass)) == Nothing ]
+                  `shouldBe` []
+
+            it "blocks execution artifacts when an unregistered pass is attempted" $ do
+                let silent = emptyIntState
+                      { currentFlags = (currentFlags emptyIntState) { verbosity = Silent } }
+                (_, final) <- runIntStateResult
+                  (runRegisteredPass (PassId "test.unregistered") (pure ())) silent
+                tcErrorCount final `shouldBe` 1
+                compilationBlocked final `shouldBe` Just "unregistered compiler pass: test.unregistered"
+
+            it "keeps diagnostics structured and the legacy producer count at zero" $ do
+                sourceFiles <- findHaskellSources ["src", "app"]
+                sourcePairs <- mapM (\path -> (,) path <$> readFile path) sourceFiles
+                let producerSources = [source | (path, source) <- sourcePairs
+                      , path /= "src/Logs.hs", path /= "src/Compiler/Diagnostic.hs"]
+                    allSources = map snd sourcePairs
+                    usedCodes = concatMap (extractQuotedAfter "\"TLC-") allSources
+                concat producerSources `shouldSatisfy` (not . isInfixOf "mkLegacyDiagnostic")
+                concat allSources `shouldSatisfy` (not . isInfixOf "Debug.Trace")
+                [code | suffix <- usedCodes
+                      , let code = "TLC-" ++ suffix
+                      , looksLikeDiagnosticCode code
+                      , explainDiagnosticCode code == Nothing]
+                  `shouldBe` []
+
         -- Critical: verify stdlib compiles cleanly in strict mode (strictTypes=True is default)
         describe "Standard library strict mode compilation" $ do
             it "stdlib loads with zero type errors in strict mode" $ do
@@ -817,6 +940,158 @@ main = do
                         Right ((a, b), _) -> a `shouldNotBe` b
                         Left errs -> expectationFailure $ show errs
 
+                it "retains directed constraints between symbolic levels" $ do
+                    let result = runTC
+                          (subtype (U (LVar "lower")) (U (LVar "upper")))
+                          env0 st0
+                    case result of
+                        Right (_, st') -> do
+                            levelConstraints st' `shouldBe`
+                              [LevelAtMost (LVar "lower") (LVar "upper")]
+                            levelSubstitution st' `shouldBe` Map.empty
+                        Left errs -> expectationFailure $ show errs
+
+                it "solves symbolic level equalities without turning them into cumulativity" $ do
+                    let result = runTC
+                          (unify (U (LVar "level")) (U (LConst 2)))
+                          env0 st0
+                    case result of
+                        Right (_, st') -> do
+                            Map.lookup "level" (levelSubstitution st') `shouldBe` Just (LConst 2)
+                            levelConstraints st' `shouldBe` []
+                        Left errs -> expectationFailure $ show errs
+
+                it "rejects an inconsistency discovered through a solved level variable" $ do
+                    let action =
+                          unify (U (LVar "level")) (U (LConst 0)) `tcBind` \_ ->
+                            subtype (U (LConst 1)) (U (LVar "level"))
+                    case runTC action env0 st0 of
+                        Left errs -> show errs `shouldSatisfy` isInfixOf "universe-level inconsistency"
+                        Right _ -> expectationFailure "Expected the contradictory level constraints to fail"
+
+                it "canonicalizes successor and maximum levels" $ do
+                    TypeCheck.normalizeLevel (LSucc (LMax (LVar "b") (LVar "a"))) `shouldBe`
+                      LMax (LSucc (LVar "a")) (LSucc (LVar "b"))
+
+                it "solves successor equalities by inversion" $ do
+                    case solveLevelConstraints Map.empty
+                           [LevelEqual (LSucc (LVar "level")) (LConst 3)] of
+                        Right (subst, residual) -> do
+                            Map.lookup "level" subst `shouldBe` Just (LConst 2)
+                            residual `shouldBe` []
+                        Left err -> expectationFailure err
+
+                it "splits maximum constraints on the lower side" $ do
+                    case solveLevelConstraints Map.empty
+                           [LevelAtMost (LMax (LVar "a") (LVar "b")) (LConst 2)] of
+                        Right (_, residual) -> sort (show <$> residual) `shouldBe` sort
+                          (show <$> [ LevelAtMost (LVar "a") (LConst 2)
+                                   , LevelAtMost (LVar "b") (LConst 2)])
+                        Left err -> expectationFailure err
+
+                it "rejects incompatible symbolic lower and upper bounds" $ do
+                    case solveLevelConstraints Map.empty
+                           [ LevelAtMost (LConst 3) (LVar "level")
+                           , LevelAtMost (LVar "level") (LConst 2)
+                           ] of
+                        Left err -> err `shouldSatisfy` isInfixOf "universe-level inconsistency"
+                        Right _ -> expectationFailure "Expected incompatible level bounds to fail"
+
+                it "turns self-maximum equality into a directed bound" $ do
+                    case solveLevelConstraints Map.empty
+                           [LevelEqual (LVar "a") (LMax (LVar "a") (LVar "b"))] of
+                        Right (_, residual) -> residual `shouldBe`
+                          [LevelAtMost (LVar "b") (LVar "a")]
+                        Left err -> expectationFailure err
+
+                it "rejects symbolic successor cycles" $ do
+                    case solveLevelConstraints Map.empty
+                           [ LevelAtMost (LSucc (LVar "a")) (LVar "b")
+                           , LevelAtMost (LVar "b") (LVar "a")
+                           ] of
+                        Left err -> err `shouldSatisfy` isInfixOf "positive cycle"
+                        Right _ -> expectationFailure "Expected a successor cycle to fail"
+
+                it "generalizes and freshly instantiates level obligations" $ do
+                    let initial = st0
+                          { levelConstraints =
+                              [LevelAtMost (LVar "level") (LVar "upper")]
+                          }
+                        action = generalize (U (LVar "level")) `tcBind` instantiate
+                    case runTC action env0 initial of
+                        Right (U (LVar fresh), st') -> do
+                            fresh `shouldBe` "ℓ0"
+                            levelConstraints st' `shouldBe`
+                              [LevelAtMost (LVar "ℓ0") (LVar "ℓ1")]
+                        Right (other, _) -> expectationFailure $ "Unexpected instantiated scheme: " ++ show other
+                        Left errs -> expectationFailure $ show errs
+
+                it "keeps opaque declarations out of definitional conversion" $ do
+                    let lam = mkLambda "opaqueRuntime" [] (Id "True") (Id "Bool")
+                        cenv = initialEnvironment { topLambdas = Map.singleton "opaqueRuntime" lam }
+                    normalizeTy cenv (App (Id "opaqueRuntime") []) `shouldBe`
+                      App (Id "opaqueRuntime") []
+
+                it "unfolds declarations admitted by conversion safety" $ do
+                    let lam = mkLambda "total" [] (Id "True") (Id "Bool")
+                        cenv = initialEnvironment
+                          { topLambdas = Map.singleton "total" lam
+                          , conversionTransparent = Map.singleton "total" True
+                          }
+                    normalizeTy cenv (App (Id "total") []) `shouldBe` Id "True"
+
+                it "records source declarations admitted by the termination pass" $ do
+                    finalSt <- evalStateT
+                        (execStateT (loadFileQuiet "tests/programs/P41_Phase2_PiUniverses.tl") st)
+                        initLogState
+                    Map.lookup "p41_transparent_succ"
+                        (conversionTransparent (currentEnvironment finalSt))
+                        `shouldBe` Just True
+                    let loadedEnv = currentEnvironment finalSt
+                        Just (_, zTag) = lookupConstructor "Z" loadedEnv
+                    normalizeTy loadedEnv
+                        (App (Id "p41_transparent_succ") [ConTuple (ConsTag "Z" zTag) []])
+                        `shouldBe` App (Id "Succ") [Id "Z"]
+                    let lhs = App (Id "p41_transparent_succ")
+                                [ConTuple (ConsTag "Z" zTag) []]
+                        rhs = ConTuple (ConsTag "Succ" 1)
+                                [ConTuple (ConsTag "Z" zTag) []]
+                        conversion = runTC (definitionallyEqual lhs rhs)
+                            (buildTCEnvFromEnvironment loadedEnv) (initTCState TCStrict)
+                    case conversion of
+                        Right _ -> pure ()
+                        Left errs -> expectationFailure $ show errs
+
+                it "never treats nominal subtyping as definitional equality" $ do
+                    let animal = ClassMeta Nothing [] [] Map.empty Map.empty Map.empty
+                                   ClassNormal ["Dog"] [] [] Nothing 1 "test"
+                        dog = ClassMeta (Just "Animal") [] [] Map.empty Map.empty Map.empty
+                                ClassNormal [] [] [] Nothing 2 "test"
+                        cenv = initialEnvironment
+                          { classDecls = Map.fromList [("Animal", animal), ("Dog", dog)] }
+                        tenv = env0 { envCompiler = Just cenv }
+                    case runTC (definitionallyEqual (Id "Dog") (Id "Animal")) tenv st0 of
+                        Left _ -> pure ()
+                        Right _ -> expectationFailure "Subtype relation leaked into conversion"
+
+            describe "Phase 2 source rejection programs" $ do
+                let expectTypeRejection path = do
+                        diagnostics <- runAndGetWarnings st (loadFileQuiet path)
+                        diagnostics `shouldSatisfy`
+                            Prelude.any ("[TC]" `isInfixOf`)
+
+                it "rejects Refl for definitionally distinct values" $
+                    expectTypeRejection "tests/programs/neg/neg_phase2_bad_refl.tl"
+
+                it "rejects unfolding an opaque intrinsic in conversion" $
+                    expectTypeRejection "tests/programs/neg/neg_phase2_opaque_unfold.tl"
+
+                it "rejects treating nominal subtyping as equality" $
+                    expectTypeRejection "tests/programs/neg/neg_phase2_subtype_is_not_equality.tl"
+
+                it "rejects downward universe checking" $
+                    expectTypeRejection "tests/programs/neg/neg_phase2_universe_downcast.tl"
+
             describe "T1.5 Stage-R invariants" $ do
                 it "accepts closed executable expressions" $ do
                     validateStageRExpr (ETuple [(Just "x", ELit (LInt 1))] (Id "Point"))
@@ -863,6 +1138,18 @@ main = do
                             ETuple [(Nothing, ECall _ _ (MethodCall "speak") _ _ _),
                                     (Nothing, ECall _ _ (SuperCall "speak") _ _ _)] _ -> pure ()
                             other -> expectationFailure $ "Unexpected Stage-R calls: " ++ show other
+                        Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                it "preserves subtype coercions as inspectable Stage-R nodes" $ do
+                    let upcast = Typed
+                            (SubtypeCoerce (Id "dog") (Id "Dog") (Id "Animal"))
+                            (Id "Animal")
+                        lam = mkLambda "upcast" [Var "dog" (Id "Dog") UNDEFINED]
+                            upcast (Id "Animal")
+                    case toStageRLambda initialEnvironment Map.empty ("upcast", lam) of
+                        Just (_, rlam) -> case elabLamBody rlam of
+                            EAnn (ECoerce (EVar _) (Id "Dog") (Id "Animal")) (Id "Animal") -> pure ()
+                            other -> expectationFailure $ "Expected Stage-R coercion, got: " ++ show other
                         Nothing -> expectationFailure "Expected Stage-R lambda"
 
                 it "resolves morphism evidence per call site, including the return type" $ do
@@ -1265,6 +1552,10 @@ main = do
                     case result of
                         Right _ -> pure ()
                         Left errs -> expectationFailure $ "subtype Dog <: Animal should succeed: " ++ show errs
+                    case runTC (definitionallyEqual (Id "Dog") (Id "Animal")) tcEnv' st0 of
+                        Left _ -> pure ()
+                        Right _ -> expectationFailure
+                          "Nominal subtype success must not become definitional equality"
 
                 it "subtype Animal <: Dog fails" $ do
                     let cenv = currentEnvironment st
@@ -1313,7 +1604,62 @@ main = do
                         Right _ -> pure ()
                         Left errs -> expectationFailure $ "check Dog as Animal should pass in strict mode: " ++ show errs
 
-                it "infer ReprCast to class type returns Maybe" $ do
+                it "dependent class subsumption emits and substitutes an explicit coercion" $ do
+                    let cenv = currentEnvironment st
+                        animalCM = ClassMeta { cmOwnFields = [], cmAllFields = []
+                                             , cmParent = Nothing, cmMethods = Map.empty
+                                             , cmStaticMethods = Map.empty, cmFieldIndices = Map.empty
+                                             , cmModifier = ClassNormal, cmChildren = ["Dog"]
+                                             , cmImplements = [], cmSuperArgs = []
+                                             , cmExtern = Nothing, cmTag = 100, cmSourceFile = "" }
+                        dogCM = ClassMeta { cmOwnFields = [], cmAllFields = []
+                                          , cmParent = Just "Animal", cmMethods = Map.empty
+                                          , cmStaticMethods = Map.empty, cmFieldIndices = Map.empty
+                                          , cmModifier = ClassNormal, cmChildren = []
+                                          , cmImplements = [], cmSuperArgs = []
+                                          , cmExtern = Nothing, cmTag = 101, cmSourceFile = "" }
+                        cenv' = cenv { classDecls = Map.fromList [("Animal", animalCM), ("Dog", dogCM)] }
+                        fnTy = Pi (Just "x") (Id "Animal") (App (Id "FamilyOf") [Id "x"])
+                        tcEnv' = emptyTCEnv
+                            { envCompiler = Just cenv'
+                            , varTypes = Map.fromList [("dog", Id "Dog")] }
+                        action = inferAppElab (Id "family") fnTy [Id "dog"]
+                    case runTC action tcEnv' (initTCState TCStrict) of
+                        Right ((elab, resultTy), _) -> do
+                            resultTy `shouldBe` App (Id "FamilyOf")
+                                [SubtypeCoerce (Id "dog") (Id "Dog") (Id "Animal")]
+                            case elab of
+                                Typed (App _ [Typed (SubtypeCoerce _ (Id "Dog") (Id "Animal")) (Id "Animal")]) _ -> pure ()
+                                other -> expectationFailure $ "Expected explicit upcast argument, got: " ++ show other
+                        Left errs -> expectationFailure $ show errs
+
+                it "ordinary elaborated subsumption emits an explicit coercion" $ do
+                    let cenv = currentEnvironment st
+                        animalCM = ClassMeta { cmOwnFields = [], cmAllFields = []
+                                             , cmParent = Nothing, cmMethods = Map.empty
+                                             , cmStaticMethods = Map.empty, cmFieldIndices = Map.empty
+                                             , cmModifier = ClassNormal, cmChildren = ["Dog"]
+                                             , cmImplements = [], cmSuperArgs = []
+                                             , cmExtern = Nothing, cmTag = 100, cmSourceFile = "" }
+                        dogCM = ClassMeta { cmOwnFields = [], cmAllFields = []
+                                          , cmParent = Just "Animal", cmMethods = Map.empty
+                                          , cmStaticMethods = Map.empty, cmFieldIndices = Map.empty
+                                          , cmModifier = ClassNormal, cmChildren = []
+                                          , cmImplements = [], cmSuperArgs = []
+                                          , cmExtern = Nothing, cmTag = 101, cmSourceFile = "" }
+                        cenv' = cenv { classDecls = Map.fromList [("Animal", animalCM), ("Dog", dogCM)] }
+                        tcEnv' = emptyTCEnv
+                            { envCompiler = Just cenv'
+                            , varTypes = Map.singleton "dog" (Id "Dog") }
+                    case runTC (checkElab (Id "dog") (Id "Animal"))
+                           tcEnv' (initTCState TCStrict) of
+                        Right (Typed (SubtypeCoerce (Typed (Id "dog") (Id "Dog"))
+                                                   (Id "Dog") (Id "Animal"))
+                                     (Id "Animal"), _) -> pure ()
+                        Right (other, _) -> expectationFailure $ "Expected explicit coercion, got: " ++ show other
+                        Left errs -> expectationFailure $ show errs
+
+                it "rejects using repr 'as' for a class downcast" $ do
                     let cenv = currentEnvironment st
                     let dogCM = ClassMeta { cmOwnFields = [], cmAllFields = []
                                           , cmParent = Nothing, cmMethods = Map.empty
@@ -1323,10 +1669,34 @@ main = do
                                           , cmExtern = Nothing, cmTag = 101, cmSourceFile = "" }
                         cenv' = cenv { classDecls = Map.insert "Dog" dogCM (classDecls cenv) }
                         tcEnv' = emptyTCEnv { envCompiler = Just cenv' }
-                    let result = runTC (infer (ReprCast (Lit (LInt 1)) (Id "Dog"))) tcEnv' st0
+                    let result = runTC (infer (ReprCast (Lit (LInt 1)) (Id "Dog")))
+                            tcEnv' (initTCState TCStrict)
                     case result of
+                        Left errs -> show errs `shouldSatisfy` isInfixOf "use downcast"
+                        Right _ -> expectationFailure "Class casts must not use repr 'as'"
+
+                it "types a checked class downcast as Maybe(TargetClass)" $ do
+                    let cenv = currentEnvironment st
+                        animalCM = ClassMeta { cmOwnFields = [], cmAllFields = []
+                                             , cmParent = Nothing, cmMethods = Map.empty
+                                             , cmStaticMethods = Map.empty, cmFieldIndices = Map.empty
+                                             , cmModifier = ClassNormal, cmChildren = ["Dog"]
+                                             , cmImplements = [], cmSuperArgs = []
+                                             , cmExtern = Nothing, cmTag = 100, cmSourceFile = "" }
+                        dogCM = ClassMeta { cmOwnFields = [], cmAllFields = []
+                                          , cmParent = Just "Animal", cmMethods = Map.empty
+                                          , cmStaticMethods = Map.empty, cmFieldIndices = Map.empty
+                                          , cmModifier = ClassNormal, cmChildren = []
+                                          , cmImplements = [], cmSuperArgs = []
+                                          , cmExtern = Nothing, cmTag = 101, cmSourceFile = "" }
+                        cenv' = cenv { classDecls = Map.fromList [("Animal", animalCM), ("Dog", dogCM)] }
+                        tcEnv' = emptyTCEnv
+                            { envCompiler = Just cenv'
+                            , varTypes = Map.singleton "animal" (Id "Animal") }
+                        expression = App (Id "downcast") [Id "Dog", Id "animal"]
+                    case runTC (infer expression) tcEnv' (initTCState TCStrict) of
                         Right (ty, _) -> ty `shouldBe` App (Id "Maybe") [Id "Dog"]
-                        Left errs -> expectationFailure $ "infer ReprCast to Dog should return Maybe(Dog): " ++ show errs
+                        Left errs -> expectationFailure $ show errs
 
                 it "SubtypeMismatch error has [TC] prefix" $ do
                     showTCError (SubtypeMismatch (Id "Int") (Id "Bool")) `shouldSatisfy` ("TC" `isInfixOf`)
@@ -2566,15 +2936,20 @@ main = do
                 levelLeq (LConst 0) (LConst 1) `shouldBe` Just True
                 levelLeq (LConst 1) (LConst 1) `shouldBe` Just True
                 levelLeq (LConst 2) (LConst 1) `shouldBe` Just False
-            it "levelLeq returns Nothing for LVar" $ do
+            it "levelLeq decides structural facts and defers symbolic comparisons" $ do
                 levelLeq (LVar "l") (LConst 1) `shouldBe` Nothing
-                levelLeq (LConst 0) (LVar "l") `shouldBe` Nothing
+                levelLeq (LConst 0) (LVar "l") `shouldBe` Just True
+                levelLeq (LVar "l") (LSucc (LVar "l")) `shouldBe` Just True
+                levelLeq (LMax (LVar "l") (LVar "m")) (LVar "u") `shouldBe` Nothing
             it "levelEq on concrete levels" $ do
                 levelEq (LConst 0) (LConst 0) `shouldBe` Just True
                 levelEq (LConst 0) (LConst 1) `shouldBe` Just False
+                levelEq (LSucc (LConst 0)) (LConst 1) `shouldBe` Just True
+                levelEq (LMax (LConst 0) (LConst 1))
+                        (LMax (LConst 1) (LConst 0)) `shouldBe` Just True
             it "levelEq on matching LVars" $ do
                 levelEq (LVar "l") (LVar "l") `shouldBe` Just True
-                levelEq (LVar "l") (LVar "m") `shouldBe` Just False
+                levelEq (LVar "l") (LVar "m") `shouldBe` Nothing
             it "showLevel renders correctly" $ do
                 showLevel (LConst 0) `shouldBe` "0"
                 showLevel (LConst 3) `shouldBe` "3"
@@ -2618,6 +2993,27 @@ main = do
             it "Sigma Nothing always substitutes" $ do
                 let result = substTyVar "a" (Id "Int") (Sigma Nothing (Id "a") (Id "a"))
                 result `shouldBe` Sigma Nothing (Id "Int") (Id "Int")
+
+            it "alpha-renames a Pi binder that would capture the replacement" $ do
+                let ty = Pi (Just "y") (Id "Nat")
+                           (App (Id "Pair") [Id "x", Id "y"])
+                    result = substTyVar "x" (Id "y") ty
+                result `shouldBe` Pi (Just "y$0") (Id "Nat")
+                    (App (Id "Pair") [Id "y", Id "y$0"])
+                freeTermNames result `shouldSatisfy` elem "y"
+
+            it "substitutes the value argument into a dependent Pi result" $ do
+                let fnTy = Pi (Just "n") (Id "Nat")
+                             (App (Id "Vec") [Id "Int", Id "n"])
+                    tcEnv = emptyTCEnv { varTypes = Map.fromList
+                        [("atSize", fnTy), ("size", Id "Nat")] }
+                case runTC (infer (App (Id "atSize") [Id "size"])) tcEnv (initTCState TCStrict) of
+                    Right (ty, _) -> ty `shouldBe` App (Id "Vec") [Id "Int", Id "size"]
+                    Left errs -> expectationFailure $ show errs
+
+            it "records default multiplicity with binder relevance" $ do
+                binderMultiplicity defaultExplicitBinderInfo `shouldBe` Unrestricted
+                binderMultiplicity defaultImplicitBinderInfo `shouldBe` Zero
 
         -- ==================================================================
         -- TC: Alpha-Renaming in Unify for TPi/TSigma

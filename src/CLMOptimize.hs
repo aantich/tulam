@@ -16,15 +16,20 @@ module CLMOptimize
 
 import CLM
 import Surface (Name, Literal(..), ConsTag(..))
-import Logs (SourceInfo(..), mkLogPayload)
+import Logs hiding (mkLogPayload)
 import State
 import Intrinsics (lookupIntrinsic, boolToCLM)
 
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
 import Control.Monad.Trans.State.Strict (get, put, modify)
+import Control.Monad (when)
 import Control.Monad.IO.Class (liftIO)
 import Data.List (intercalate)
+
+mkLogPayload :: SourceInfo -> String -> LogPayload
+mkLogPayload origin body = mkDiagnostic "TLC-MONO-0001" stageMonomorphization
+  SeverityError StaticDiagnostic origin "residual semantic dispatch" body
 
 --------------------------------------------------------------------------------
 -- Pass framework
@@ -64,9 +69,11 @@ runCLMOptPasses = do
             -- Run each enabled pass
             mapM_ (\pass -> do
                 if isPassEnabled (passName pass) optFlags
-                    then applyPassToAll pass
+                    then runRegisteredPass (PassId ("clm." ++ passName pass))
+                           (applyPassToAll pass)
                     else pure ()
                 ) allCLMPasses
+            emitOptimizationSummary
     -- NOTE: residual CLMIAP diagnostics live in CompileDriver, not here.
     -- Per-module runCLMOptPasses runs before per-target monomorphization, so
     -- generic stdlib lambdas legitimately still carry CLMIAP at this stage.
@@ -111,15 +118,65 @@ applyPassToAll pass = do
     st <- get
     let env = currentEnvironment st
     let f = passRun pass env
+    let beforeLams = clmLambdas env
+    let beforeInsts = clmInstances env
+    let afterLams = Map.map (applyToLam f) beforeLams
+    let afterInsts = Map.map (applyToLam f) beforeInsts
     let env' = env
-            { clmLambdas = Map.map (applyToLam f) (clmLambdas env)
-            , clmInstances = Map.map (applyToLam f) (clmInstances env)
+            { clmLambdas = afterLams
+            , clmInstances = afterInsts
             }
     put st { currentEnvironment = env' }
+    let beforeSize = totalMapSize beforeLams + totalMapSize beforeInsts
+        afterSize = totalMapSize afterLams + totalMapSize afterInsts
+        changed = changedCount beforeLams afterLams + changedCount beforeInsts afterInsts
+        remarks = remarkLevel (currentFlags st)
+        applied = changed > 0 && remarks `elem` [RemarksOptimization, RemarksAll]
+        missed = changed == 0 && remarks `elem` [RemarksMissed, RemarksAll]
+    if applied
+      then emitDiagnosticNow $ (mkDiagnostic "TLC-OPT-0001" stageOptimization
+             SeverityRemark OptimizationDiagnostic SourceInteractive
+             (passName pass ++ " applied")
+             (show changed ++ " function(s) changed; CLM nodes "
+               ++ show beforeSize ++ " -> " ++ show afterSize))
+             { diagnosticNotes = [passDescr pass] }
+      else if missed
+        then emitDiagnosticNow $ (mkDiagnostic "TLC-OPT-0002" stageOptimization
+               SeverityRemark OptimizationDiagnostic SourceInteractive
+               (passName pass ++ " made no changes")
+               "No eligible expression was found in this module.")
+               { diagnosticHelp = [passDescr pass] }
+        else pure ()
   where
     applyToLam :: (CLMExpr -> CLMExpr) -> CLMLam -> CLMLam
     applyToLam f (CLMLam vars body) = CLMLam vars (f body)
     applyToLam f (CLMLamCases vars bodies) = CLMLamCases vars (Prelude.map f bodies)
+
+    totalMapSize = sum . Prelude.map lamSize . Map.elems
+    lamSize (CLMLam _ body) = clmSize body
+    lamSize (CLMLamCases _ bodies) = sum (Prelude.map clmSize bodies)
+    changedCount before after = Prelude.length
+      [ name | (name, old) <- Map.toList before
+             , Just new <- [Map.lookup name after]
+             , show old /= show new ]
+
+emitOptimizationSummary :: IntState ()
+emitOptimizationSummary = do
+  st <- get
+  let flags = currentFlags st
+      env = currentEnvironment st
+      functions = Map.size (clmLambdas env) + Map.size (clmInstances env)
+      nodes = sum (Prelude.map lamSize (Map.elems (clmLambdas env)))
+            + sum (Prelude.map lamSize (Map.elems (clmInstances env)))
+  when (remarkLevel flags `elem` [RemarksSummary, RemarksAll]) $
+    emitDiagnosticNow $ mkDiagnostic "TLC-OPT-0003" stageOptimization SeverityRemark
+      OptimizationDiagnostic SourceInteractive "optimization summary"
+      (show functions ++ " function(s), " ++ show nodes ++ " CLM node(s), "
+        ++ show (Prelude.length (Prelude.filter (\p -> isPassEnabled (passName p) (optSettings flags)) allCLMPasses))
+        ++ " pass(es) enabled")
+  where
+    lamSize (CLMLam _ body) = clmSize body
+    lamSize (CLMLamCases _ bodies) = sum (Prelude.map clmSize bodies)
 
 --------------------------------------------------------------------------------
 -- Utility functions

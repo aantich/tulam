@@ -2,13 +2,49 @@
   "schemaVersion": 1,
   "suites": [
     {
+      "name": "surface-language-conformance",
+      "kind": "primary-acceptance",
+      "command": ["./tests/run_conformance.sh"],
+      "backends": ["frontend", "bytecode", "llvm"],
+      "expected": {
+        "policy": "no-regressions-with-explicit-known-gaps",
+        "features": 100,
+        "programs": 52,
+        "resultRows": 65,
+        "passRows": 26,
+        "knownGapRows": 39,
+        "failures": 0,
+        "unexpectedPasses": 0
+      },
+      "timeoutSeconds": 3600,
+      "requires": ["stack", "ghc", "clang++", "python3"]
+    },
+    {
+      "name": "compiler-diagnostics",
+      "kind": "compiler-product-acceptance",
+      "command": ["./tests/run_diagnostics.sh"],
+      "backends": ["frontend", "bytecode"],
+      "expected": {"policy": "exact-pass-count", "checks": 18, "failures": 0},
+      "timeoutSeconds": 300,
+      "requires": ["stack", "python3", "rg"]
+    },
+    {
       "name": "unit",
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "bytecode", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 566},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 598},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "clang++"]
+    },
+    {
+      "name": "phase-source-conformance",
+      "kind": "source-conformance",
+      "command": ["./tests/run_phase_programs.sh"],
+      "backends": ["frontend", "bytecode", "llvm"],
+      "expected": {"policy": "exact-pass-count", "programs": 4, "perBackend": 43, "failures": 0},
+      "timeoutSeconds": 600,
+      "requires": ["stack", "clang++"]
     },
     {
       "name": "core-backend-parity",
@@ -24,7 +60,7 @@
       "kind": "differential",
       "command": ["./tests/run_classes.sh"],
       "backends": ["bytecode", "llvm"],
-      "expected": {"policy": "exact-pass-count", "perBackend": 9, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "perBackend": 13, "failures": 0},
       "timeoutSeconds": 180,
       "requires": ["stack", "clang++"]
     },

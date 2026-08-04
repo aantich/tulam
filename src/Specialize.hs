@@ -30,12 +30,10 @@ import Data.Maybe (mapMaybe, catMaybes, fromMaybe)
 import Surface
 import State
 import Monomorphize (resolveImplicitCalls, inferExprTypeName)
-import qualified Debug.Trace as DT
 
 -- | Conditional debug trace (mirrors Monomorphize.dbg).
 dbg :: Bool -> String -> a -> a
-dbg False _ x = x
-dbg True msg x = DT.trace ("[spec] " ++ msg) x
+dbg _ _ x = x
 
 -- ============================================================================
 -- Public API
@@ -195,6 +193,7 @@ collectFromExpr st typeEnv expr = case expr of
     Typed e _ -> collectFromExpr st typeEnv e
     RecFieldAccess _ e -> collectFromExpr st typeEnv e
     ReprCast e _ -> collectFromExpr st typeEnv e
+    SubtypeCoerce e _ _ -> collectFromExpr st typeEnv e
     ArrayLit es -> concatMap (collectFromExpr st typeEnv) es
     _ -> []
 
@@ -361,6 +360,8 @@ substituteTypeVarsInExpr subst = go
     go (BinaryOp op l r) = BinaryOp op (go l) (go r)
     go (RecFieldAccess ac e) = RecFieldAccess ac (go e)
     go (ReprCast e t) = ReprCast (go e) (applyTypeSubst subst t)
+    go (SubtypeCoerce e fromTy toTy) =
+        SubtypeCoerce (go e) (applyTypeSubst subst fromTy) (applyTypeSubst subst toTy)
     go (ArrayLit es) = ArrayLit (map go es)
     go e = e
 
@@ -418,6 +419,7 @@ rewriteExpr debug env allInstances typeEnv = go
         Typed e t -> Typed (go e) t
         RecFieldAccess ac e -> RecFieldAccess ac (go e)
         ReprCast e t -> ReprCast (go e) t
+        SubtypeCoerce e fromTy toTy -> SubtypeCoerce (go e) fromTy toTy
         ArrayLit es -> ArrayLit (map go es)
         _ -> expr
 

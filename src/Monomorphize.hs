@@ -38,17 +38,15 @@ import qualified ElabMetadata as EM
 import ElabMetadata (binderRole, binderVisibility, defaultExplicitBinderInfo, isSemanticRole)
 import ElabCore
 import ElabObligation
-import qualified Debug.Trace as DT
 
 -- | Type environment: maps variable names to their concrete type names.
 -- Built from Lambda params (which now have concrete types after the TC annotation pass).
 type TypeEnv = HashMap Name Name
 
--- | Conditional debug trace: emits a message when debug flag is True.
--- Uses Debug.Trace.trace (unsafePerformIO) so it works in pure code.
+-- | Pure transforms cannot write diagnostics. The flag is retained in the API
+-- until decision records are returned alongside the transformed program.
 dbg :: Bool -> String -> a -> a
-dbg False _ x = x
-dbg True msg x = DT.trace ("[mono] " ++ msg) x
+dbg _ _ x = x
 
 -- ============================================================================
 -- Pipeline Integration (Pass 3.5)
@@ -246,6 +244,7 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
     lower (EUnary op e retTy) = annotate retTy $ UnaryOp op (lower e)
     lower (EBinary op l r retTy) = annotate retTy $ BinaryOp op (lower l) (lower r)
     lower (EReprCast e targetTy retTy) = annotate retTy $ ReprCast (lower e) targetTy
+    lower (ECoerce e _fromTy toTy) = Typed (lower e) toTy
     lower (ERecordConstruct n fields retTy) = annotate retTy $
         RecordConstruct n [(fn, lower e) | (fn, e) <- fields]
     lower (ERecordUpdate base fields retTy) = annotate retTy $
@@ -522,6 +521,7 @@ resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet =
         BinaryOp op l r -> BinaryOp op (go l) (go r)
         RecFieldAccess ac e -> RecFieldAccess ac (go e)
         ReprCast e t -> ReprCast (go e) t
+        SubtypeCoerce e fromTy toTy -> SubtypeCoerce (go e) fromTy toTy
         ArrayLit es -> ArrayLit (map go es)
         Instance sn mTag ta impls reqs -> Instance sn mTag ta (map go impls) reqs
         _ -> expr  -- Lit, Id (non-implicit), U, UNDEFINED, Intrinsic, etc.
@@ -1098,6 +1098,7 @@ inferExprTypeName env _ (UnaryOp op _) =
         Nothing -> Nothing
 -- Phase 5.1: ReprCast — the target type
 inferExprTypeName _ _ (ReprCast _ t) = exprToTypeName t
+inferExprTypeName _ _ (SubtypeCoerce _ _ toTy) = exprToTypeName toTy
 -- Phase 5.1: Statements — type of last statement
 inferExprTypeName env typeEnv (Statements stmts) =
     case reverse stmts of

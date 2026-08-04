@@ -12,12 +12,14 @@ module Backends.Bytecode.Runner
     ( runBytecode
     , evalInteractive
     , compileToBytecode
+    , compileToBytecodeDiagnostic
     , BytecodeResult(..)
     ) where
 
 import qualified Data.HashMap.Strict as Map
 import qualified Data.Text as T
 import Data.List (nub)
+import Data.IORef (readIORef)
 
 import Surface (Name, Lambda(..), Expr(..), Var(..), hasImplicit, mkLambda)
 import State (Environment(..), InterpreterState(..), MonomorphLevel(..), CurrentFlags(..))
@@ -25,16 +27,18 @@ import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), buildCompilationPlan)
 import CLM (CLMLam, findResidualCLMIAP)
 import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
-import Backends.Bytecode.Compile (compileCLMModule, compileCLMModuleWith)
-import Backends.Bytecode.Module (BytecodeModule(..), dumpModule)
-import Backends.Bytecode.VM (VMState, VMError, initVM, runFunctionByName)
+import Backends.Bytecode.Compile (compileCLMModule, compileCLMModuleWithDebug)
+import Backends.Bytecode.Module (BytecodeModule(..), dumpModule, lookupSourceAtPC)
+import Backends.Bytecode.VM (VMState(..), VMError, Frame(..), initVM, runFunctionByName)
 import Backends.Bytecode.Value (Val, valToString)
+import Logs
 
 -- | Result of bytecode compilation/execution.
 data BytecodeResult
     = BCRunOK Val              -- ^ Execution succeeded with result
     | BCCompileError String    -- ^ Compilation failed
     | BCRuntimeError String    -- ^ VM runtime error
+    | BCDiagnostic Diagnostic  -- ^ Structured backend/runtime failure
     | BCDisassembly String     -- ^ Disassembly output
     deriving (Show)
 
@@ -48,29 +52,36 @@ evalInteractive env state expr = do
         -- Temporarily add to topLambdas
         env' = env { topLambdas = Map.insert replName replLam (topLambdas env) }
     -- Compile and run using the augmented environment
-    case compileToBytecodeWith env' state [replName] of
-        Left err -> return $ BCCompileError err
+    case compileToBytecodeDiagnostic env' state [replName] of
+        Left diagnostic -> return $ BCDiagnostic diagnostic
         Right bm -> do
             vm <- initVM bm
             result <- runFunctionByName vm (T.pack replName) []
             case result of
-                Left vmErr -> return $ BCRuntimeError (show vmErr)
+                Left vmErr -> BCDiagnostic <$> vmDiagnostic vm vmErr
                 Right val  -> return $ BCRunOK val
 
 -- | Compile tulam functions to a BytecodeModule.
 -- This is the compilation half — shared with disassembly and other tools.
 compileToBytecode :: Environment -> InterpreterState -> [Name] -> Either String BytecodeModule
-compileToBytecode = compileToBytecodeWith
+compileToBytecode env state names = case compileToBytecodeDiagnostic env state names of
+    Left diagnostic -> Left (diagnosticTitle diagnostic ++ ": " ++ message diagnostic)
+    Right bytecode -> Right bytecode
 
--- | Internal: compile with a given environment (allows temp function injection).
-compileToBytecodeWith :: Environment -> InterpreterState -> [Name] -> Either String BytecodeModule
-compileToBytecodeWith _env state _funcNames
+-- | Structured compilation half used by the driver and REPL. Every boundary
+-- failure retains the stage that discovered it; the String API above remains
+-- only for compatibility with callers that do not yet consume diagnostics.
+compileToBytecodeDiagnostic :: Environment -> InterpreterState -> [Name]
+                            -> Either Diagnostic BytecodeModule
+compileToBytecodeDiagnostic _env state _funcNames
     | Just reason <- compilationBlocked state =
-        Left $ "Compilation blocked after strict front-end failure: " ++ reason
-compileToBytecodeWith env state funcNames =
+        Left $ bcDiagnostic "TLC-PIPE-0001" stageDriver GeneralDiagnostic
+          SourceInteractive "compilation blocked" reason
+compileToBytecodeDiagnostic env state funcNames =
     case Map.lookup "native" (targetExterns env) of
-        Nothing -> Left
-            "Native target not loaded. Load lib/Backend/LLVM/Native.tl first."
+        Nothing -> Left $ bcDiagnostic "TLC-TARGET-0001" stageTargetPlanning TargetDiagnostic
+            SourceInteractive "bytecode target prerequisites are unavailable"
+            "Load lib/Backend/LLVM/Native.tl first."
         Just _allTexterns -> do
             -- Step 1: Build compilation plan (reachability + monomorphization)
             let flags = currentFlags state
@@ -79,11 +90,13 @@ compileToBytecodeWith env state funcNames =
 
             -- Compiled backends consume Stage-R as their semantic boundary.
             case cpStageRIssues plan of
-                issues@(_:_) -> Left $ "Typed IR boundary failed:\n"
-                    ++ unlines (map ("  - " ++) issues)
+                issues@(_:_) -> Left $ bcDiagnostic "TLC-ELAB-0001" stageElaboration StaticDiagnostic
+                    SourceInteractive "typed IR boundary failed"
+                    (unlines (map ("  - " ++) issues))
                 [] -> case cpUnresolved plan of
-                    xs@(_:_) -> Left $ "Monomorphization failed — " ++ show (length xs)
-                        ++ " unresolved implicit dispatch call(s):\n"
+                    xs@(_:_) -> Left $ bcDiagnostic "TLC-MONO-0001" stageMonomorphization StaticDiagnostic
+                        SourceInteractive "unresolved semantic dispatch" $
+                        show (length xs) ++ " unresolved implicit dispatch call(s):\n"
                         ++ unlines (map ("  - " ++) (nub xs))
                         ++ "Add type annotations or check that instances exist for these functions."
                     [] -> do
@@ -91,8 +104,9 @@ compileToBytecodeWith env state funcNames =
                         let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
 
                         if Map.null compilable
-                            then Left
-                                "No compilable functions found. Check that the function exists and has concrete types."
+                            then Left $ bcDiagnostic "TLC-TARGET-0002" stageTargetPlanning TargetDiagnostic
+                                SourceInteractive "no compilable functions found"
+                                "Check that the entry function exists and has concrete types."
                             else do
                                 -- Step 2: Convert plan functions to CLM
                                 let classPlan = buildClassDispatchPlan env
@@ -104,10 +118,13 @@ compileToBytecodeWith env state funcNames =
                                 -- Build constructor tag map from environment for CLMID → NEWCON resolution
                                 let consTagMap = Map.map snd (constructors env)
                                 case findResidualCLMIAP allCLM of
-                                    xs@(_:_) -> Left $ "CLM boundary failed - residual implicit dispatch:\n"
-                                        ++ unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs]
-                                    [] -> case compileCLMModuleWith "tulam_bytecode" allCLM consTagMap of
-                                        Left err -> Left $ "Bytecode compilation error: " ++ show err
+                                    xs@(_:_) -> Left $ bcDiagnostic "TLC-CLM-0001" stageCLM StaticDiagnostic
+                                        SourceInteractive "CLM boundary contains residual dispatch"
+                                        (unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs])
+                                    [] -> case compileCLMModuleWithDebug "tulam_bytecode" allCLM consTagMap
+                                               (Map.map lamSrcInfo (Map.union compilable compilableInsts)) of
+                                        Left err -> Left $ bcFailure SourceInteractive
+                                          "bytecode compilation failed" (show err)
                                         Right bm -> Right bm
   where
     isRuntimeInstance lam = body lam /= Intrinsic
@@ -120,14 +137,38 @@ runBytecode env state funcNames = do
     let entryPoint = if "main" `elem` funcNames then "main" else last funcNames
     case Map.lookup entryPoint (topLambdas env) of
         Just lam | not (null (params lam)) ->
-            return $ BCCompileError $
-                "Invalid bytecode entry '" ++ entryPoint ++ "': expected a nullary function/action, but found arity "
+            return $ BCDiagnostic $ bcFailure (lamSrcInfo lam) "invalid bytecode entry" $
+                "Expected a nullary function/action, but '" ++ entryPoint ++ "' has arity "
                 ++ show (length (params lam)) ++ "."
-        _ -> case compileToBytecode env state funcNames of
-            Left err -> return $ BCCompileError err
+        _ -> case compileToBytecodeDiagnostic env state funcNames of
+            Left diagnostic -> return $ BCDiagnostic diagnostic
             Right bm -> do
                 vm <- initVM bm
                 result <- runFunctionByName vm (T.pack entryPoint) []
                 case result of
-                    Left vmErr -> return $ BCRuntimeError (show vmErr)
+                    Left vmErr -> BCDiagnostic <$> vmDiagnostic vm vmErr
                     Right val  -> return $ BCRunOK val
+
+vmDiagnostic :: VMState -> VMError -> IO Diagnostic
+vmDiagnostic vm vmError = do
+    pc <- readIORef (vmPC vm)
+    frames <- readIORef (vmCallStack vm)
+    let origin = maybe SourceInteractive id (lookupSourceAtPC (vmModule vm) (max 0 (pc - 1)))
+        stackNotes = [ "caller function index " ++ show (frFuncIdx frame)
+                     ++ " at bytecode offset " ++ show (frRetPC frame)
+                     | frame <- take 12 frames ]
+    pure $ (mkDiagnostic "TLC-RUN-0001" stageBytecodeRuntime SeverityError
+      RuntimeDiagnostic origin "bytecode execution failed" (show vmError))
+      { diagnosticNotes = stackNotes
+      , diagnosticTarget = Just "bytecode"
+      }
+
+bcFailure :: SourceInfo -> String -> String -> Diagnostic
+bcFailure origin title body =
+  bcDiagnostic "TLC-BC-0001" stageBytecode TargetDiagnostic origin title body
+
+bcDiagnostic :: String -> StageId -> DiagnosticCategory -> SourceInfo
+             -> String -> String -> Diagnostic
+bcDiagnostic code stage category origin title body =
+  (mkDiagnostic code stage SeverityError category origin title body)
+    { diagnosticTarget = Just "bytecode" }

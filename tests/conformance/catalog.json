@@ -1,0 +1,649 @@
+{
+  "schemaVersion": 1,
+  "authority": "doc/LanguageReference.md",
+  "families": [
+    {"id": "modules", "title": "Source files and modules", "reference": "Section 2", "minimumCases": 2},
+    {"id": "lexical", "title": "Lexical structure and literals", "reference": "Section 3", "minimumCases": 2},
+    {"id": "types", "title": "Universes and type expressions", "reference": "Section 4", "minimumCases": 2},
+    {"id": "data", "title": "Data declarations and records", "reference": "Section 5", "minimumCases": 2},
+    {"id": "sigma", "title": "Sigma and existential values", "reference": "Section 6", "minimumCases": 2},
+    {"id": "functions", "title": "Functions, values, and operators", "reference": "Section 7", "minimumCases": 2},
+    {"id": "control", "title": "Bindings and control flow", "reference": "Section 8", "minimumCases": 2},
+    {"id": "evidence", "title": "Structures, algebras, and morphisms", "reference": "Section 9", "minimumCases": 2},
+    {"id": "laws", "title": "Laws and propositions", "reference": "Section 10", "minimumCases": 2},
+    {"id": "primitives", "title": "Primitives, intrinsics, and repr", "reference": "Section 11", "minimumCases": 2},
+    {"id": "classes", "title": "Classes and objects", "reference": "Section 12", "minimumCases": 2},
+    {"id": "effects", "title": "Effects and handlers", "reference": "Section 13", "minimumCases": 2},
+    {"id": "actions", "title": "Action sequencing", "reference": "Section 14", "minimumCases": 2},
+    {"id": "laziness", "title": "Explicit laziness", "reference": "Section 15", "minimumCases": 2},
+    {"id": "targets", "title": "Targets and placement", "reference": "Section 16", "minimumCases": 2},
+    {"id": "concurrency", "title": "Concurrency and mutation", "reference": "Section 17", "minimumCases": 2},
+    {"id": "interop", "title": "Foreign interop", "reference": "Section 18", "minimumCases": 2},
+    {"id": "static", "title": "Static semantics", "reference": "Section 19", "minimumCases": 2}
+  ],
+  "features": [
+    {"id": "modules.header", "family": "modules", "title": "Module header", "reference": "2"},
+    {"id": "modules.import", "family": "modules", "title": "Explicit import", "reference": "2"},
+    {"id": "modules.import-filter", "family": "modules", "title": "Import filters and hiding", "reference": "2"},
+    {"id": "modules.open", "family": "modules", "title": "Open import", "reference": "2"},
+    {"id": "modules.export", "family": "modules", "title": "Export list", "reference": "2"},
+    {"id": "modules.private", "family": "modules", "title": "Private declaration", "reference": "2"},
+    {"id": "modules.opaque", "family": "modules", "title": "Opaque type", "reference": "2"},
+
+    {"id": "lexical.comments", "family": "lexical", "title": "Line, block, and documentation comments", "reference": "3.1"},
+    {"id": "lexical.identifiers", "family": "lexical", "title": "Identifier classes", "reference": "3.2"},
+    {"id": "lexical.keywords", "family": "lexical", "title": "Reserved and contextual words", "reference": "3.3"},
+    {"id": "lexical.separators", "family": "lexical", "title": "Semicolon and comma rule", "reference": "3.4"},
+    {"id": "lexical.literals", "family": "lexical", "title": "All literal families", "reference": "3.5"},
+
+    {"id": "types.universes", "family": "types", "title": "Universe hierarchy", "reference": "4.1"},
+    {"id": "types.application", "family": "types", "title": "Type application", "reference": "4.2"},
+    {"id": "types.pi", "family": "types", "title": "Proper dependent Pi", "reference": "4.3"},
+    {"id": "types.forall", "family": "types", "title": "Universal quantification", "reference": "4.3"},
+    {"id": "types.sigma", "family": "types", "title": "Dependent Sigma", "reference": "4.4"},
+    {"id": "types.exists", "family": "types", "title": "Existential quantification", "reference": "4.4"},
+    {"id": "types.sum-product", "family": "types", "title": "Type-level sum and product", "reference": "4.5"},
+    {"id": "types.records", "family": "types", "title": "Structural record and open row types", "reference": "4.6"},
+    {"id": "types.effects", "family": "types", "title": "Effect types and rows", "reference": "4.7"},
+    {"id": "types.precedence", "family": "types", "title": "Type precedence", "reference": "4.8"},
+
+    {"id": "data.empty-enum", "family": "data", "title": "Empty and enumeration types", "reference": "5.1"},
+    {"id": "data.sum-fields", "family": "data", "title": "Sum constructors with fields", "reference": "5.2"},
+    {"id": "data.implicit-constructor", "family": "data", "title": "Implicit constructor product", "reference": "5.3"},
+    {"id": "data.spread", "family": "data", "title": "Nominal field spread", "reference": "5.4"},
+    {"id": "data.dependent-fields", "family": "data", "title": "Dependent field telescope", "reference": "5.5"},
+    {"id": "data.gadt", "family": "data", "title": "GADT constructor results", "reference": "5.6"},
+    {"id": "data.deriving", "family": "data", "title": "Deriving clause", "reference": "5.7"},
+    {"id": "data.construction", "family": "data", "title": "Positional and named construction", "reference": "5.8"},
+    {"id": "data.tuples-records", "family": "data", "title": "Tuple and structural record values", "reference": "5.9"},
+    {"id": "data.update-projection", "family": "data", "title": "Record update and projection", "reference": "5.10"},
+
+    {"id": "sigma.introduction", "family": "sigma", "title": "Expected-type existential introduction", "reference": "6.1"},
+    {"id": "sigma.elimination", "family": "sigma", "title": "Scoped unpack elimination", "reference": "6.2"},
+    {"id": "sigma.escape-rejection", "family": "sigma", "title": "Existential escape rejection", "reference": "6.2"},
+
+    {"id": "functions.named", "family": "functions", "title": "Named functions", "reference": "7.1"},
+    {"id": "functions.implicit", "family": "functions", "title": "Implicit parameters", "reference": "7.2"},
+    {"id": "functions.requires", "family": "functions", "title": "Per-function constraints", "reference": "7.3"},
+    {"id": "functions.placement", "family": "functions", "title": "Placement clause", "reference": "7.4"},
+    {"id": "functions.lambda", "family": "functions", "title": "Anonymous function", "reference": "7.5"},
+    {"id": "functions.value", "family": "functions", "title": "Immutable value", "reference": "7.6"},
+    {"id": "functions.application", "family": "functions", "title": "Application", "reference": "7.7"},
+    {"id": "functions.fixity", "family": "functions", "title": "Operator declaration and fixity", "reference": "7.7"},
+
+    {"id": "control.let", "family": "control", "title": "Single and block let", "reference": "8.1"},
+    {"id": "control.if", "family": "control", "title": "Conditional", "reference": "8.2"},
+    {"id": "control.match", "family": "control", "title": "Pattern matching", "reference": "8.3"},
+    {"id": "control.annotation", "family": "control", "title": "Expression annotation", "reference": "8.4"},
+
+    {"id": "evidence.structure", "family": "evidence", "title": "General structure", "reference": "9.1"},
+    {"id": "evidence.algebra-trait", "family": "evidence", "title": "Algebra and trait alias", "reference": "9.2"},
+    {"id": "evidence.morphism-bridge", "family": "evidence", "title": "Morphism and bridge aliases", "reference": "9.3"},
+    {"id": "evidence.extends-requires", "family": "evidence", "title": "Structure inheritance and requirements", "reference": "9.4"},
+    {"id": "evidence.instances", "family": "evidence", "title": "Instances and named alternatives", "reference": "9.5"},
+    {"id": "evidence.derive-block", "family": "evidence", "title": "Checked derive block", "reference": "9.6"},
+    {"id": "evidence.first-class", "family": "evidence", "title": "First-class evidence values", "reference": "9 and LanguageDesign 4.5"},
+    {"id": "evidence.coherence", "family": "evidence", "title": "Coherent unambiguous evidence", "reference": "9.5 and 19.1"},
+
+    {"id": "laws.syntax", "family": "laws", "title": "Equality and implication law syntax", "reference": "10.1"},
+    {"id": "laws.semantics", "family": "laws", "title": "Typed proposition and status", "reference": "10.2"},
+
+    {"id": "primitives.declaration", "family": "primitives", "title": "Primitive declaration", "reference": "11.1"},
+    {"id": "primitives.intrinsic", "family": "primitives", "title": "Function and instance intrinsics", "reference": "11.2"},
+    {"id": "primitives.repr", "family": "primitives", "title": "Total and parameterized repr", "reference": "11.3"},
+    {"id": "primitives.invariant", "family": "primitives", "title": "Restricted repr invariant", "reference": "11.3"},
+    {"id": "primitives.cast", "family": "primitives", "title": "Explicit repr cast", "reference": "11.4"},
+
+    {"id": "classes.declaration", "family": "classes", "title": "Class declaration and Self", "reference": "12.1"},
+    {"id": "classes.objects", "family": "classes", "title": "Construction, fields, and calls", "reference": "12.2"},
+    {"id": "classes.inheritance", "family": "classes", "title": "Inheritance, override, final, static, and super", "reference": "12.3"},
+    {"id": "classes.abstract-sealed", "family": "classes", "title": "Abstract and sealed classes", "reference": "12.4"},
+    {"id": "classes.implements", "family": "classes", "title": "Algebra implementation", "reference": "12.5"},
+    {"id": "classes.subtyping-casts", "family": "classes", "title": "Subtyping, upcasts, and checked downcasts", "reference": "12.6"},
+
+    {"id": "effects.declaration", "family": "effects", "title": "Effect declarations", "reference": "13.1"},
+    {"id": "effects.rows", "family": "effects", "title": "Effectful functions and open rows", "reference": "13.2"},
+    {"id": "effects.handlers", "family": "effects", "title": "Parameterized handlers and installation", "reference": "13.3"},
+    {"id": "effects.resumption", "family": "effects", "title": "Scoped affine and multi-shot resume", "reference": "13.4"},
+    {"id": "effects.default", "family": "effects", "title": "Default handler", "reference": "13.5"},
+    {"id": "effects.unhandled-rejection", "family": "effects", "title": "Unhandled effects cannot inhabit pure types", "reference": "13.2 and 19.1"},
+
+    {"id": "actions.declaration", "family": "actions", "title": "Named action", "reference": "14"},
+    {"id": "actions.expression", "family": "actions", "title": "Action expression and statements", "reference": "14"},
+
+    {"id": "laziness.type", "family": "laziness", "title": "Lazy type, delay, and force", "reference": "15.1"},
+    {"id": "laziness.expression", "family": "laziness", "title": "Lazy expression sugar", "reference": "15.2"},
+    {"id": "laziness.binders", "family": "laziness", "title": "Lazy fields and binders", "reference": "15.3"},
+    {"id": "laziness.no-autoforce", "family": "laziness", "title": "No implicit auto-force", "reference": "15.1"},
+
+    {"id": "targets.policy", "family": "targets", "title": "Ordinary placement policy values", "reference": "16.1"},
+    {"id": "targets.placement", "family": "targets", "title": "Declaration and module placement", "reference": "16.2"},
+    {"id": "targets.blocks", "family": "targets", "title": "Target implementation blocks", "reference": "16.3"},
+    {"id": "targets.foreign", "family": "targets", "title": "Foreign declarations and target imports", "reference": "16.4"},
+    {"id": "targets.no-callsite", "family": "targets", "title": "No call-site target switch", "reference": "16.5"},
+    {"id": "targets.refinement", "family": "targets", "title": "Target blocks refine canonical declarations", "reference": "16.3 and 19.1"},
+
+    {"id": "concurrency.scope-task", "family": "concurrency", "title": "Scope-indexed spawn and await", "reference": "17"},
+    {"id": "concurrency.stm", "family": "concurrency", "title": "Transactional memory API", "reference": "17"},
+    {"id": "concurrency.channels", "family": "concurrency", "title": "Directional channels", "reference": "17"},
+    {"id": "concurrency.parallel", "family": "concurrency", "title": "Parallel combinators", "reference": "17"},
+    {"id": "concurrency.actors", "family": "concurrency", "title": "Actor API", "reference": "17"},
+    {"id": "concurrency.no-keywords", "family": "concurrency", "title": "Concurrency uses ordinary APIs", "reference": "17"},
+
+    {"id": "interop.composition", "family": "interop", "title": "Interop composes classes, effects, repr, and targets", "reference": "18"},
+    {"id": "interop.extern", "family": "interop", "title": "Checked extern declaration", "reference": "18"},
+    {"id": "interop.boundaries", "family": "interop", "title": "Foreign behavior appears in types and effects", "reference": "18"},
+
+    {"id": "static.strict", "family": "static", "title": "Strict artifact validity", "reference": "19.1"},
+    {"id": "static.bidirectional", "family": "static", "title": "Bidirectional expected typing", "reference": "19.2"},
+    {"id": "static.conversion", "family": "static", "title": "Definitional equality", "reference": "19.3"},
+    {"id": "static.subtyping", "family": "static", "title": "Directed subtyping", "reference": "19.4"},
+    {"id": "static.coverage", "family": "static", "title": "Exhaustiveness and redundancy", "reference": "19.5"}
+  ],
+  "cases": [
+    {
+      "id": "baseline-foundations",
+      "file": "tests/programs/P39_Phase0_Foundations.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 12, "llvm": 12},
+      "features": ["lexical.comments", "lexical.identifiers", "lexical.separators", "types.application", "types.sum-product", "data.empty-enum", "data.sum-fields", "data.construction", "functions.named", "functions.lambda", "functions.application", "control.let", "control.if", "control.match", "actions.expression", "static.strict", "static.bidirectional", "static.coverage"]
+    },
+    {
+      "id": "closed-elaboration",
+      "file": "tests/programs/P40_Phase1_ClosedElaboration.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 15, "llvm": 15},
+      "features": ["types.records", "data.implicit-constructor", "data.tuples-records", "functions.requires", "functions.value", "control.annotation", "evidence.instances", "classes.declaration", "classes.objects", "classes.inheritance", "actions.declaration", "static.bidirectional"]
+    },
+    {
+      "id": "pi-universes",
+      "file": "tests/programs/P41_Phase2_PiUniverses.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 8, "llvm": 8},
+      "features": ["types.universes", "types.application", "types.pi", "types.forall", "types.precedence", "functions.implicit", "static.conversion"]
+    },
+    {
+      "id": "equality-subtyping",
+      "file": "tests/programs/P42_Phase2_EqualitySubtyping.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 8, "llvm": 8},
+      "features": ["classes.subtyping-casts", "classes.objects", "static.conversion", "static.subtyping", "laws.semantics"]
+    },
+    {
+      "id": "lexical-all-literals",
+      "file": "tests/conformance/programs/C01_LexicalLiterals.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["lexical.comments", "lexical.identifiers", "lexical.keywords", "lexical.separators", "lexical.literals", "data.tuples-records", "types.records"],
+      "knownGap": {"phase": 6, "issue": "Complete literal elaboration and runtime parity", "observedStage": "type", "observedPattern": "Cannot infer type: LVec"}
+    },
+    {
+      "id": "data-records-gadts",
+      "file": "tests/conformance/programs/C02_DataRecords.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["data.empty-enum", "data.sum-fields", "data.implicit-constructor", "data.spread", "data.dependent-fields", "data.gadt", "data.construction", "data.update-projection", "control.match", "static.coverage"],
+      "knownGap": {"phase": 3, "issue": "Dependent telescope and GADT refinement completion", "observedStage": "parse", "observedPattern": "unexpected.*\\*"}
+    },
+    {
+      "id": "functions-control",
+      "file": "tests/conformance/programs/C03_FunctionsControl.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 10, "llvm": 10},
+      "features": ["functions.named", "functions.implicit", "functions.requires", "functions.lambda", "functions.application", "functions.fixity", "control.let", "control.if", "control.match", "control.annotation"],
+      "knownGap": {"phase": 4, "issue": "Constraint evidence completion", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+    },
+    {
+      "id": "structures-laws",
+      "file": "tests/conformance/programs/C04_StructuresLaws.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 5, "llvm": 5},
+      "features": ["evidence.structure", "evidence.algebra-trait", "evidence.morphism-bridge", "evidence.extends-requires", "evidence.instances", "laws.syntax", "laws.semantics"],
+      "knownGap": {"phase": 4, "issue": "Explicit evidence, coherence, and law status", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+    },
+    {
+      "id": "repr-derive",
+      "file": "tests/conformance/programs/C05_ReprDerive.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 6, "llvm": 6},
+      "features": ["data.deriving", "evidence.derive-block", "primitives.repr", "primitives.invariant", "primitives.cast", "laws.semantics"],
+      "knownGap": {"phase": 4, "issue": "Coherent repr evidence and validated laws", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+    },
+    {
+      "id": "effects-actions",
+      "file": "tests/conformance/programs/C06_EffectsActions.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 5, "llvm": 5},
+      "features": ["types.effects", "effects.declaration", "effects.handlers", "actions.declaration", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Unified effect-row and deep-handler semantics", "observedStage": "type", "observedPattern": "type error\\(s\\).*C06_EffectsActions"}
+    },
+    {
+      "id": "modules-import",
+      "file": "tests/conformance/programs/C07_Modules/Main.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 2, "llvm": 2},
+      "features": ["modules.header", "modules.import", "static.strict"]
+    },
+    {
+      "id": "classes-complete-surface",
+      "file": "tests/conformance/programs/C08_Classes.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 5, "llvm": 5},
+      "features": ["classes.declaration", "classes.objects", "classes.inheritance", "classes.abstract-sealed", "classes.implements", "classes.subtyping-casts", "evidence.instances"],
+      "knownGap": {"phase": 11, "issue": "Complete class modifiers, evidence, and target mapping", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+    },
+    {
+      "id": "sigma-existentials",
+      "file": "tests/conformance/future/F01_SigmaExistentials.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.exists", "sigma.introduction", "sigma.elimination", "data.tuples-records"],
+      "knownGap": {"phase": 3, "issue": "Proper existential introduction, unpacking, escape checks, and layout", "observedStage": "type", "observedPattern": "expected F01Showable"}
+    },
+    {
+      "id": "explicit-laziness",
+      "file": "tests/conformance/future/F02_Laziness.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["primitives.declaration", "primitives.intrinsic", "laziness.type", "laziness.expression"],
+      "knownGap": {"phase": 7, "issue": "Full explicit memoized call-by-need", "observedStage": "parse", "observedPattern": "F02_Laziness.*unexpected.*\\("}
+    },
+    {
+      "id": "target-placement",
+      "file": "tests/conformance/future/F03_TargetPlacement.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["functions.placement", "targets.policy", "targets.placement", "targets.no-callsite"],
+      "knownGap": {"phase": 8, "issue": "Normative declaration placement clause", "observedStage": "parse", "observedPattern": "unexpected.*o.*expecting.*requires"}
+    },
+    {
+      "id": "target-blocks-interop",
+      "file": "tests/conformance/future/F04_TargetBlocksInterop.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["targets.blocks", "targets.foreign", "interop.composition", "interop.extern", "interop.boundaries", "primitives.intrinsic"],
+      "knownGap": {"phase": 11, "issue": "Checked foreign metadata and target provider refinement", "observedStage": "target", "observedPattern": "Target dotnet: invalid expression"}
+    },
+    {
+      "id": "first-class-evidence",
+      "file": "tests/conformance/future/F05_FirstClassEvidence.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 1, "llvm": 1},
+      "features": ["evidence.structure", "evidence.algebra-trait", "evidence.instances", "evidence.first-class", "types.records"],
+      "knownGap": {"phase": 4, "issue": "First-class evidence representation and higher-order resolution", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+    },
+    {
+      "id": "deep-resumptions",
+      "file": "tests/conformance/future/F06_DeepResumptions.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.effects", "effects.declaration", "effects.handlers", "effects.resumption", "effects.default"],
+      "knownGap": {"phase": 5, "issue": "Deep handlers and qualified scoped resumptions", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F06_DeepResumptions.*unexpected.*r"}
+    },
+    {
+      "id": "concurrency-library",
+      "file": "tests/conformance/future/F07_Concurrency.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["concurrency.scope-task", "concurrency.stm", "concurrency.no-keywords", "interop.boundaries"],
+      "knownGap": {"phase": 12, "issue": "Structured concurrency, task scopes, and STM libraries/runtime", "observedStage": "type", "observedPattern": "Unbound variable: (withScope|atomically)"}
+    },
+    {
+      "id": "canonical-module-visibility",
+      "file": "tests/conformance/future/F08_CanonicalModules.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["modules.header", "modules.export", "static.strict"],
+      "knownGap": {"phase": 13, "issue": "Canonical export syntax, visibility, and opaque interfaces", "observedStage": "parse", "observedPattern": "unexpected.*\\("}
+    },
+    {
+      "id": "quantifier-spellings",
+      "file": "tests/conformance/future/F09_UnicodeQuantifiers.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.forall", "types.exists", "types.pi", "types.sigma", "lexical.keywords"],
+      "knownGap": {"phase": 3, "issue": "Complete first-class quantified and existential values", "observedStage": "type", "observedPattern": "expected forall"}
+    },
+    {
+      "id": "reject-bad-refl",
+      "file": "tests/programs/neg/neg_phase2_bad_refl.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "Type mismatch",
+      "features": ["laws.semantics", "static.conversion", "static.strict"]
+    },
+    {
+      "id": "reject-opaque-unfold",
+      "file": "tests/programs/neg/neg_phase2_opaque_unfold.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["modules.opaque", "static.conversion", "static.strict"]
+    },
+    {
+      "id": "reject-subtype-as-equality",
+      "file": "tests/programs/neg/neg_phase2_subtype_is_not_equality.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["classes.subtyping-casts", "static.subtyping", "static.conversion"]
+    },
+    {
+      "id": "reject-universe-downcast",
+      "file": "tests/programs/neg/neg_phase2_universe_downcast.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["types.universes", "static.subtyping", "static.strict"]
+    },
+    {
+      "id": "reject-incomplete-match",
+      "file": "tests/programs/neg/neg_incomplete_match.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["control.match", "static.coverage", "static.strict"]
+    },
+    {
+      "id": "reject-non-positive",
+      "file": "tests/programs/neg/neg_non_positive.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["data.dependent-fields", "static.strict"]
+    },
+    {
+      "id": "reject-absurd-gadt-pattern",
+      "file": "tests/programs/neg/neg_absurd_pattern.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["data.gadt", "control.match", "static.coverage"]
+    },
+    {
+      "id": "reject-removed-record-keyword",
+      "file": "tests/conformance/negative/N01_RemovedRecordKeyword.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "record.*not.*keyword|unexpected.*record",
+      "features": ["lexical.keywords", "data.implicit-constructor", "static.strict"],
+      "knownGap": {"phase": 13, "issue": "Remove transitional record syntax or gate it behind compatibility mode", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+    },
+    {
+      "id": "reject-callsite-execute",
+      "file": "tests/conformance/negative/N02_CallSiteTargetSwitch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["targets.no-callsite", "lexical.keywords", "static.strict"]
+    },
+    {
+      "id": "reject-callsite-on",
+      "file": "tests/conformance/negative/N03_CallSiteOn.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "features": ["targets.no-callsite", "functions.placement", "static.strict"]
+    },
+    {
+      "id": "reject-existential-escape",
+      "file": "tests/conformance/negative/N04_ExistentialEscape.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "witness.*escape|escape.*witness|skolem.*escape|escape.*scope",
+      "features": ["sigma.elimination", "sigma.escape-rejection", "static.strict"],
+      "knownGap": {"phase": 3, "issue": "Reject witnesses escaping unpack scope", "observedStage": "type", "observedPattern": "unresolved type metavariable.*escaped type checker"}
+    },
+    {
+      "id": "reject-lazy-autoforce",
+      "file": "tests/conformance/negative/N05_LazyAutoForce.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "Lazy|Type mismatch",
+      "features": ["laziness.type", "laziness.no-autoforce", "static.bidirectional"]
+    },
+    {
+      "id": "reject-abstract-construction",
+      "file": "tests/conformance/negative/N06_AbstractConstruction.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "abstract.*construct|cannot.*instantiate",
+      "features": ["classes.abstract-sealed", "classes.objects", "static.strict"]
+    },
+    {
+      "id": "reject-final-override",
+      "file": "tests/conformance/negative/N07_FinalOverride.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "final.*override|override.*final",
+      "features": ["classes.inheritance", "static.strict"],
+      "knownGap": {"phase": 11, "issue": "Complete final and override validation", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+    },
+    {
+      "id": "reject-affine-multi-resume",
+      "file": "tests/conformance/negative/N08_MultipleResume.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "resume.*(?:affine|multiple|multiplicity)|(?:affine|multiple|multiplicity).*resume",
+      "features": ["effects.resumption", "effects.declaration", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Enforce affine resumption multiplicity", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+    },
+    {
+      "id": "reject-arbitrary-as",
+      "file": "tests/conformance/negative/N09_ArbitraryAsCast.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "repr|representation|mapping",
+      "features": ["primitives.cast", "interop.boundaries", "static.strict"],
+      "knownGap": {"phase": 4, "issue": "Resolve as exclusively through checked repr evidence", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+    },
+    {
+      "id": "reject-nonassoc-chain",
+      "file": "tests/conformance/negative/N10_NonAssociativeChain.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "Non-associative operator",
+      "features": ["functions.fixity", "static.strict"]
+    },
+    {
+      "id": "module-import-filters",
+      "file": "tests/conformance/programs/C09_ModuleFilters.tl",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 1, "llvm": 1},
+      "features": ["modules.import-filter", "modules.open"]
+    },
+    {
+      "id": "concurrency-lazy-sharing",
+      "file": "tests/conformance/future/F11_ChannelsActors.tl",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["concurrency.channels", "concurrency.parallel", "concurrency.actors", "concurrency.no-keywords"],
+      "knownGap": {"phase": 12, "issue": "Channels, parallel combinators, actors, and thread-safe lazy state", "observedStage": "type", "observedPattern": "Unbound variable: (channel|actor|withScope)"}
+    },
+    {
+      "id": "reject-target-only-api",
+      "file": "tests/conformance/negative/N11_TargetOnlyApi.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "canonical|refinement|target-only|no declaration",
+      "features": ["targets.blocks", "targets.refinement", "static.strict"],
+      "knownGap": {"phase": 8, "issue": "Reject target implementations without canonical declarations", "observedStage": "frontend", "observedPattern": "unsupported declaration inside target block"}
+    },
+    {
+      "id": "reject-ambiguous-evidence",
+      "file": "tests/conformance/negative/N12_AmbiguousEvidence.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "ambiguous|duplicate|overlap|coherence",
+      "features": ["evidence.instances", "evidence.coherence", "static.strict"],
+      "knownGap": {"phase": 4, "issue": "Reject ambiguous overlapping implicit evidence", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+    },
+    {
+      "id": "reject-unhandled-effect",
+      "file": "tests/conformance/negative/N13_UnhandledEffect.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "unhandled|effect row|pure|effectful",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.unhandled-rejection", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject unhandled operations from pure function contracts", "observedStage": "frontend", "observedPattern": "successfully loaded"}
+    },
+    {
+      "id": "top-level-value",
+      "file": "tests/conformance/future/F12_TopLevelValue.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["functions.value", "static.strict"],
+      "knownGap": {"phase": 13, "issue": "Parse and elaborate top-level immutable value declarations", "observedStage": "parse", "observedPattern": "reserved word.*value"}
+    },
+    {
+      "id": "module-default-target",
+      "file": "tests/conformance/future/F13_DefaultTarget.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["targets.policy", "targets.placement", "modules.header"],
+      "knownGap": {"phase": 8, "issue": "Parse and plan a module default target policy", "observedStage": "parse", "observedPattern": "reserved word.*default"}
+    },
+    {
+      "id": "dependent-sigma",
+      "file": "tests/conformance/future/F14_DependentSigma.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.sigma", "sigma.introduction", "data.tuples-records"],
+      "knownGap": {"phase": 3, "issue": "Parse and elaborate retained dependent Sigma pairs", "observedStage": "parse", "observedPattern": "unexpected.*:"}
+    },
+    {
+      "id": "lazy-fields-binders",
+      "file": "tests/conformance/future/F15_LazyFields.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["laziness.type", "laziness.binders", "data.sum-fields"],
+      "knownGap": {"phase": 7, "issue": "Parse lazy fields and lazy binders", "observedStage": "parse", "observedPattern": "unexpected.*\\*"}
+    },
+    {
+      "id": "open-effect-rows",
+      "file": "tests/conformance/future/F16_OpenEffectRows.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.effects", "effects.rows"],
+      "knownGap": {"phase": 5, "issue": "Parse and elaborate a pure open effect row", "observedStage": "parse", "observedPattern": "unexpected.*\\{"}
+    },
+    {
+      "id": "module-private-opaque",
+      "file": "tests/conformance/programs/C10_ModuleVisibility.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["bytecode", "llvm"],
+      "assertions": {"bytecode": 1, "llvm": 1},
+      "features": ["modules.private", "modules.opaque", "modules.header"]
+    },
+    {
+      "id": "open-structural-records",
+      "file": "tests/conformance/future/F18_OpenRecords.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["types.records", "data.tuples-records", "data.update-projection"],
+      "knownGap": {"phase": 3, "issue": "Canonical named open-row syntax and row elaboration", "observedStage": "parse", "observedPattern": "unexpected.*\\."}
+    },
+    {
+      "id": "tuple-patterns",
+      "file": "tests/conformance/future/F19_TuplePatterns.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["data.tuples-records", "control.match", "static.coverage"],
+      "knownGap": {"phase": 3, "issue": "Parse and check tuple patterns", "observedStage": "parse", "observedPattern": "unexpected.*\\{"}
+    },
+    {
+      "id": "scoped-resume",
+      "file": "tests/conformance/future/F20_ScopedResume.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["effects.declaration", "effects.handlers", "effects.resumption"],
+      "knownGap": {"phase": 5, "issue": "Bind and type scoped resume inside a handler clause", "observedStage": "type", "observedPattern": "Unbound variable: F20Once"}
+    }
+  ]
+}

@@ -1,0 +1,165 @@
+#!/usr/bin/env bash
+set -u
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+cd "$ROOT"
+
+stack build --fast >/dev/null
+
+passed=0
+failed=0
+
+pass() { printf 'PASS %s\n' "$1"; passed=$((passed + 1)); }
+fail() { printf 'FAIL %s\n' "$1"; failed=$((failed + 1)); }
+
+expect_failure() {
+  label="$1"
+  expected="$2"
+  shift 2
+  if stack exec tulam -- "$@" >"$TMP/out" 2>"$TMP/err"; then
+    fail "$label (unexpected exit 0)"
+  elif rg -q --fixed-strings "$expected" "$TMP/err"; then
+    pass "$label"
+  else
+    fail "$label (missing $expected)"
+    sed -n '1,16p' "$TMP/err"
+  fi
+}
+
+if stack exec tulam -- check tests/diagnostics/D00_Valid.tl --color never \
+    >"$TMP/out" 2>"$TMP/err"; then
+  pass "valid batch check"
+else
+  fail "valid batch check"
+  sed -n '1,16p' "$TMP/err"
+fi
+
+expect_failure "parse diagnostic" "TLC-PARSE-0001" \
+  check tests/diagnostics/D01_ParseError.tl --nostdlib --color never
+expect_failure "type diagnostic" "TLC-TYPE-0001" \
+  check tests/diagnostics/D02_TypeMismatch.tl --color never
+expect_failure "safety diagnostic" "TLC-SAFE-0001" \
+  check tests/diagnostics/D04_SafetyCoverage.tl --color never
+expect_failure "backend entry diagnostic" "TLC-BC-0001" \
+  run tests/diagnostics/D03_EntryArity.tl --entry needsArgument --color never
+
+NO_COLOR=1 TERM=dumb stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  >"$TMP/out" 2>"$TMP/err" || true
+if LC_ALL=C rg -q $'\033' "$TMP/err"; then
+  fail "NO_COLOR suppresses ANSI"
+else
+  pass "NO_COLOR suppresses ANSI"
+fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --message-format jsonl --color always >"$TMP/out" 2>"$TMP/jsonl" || true
+if python3 - "$TMP/jsonl" <<'PY'
+import json, pathlib, sys
+lines = [line for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+assert lines
+for line in lines:
+    value = json.loads(line)
+    assert value["kind"] in {"diagnostic", "event"}
+diagnostics = [value for value in map(json.loads, lines) if value["kind"] == "diagnostic"]
+assert diagnostics
+for value in diagnostics:
+    assert "stage" in value and "category" in value and "primary" in value
+    assert "labels" in value and "fixes" in value and "related" in value
+PY
+then pass "JSON Lines is parseable"; else fail "JSON Lines is parseable"; fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --message-format sarif --color always >"$TMP/out" 2>"$TMP/sarif" || true
+if python3 - "$TMP/sarif" <<'PY'
+import json, pathlib, sys
+value = json.loads(pathlib.Path(sys.argv[1]).read_text())
+assert value["version"] == "2.1.0"
+assert value["runs"][0]["results"]
+PY
+then pass "SARIF is parseable"; else fail "SARIF is parseable"; fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --diagnostic-detail concise --verbosity errors --color never >"$TMP/out" 2>"$TMP/concise" || true
+if test "$(wc -l < "$TMP/concise" | tr -d ' ')" -eq 1; then
+  pass "concise diagnostics are one line"
+else
+  fail "concise diagnostics are one line"
+fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --diagnostic-detail detailed --color never >"$TMP/out" 2>"$TMP/detailed" || true
+if rg -q --fixed-strings "help:" "$TMP/detailed"; then
+  pass "detailed diagnostics include help"
+else
+  fail "detailed diagnostics include help"
+fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --diagnostic-detail explain --color never >"$TMP/out" 2>"$TMP/explain" || true
+if rg -q --fixed-strings "explanation:" "$TMP/explain"; then
+  pass "explain diagnostics include registered explanation"
+else
+  fail "explain diagnostics include registered explanation"
+fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --message-format short --verbosity errors --color always >"$TMP/out" 2>"$TMP/short" || true
+if test "$(wc -l < "$TMP/short" | tr -d ' ')" -eq 1 && ! LC_ALL=C rg -q $'\033' "$TMP/short"; then
+  pass "short diagnostics are one plain line"
+else
+  fail "short diagnostics are one plain line"
+fi
+
+stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
+  --color always >"$TMP/out" 2>"$TMP/color" || true
+if LC_ALL=C rg -q $'\033' "$TMP/color"; then
+  pass "forced color emits ANSI"
+else
+  fail "forced color emits ANSI"
+fi
+
+if stack exec tulam -- check tests/diagnostics/D05_StandaloneValid.tl --nostdlib \
+    --verbosity trace --message-format jsonl >"$TMP/out" 2>"$TMP/events" && \
+    python3 - "$TMP/events" <<'PY'
+import json, pathlib, sys
+values = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+events = [value for value in values if value.get("kind") == "event"]
+assert events
+assert any(value.get("event") == "pass-started" for value in events)
+assert all("stage" in value and "fields" in value for value in events)
+PY
+then pass "trace events are structured"; else fail "trace events are structured"; fi
+
+if stack exec tulam -- check tests/diagnostics/D05_StandaloneValid.tl --nostdlib \
+    --remarks all --color never >"$TMP/out" 2>"$TMP/remarks" && \
+    rg -q --fixed-strings "TLC-OPT-0003" "$TMP/remarks"; then
+  pass "optimization remarks are selectable"
+else
+  fail "optimization remarks are selectable"
+fi
+
+if test ! -s "$TMP/out"; then
+  pass "check keeps stdout clean"
+else
+  fail "check keeps stdout clean"
+fi
+
+if stack exec tulam -- explain TLC-TYPE-0001 >"$TMP/explain-command" 2>"$TMP/err" && \
+    rg -q --fixed-strings "TLC-TYPE-0001" "$TMP/explain-command"; then
+  pass "diagnostic explanations are discoverable"
+else
+  fail "diagnostic explanations are discoverable"
+fi
+
+if stack exec tulam -- stages >"$TMP/stages" 2>"$TMP/err" && \
+    rg -q --fixed-strings $'laziness\tStagePlanned' "$TMP/stages" && \
+    rg -q --fixed-strings $'interop\tStageFoundation' "$TMP/stages"; then
+  pass "implemented and future stages are discoverable"
+else
+  fail "implemented and future stages are discoverable"
+fi
+
+printf '\nDiagnostics: %s passed, %s failed\n' "$passed" "$failed"
+test "$failed" -eq 0

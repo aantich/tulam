@@ -39,14 +39,24 @@ function matchDogBreed(m:Maybe(Dog)) : String = match
     | Just(d) -> d.breed
     | Nothing -> "not a dog";
 
-// T6: Safe downcast succeeds — Dog as Dog → Just(Dog)
-function t6() : String = matchDogBreed(Dog.new("Rex", 5, "Lab") as Dog);
+function rexAsAnimal() : Animal = Dog.new("Rex", 5, "Lab");
+function catAsAnimal() : Animal = Cat.new("Whiskers", 2);
+function puppyAsAnimal() : Animal = Puppy.new("Max", 1, "Poodle", "ball");
 
-// T7: Safe downcast fails — Cat as Dog → Nothing
-function t7() : String = matchDogBreed(Cat.new("Whiskers", 2) as Dog);
+// T6: Safe downcast succeeds — dynamic Dog → Just(Dog)
+function t6() : String = matchDogBreed(downcast(Dog, rexAsAnimal()));
 
-// T8: Downcast Puppy as Dog succeeds (Puppy <: Dog)
-function t8() : String = matchDogBreed(Puppy.new("Max", 1, "Poodle", "ball") as Dog);
+// T7: Safe downcast fails — dynamic Cat → Nothing
+function t7() : String = matchDogBreed(downcast(Dog, catAsAnimal()));
 
-// T9: Downcast Animal as Dog fails (Animal is NOT a subclass of Dog)
-function t9() : String = matchDogBreed(Animal.new("Generic", 3) as Dog);
+// T8: Dynamic Puppy downcasts to Dog because Puppy <: Dog
+function t8() : String = matchDogBreed(downcast(Dog, puppyAsAnimal()));
+
+// T9: Dynamic base Animal does not downcast to Dog
+function t9() : String = matchDogBreed(downcast(Dog, Animal.new("Generic", 3)));
+
+function downcastScore() : Int =
+    (if t6() == "Lab" then 1 else 0) +
+    (if t7() == "not a dog" then 1 else 0) +
+    (if t8() == "Poodle" then 1 else 0) +
+    (if t9() == "not a dog" then 1 else 0);

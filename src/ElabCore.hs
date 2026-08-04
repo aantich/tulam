@@ -93,6 +93,7 @@ data ElabExpr
   | EUnary Name ElabExpr Expr
   | EBinary Name ElabExpr ElabExpr Expr
   | EReprCast ElabExpr Expr Expr
+  | ECoerce ElabExpr Expr Expr
   | ERecordConstruct Name [(Name, ElabExpr)] Expr
   | ERecordUpdate ElabExpr [(Name, ElabExpr)] Expr
   | ERecordPattern Name [(Name, ElabExpr)]
@@ -133,6 +134,7 @@ validateStageRExpr = go
     go (EUnary _ e _) = go e
     go (EBinary _ l r _) = go l ++ go r
     go (EReprCast e _ _) = go e
+    go (ECoerce e _ _) = go e
     go (ERecordConstruct _ fields _) = concatMap (go . snd) fields
     go (ERecordUpdate e fields _) = go e ++ concatMap (go . snd) fields
     go (ERecordPattern _ fields) = concatMap (go . snd) fields

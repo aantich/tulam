@@ -21,5 +21,10 @@ Thumbs.db
 # Module compilation cache
 .tulam-cache/
 
+# Generated conformance reports
+tests/conformance/results/
+__pycache__/
+*.py[cod]
+
 # Claude Code local settings
 .claude/

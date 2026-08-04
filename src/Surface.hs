@@ -80,6 +80,15 @@ data Level
 
 instance Binary Level
 
+-- | Symbolic universe obligations carried by generalized type schemes.
+-- These are compiler-internal and have no surface syntax.
+data LevelConstraint
+  = LevelEqual Level Level
+  | LevelAtMost Level Level
+  deriving (Show, Eq, Generic)
+
+instance Binary LevelConstraint
+
 -- | Smart constructors and helpers for Level
 levelZero :: Level
 levelZero = LConst 0
@@ -93,17 +102,55 @@ levelSucc l = LSucc l
 
 levelMax :: Level -> Level -> Level
 levelMax (LConst a) (LConst b) = LConst (max a b)
+levelMax a b | a == b = a
+levelMax (LConst 0) b = b
+levelMax a (LConst 0) = a
 levelMax a b = LMax a b
 
--- | Check if a level is concretely less than or equal to another
-levelLeq :: Level -> Level -> Maybe Bool
-levelLeq (LConst a) (LConst b) = Just (a <= b)
-levelLeq _ _ = Nothing  -- can't decide with variables
+levelValue :: Level -> Maybe Int
+levelValue (LConst n) = Just n
+levelValue (LSucc l) = (+ 1) <$> levelValue l
+levelValue (LMax a b) = max <$> levelValue a <*> levelValue b
+levelValue (LVar _) = Nothing
 
--- | Check if a level is concretely equal to another
+-- | Decide a level inequality when its structure is sufficient. 'Nothing'
+-- means that a level constraint must be retained by the type checker.
+levelLeq :: Level -> Level -> Maybe Bool
+levelLeq a b | a == b = Just True
+levelLeq a b | Just av <- levelValue a, Just bv <- levelValue b = Just (av <= bv)
+levelLeq (LConst 0) _ = Just True
+levelLeq (LSucc _) (LConst 0) = Just False
+levelLeq (LSucc a) (LSucc b) = levelLeq a b
+levelLeq (LMax a b) c = levelAnd (levelLeq a c) (levelLeq b c)
+levelLeq a (LMax b c) = levelOrPositive (levelLeq a b) (levelLeq a c)
+levelLeq a (LSucc b) = case levelLeq a b of
+  Just True -> Just True
+  _ -> Nothing
+levelLeq _ _ = Nothing
+
+levelAnd :: Maybe Bool -> Maybe Bool -> Maybe Bool
+levelAnd (Just False) _ = Just False
+levelAnd _ (Just False) = Just False
+levelAnd (Just True) (Just True) = Just True
+levelAnd _ _ = Nothing
+
+-- Failure against one arm of max does not imply failure against the max.
+levelOrPositive :: Maybe Bool -> Maybe Bool -> Maybe Bool
+levelOrPositive (Just True) _ = Just True
+levelOrPositive _ (Just True) = Just True
+levelOrPositive _ _ = Nothing
+
+-- | Decide level equality when possible. Distinct variables remain symbolic:
+-- they may be constrained equal by inference rather than rejected here.
 levelEq :: Level -> Level -> Maybe Bool
-levelEq (LConst a) (LConst b) = Just (a == b)
-levelEq (LVar a) (LVar b) = Just (a == b)
+levelEq a b | a == b = Just True
+levelEq a b | Just av <- levelValue a, Just bv <- levelValue b = Just (av == bv)
+levelEq (LSucc a) (LSucc b) = levelEq a b
+levelEq (LMax a b) (LMax c d) =
+  case ((levelEq a c, levelEq b d), (levelEq a d, levelEq b c)) of
+    ((Just True, Just True), _) -> Just True
+    (_, (Just True, Just True)) -> Just True
+    _ -> Nothing
 levelEq _ _ = Nothing
 
 -- | Pretty-print a Level
@@ -280,6 +327,12 @@ data Expr =
     -- userTypeExpr is Id "Name" for simple types, App (Id "Name") [args] for parameterized
   | ReprCast Expr Expr
     -- ReprCast exprToCast targetType (desugars to toRepr/fromRepr call)
+  | SubtypeCoerce Expr Expr Expr
+    -- Internal elaboration node: accepted expression, inferred source type,
+    -- declared target type. It has no surface syntax and is runtime-erased.
+  | LevelConstrained [LevelConstraint] Expr
+    -- Internal type-scheme node. Instantiation replays the universe
+    -- obligations after replacing generalized level binders.
   | RecordType [(Name, Expr)] Bool  -- Record type: {x:Int, y:Bool}, Bool = isOpen (has ..)
   -- Module system nodes
   | ModuleDecl ModulePath               -- module Algebra.Ring;
@@ -439,6 +492,9 @@ traverseExpr _ Intrinsic = Intrinsic
 traverseExpr _ Derive = Derive
 traverseExpr f (Repr userTp tp def fns inv) = Repr (f $ traverseExpr f userTp) (f $ traverseExpr f tp) def (map (f . traverseExpr f) fns) (fmap (f . traverseExpr f) inv)
 traverseExpr f (ReprCast e tp) = ReprCast (f $ traverseExpr f e) (f $ traverseExpr f tp)
+traverseExpr f (SubtypeCoerce e fromTy toTy) =
+    SubtypeCoerce (f $ traverseExpr f e) (f $ traverseExpr f fromTy) (f $ traverseExpr f toTy)
+traverseExpr f (LevelConstrained cs e) = LevelConstrained cs (f $ traverseExpr f e)
 traverseExpr f (RecordType fields isOpen) = RecordType (map (\(n,e) -> (n, f $ traverseExpr f e)) fields) isOpen
 -- Module system nodes (leaf nodes, no child expressions to traverse)
 traverseExpr _ e@(ModuleDecl _) = e
@@ -632,6 +688,10 @@ instance PrettyPrint Expr where
   ppr (Repr nm tp def fns inv) = (as [bold,magenta] "repr ") ++ ppr nm ++ " as " ++ ppr tp
     ++ (if def then " default" else "") ++ " where { " ++ showListPlainSep ppr ", " fns ++ " }"
   ppr (ReprCast e tp) = ppr e ++ " as " ++ ppr tp
+  ppr (SubtypeCoerce e fromTy toTy) =
+    "Coerce(" ++ ppr fromTy ++ " -> " ++ ppr toTy ++ ", " ++ ppr e ++ ")"
+  ppr (LevelConstrained cs e) =
+    "LevelConstraints(" ++ show cs ++ ", " ++ ppr e ++ ")"
   ppr (RecordType fields isOpen) = "{" ++ showListPlainSep (\(n,e) -> n ++ ":" ++ ppr e) ", " fields ++ (if isOpen then ", .." else "") ++ "}"
   -- Module system
   ppr (ModuleDecl path) = "module " ++ showModPath path

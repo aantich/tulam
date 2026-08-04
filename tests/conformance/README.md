@@ -1,0 +1,61 @@
+# Surface Language Conformance Suite
+
+This suite is the executable acceptance specification for the complete surface
+language in `doc/LanguageReference.md`. It intentionally contains both the
+implemented language and normative programs for work that has not landed yet.
+
+Run the regression gate:
+
+```bash
+./tests/run_conformance.sh
+```
+
+Known conformance gaps are reported as `XFAIL`; regressions and unexpected
+successes make the command fail. To make every remaining gap fail the command,
+use the completion gate:
+
+```bash
+./tests/run_conformance.sh --require-complete
+```
+
+Useful focused runs:
+
+```bash
+./tests/run_conformance.sh --backend bytecode
+./tests/run_conformance.sh --family effects
+./tests/run_conformance.sh --case 'pi-*'
+./tests/run_conformance.sh --implemented-only
+./tests/run_conformance.sh --list
+```
+
+The runner builds the compiler unless `--no-build` is supplied. It writes a
+machine-readable report to `tests/conformance/results/latest.json` by default
+and always runs every selected case instead of stopping at the first failure.
+
+## Result meanings
+
+| Result | Meaning |
+|--------|---------|
+| `PASS` | Current behavior satisfies the normative expectation. |
+| `XFAIL` | A catalogued implementation gap was reproduced. |
+| `FAIL` | A behavior expected to work regressed or failed differently. |
+| `XPASS` | A known gap now works and its catalog entry must be promoted. |
+| `SKIP` | The case does not apply to the selected backend or required tool. |
+
+`catalog.json` separately records the normative expectation and the current
+baseline. A valid future program is still normatively `execute` even when its
+baseline is `xfail`. Likewise, removed syntax is normatively `reject` even when
+the current parser still accepts it.
+
+## Adding a feature
+
+1. Update `doc/LanguageReference.md` first.
+2. Add the feature to the catalog and associate it with at least one real `.tl`
+   case. Each feature family must retain at least two independent programs.
+3. Add positive execution, invalid rejection, and backend cases appropriate to
+   the feature's semantics.
+4. Use `baseline: "xfail"` only for a named item in
+   `doc/ImplementationPlan.md`, with an observed stage and diagnostic pattern.
+5. Run the default and `--require-complete` gates and inspect the JSON report.
+
+Do not change a normative expectation to preserve an implementation quirk.

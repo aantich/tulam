@@ -34,10 +34,12 @@ module ModuleSystem
 
 import Surface (Name, ModulePath, Expr(..), ImportSpec(..), Lambda(..))
 import State
+import Compiler.Stage (PassId(..))
 import Pipeline (afterparserPass, actionDesugarPass, stringLiteralDesugarPass, buildEnvPass, recordDesugarPass, lamToCLMPass, timedPass)
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness, positivityCheckPass, terminationCheckPass, coverageCheckPass)
 import CLMOptimize (runCLMOptPasses)
-import Parser (parseWholeFile)
+import Parser (parseWholeFile, parseErrorSourceInfo, parseErrorMessage)
+import Logs
 import TypeCheck (typeCheckPass, typeAnnotatePass)
 import TypeElaborate (typeElaboratePass)
 
@@ -271,20 +273,20 @@ runModulePasses = do
 -- Used in two-phase compilation: all modules run Phase 1 first.
 runPhase1Passes :: IntState ()
 runPhase1Passes = do
-    timedPass "Pass 0 (desugar)" afterparserPass
+    timedPass (PassId "desugar.surface") afterparserPass
     flushLogs
-    timedPass "Pass 0.25 (string desugar)" stringLiteralDesugarPass
+    timedPass (PassId "desugar.strings") stringLiteralDesugarPass
     flushLogs
-    timedPass "Pass 0.5 (action desugar)" actionDesugarPass
+    timedPass (PassId "desugar.actions") actionDesugarPass
     flushLogs
-    timedPass "Pass 1 (env build)" buildEnvPass
+    timedPass (PassId "environment.build") buildEnvPass
     flushLogs
-    timedPass "Pass 1.5 (record desugar)" recordDesugarPass
+    timedPass (PassId "desugar.records") recordDesugarPass
     flushLogs
-    timedPass "Pass 2 (case opt)" caseOptimizationPass
-    checkSealedExhaustiveness
-    positivityCheckPass
-    coverageCheckPass
+    timedPass (PassId "cases.optimize") caseOptimizationPass
+    timedPass (PassId "safety.sealed") checkSealedExhaustiveness
+    timedPass (PassId "safety.positivity") positivityCheckPass
+    timedPass (PassId "safety.coverage") coverageCheckPass
     flushLogs
 
 -- | Phase 2: Type checking through CLM (Passes 3-4.5).
@@ -293,11 +295,13 @@ runPhase2Passes :: IntState ()
 runPhase2Passes = do
     -- NOTE: tcErrorCount is reset in runModulePasses, not here. Safety passes
     -- in Phase 1 share the counter so their failures halt before Phase 2.
-    timedPass "Pass 3 (type annotate)" typeAnnotatePass
-    timedPass "Pass 3.1 (typecheck)" typeCheckPass
-    timedPass "Pass 3.2 (type elaborate)" typeElaboratePass
-    terminationCheckPass
+    -- Conversion transparency must be known before the checker asks whether
+    -- two types are definitionally equal.
+    timedPass (PassId "safety.termination") terminationCheckPass
     flushLogs
+    timedPass (PassId "types.annotate") typeAnnotatePass
+    timedPass (PassId "types.check") typeCheckPass
+    timedPass (PassId "types.elaborate") typeElaboratePass
     -- In strict mode, halt pipeline if type errors were found in this module
     st <- get
     let moduleErrors = tcErrorCount st
@@ -307,9 +311,9 @@ runPhase2Passes = do
         compilerMsg Errors $ "[TC] " ++ show moduleErrors
              ++ " type error(s) found. Halting compilation (strict mode)."
       else do
-        timedPass "Pass 4 (CLM)" lamToCLMPass
+        timedPass (PassId "clm.lower") lamToCLMPass
         flushLogs
-        timedPass "Pass 4.5 (CLM opt)" runCLMOptPasses
+        timedPass (PassId "clm.optimize") runCLMOptPasses
         flushLogs
 
 -- | Finalize a compiled module: compute public/private names, build ModuleEnv,
@@ -387,7 +391,7 @@ loadFileQuietPhase1 nm = do
     let prevParsedModule = parsedModule st
     put $ st { parsedModule = [] }
     fileText <- liftIO (TIO.readFile nm)
-    res <- parseWholeFile fileText nm
+    res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
     st2 <- get
     -- Snapshot environment names BEFORE this module's Phase 1
     let namesBefore = allEnvNames (currentEnvironment st2)
@@ -398,9 +402,14 @@ loadFileQuietPhase1 nm = do
               , loadedSources = srcs
               }
     case res of
-        Left _err -> do
-            liftIO $ putStrLn $ "Error loading " ++ nm ++ ": parse error"
-            modify (\s -> s { parsedModule = prevParsedModule })
+        Left err -> do
+            modify (\s -> s { parsedModule = prevParsedModule
+                             , tcErrorCount = tcErrorCount s + 1
+                             , compilationBlocked = Just ("parse failed in " ++ nm) })
+            emitDiagnosticNow $ addHelp "Correct the highlighted syntax and run the command again."
+              (mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
+                (parseErrorSourceInfo err) "could not parse source file"
+                (parseErrorMessage err))
         Right _exprs -> do
             runPhase1Passes
             -- Save this module's parsed expressions + snapshot for Phase 2

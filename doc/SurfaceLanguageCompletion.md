@@ -151,6 +151,9 @@ Each normative construct needs:
 7. target-variant equivalence tests where target overlays exist;
 8. diagnostic snapshots for ambiguous or invalid programs.
 
-The executable conformance suite should derive its feature inventory from this
-checklist and the Language Reference, while phase ownership and scheduling remain
+The executable inventory is `tests/conformance/catalog.json`, run by
+`tests/run_conformance.sh`. It maps every Language Reference feature to real
+Tulam programs, validates that no feature is orphaned, executes all selected
+cases without fail-fast behavior, and emits program-, feature-, family-, phase-,
+diagnostic-, and backend-level results. Phase ownership and scheduling remain
 exclusively in [ImplementationPlan.md](ImplementationPlan.md).

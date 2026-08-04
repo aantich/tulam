@@ -13,6 +13,7 @@ module Backends.Bytecode.Module
     , emptyModule
     , lookupFunction
     , lookupFunctionByName
+    , lookupSourceAtPC
     , dumpModule
     ) where
 
@@ -102,6 +103,17 @@ lookupFunctionByName bm name =
         Just _  -> acc
         Nothing -> if fiName fi == name then Just (i, fi) else Nothing
     ) Nothing (bmFunctions bm)
+
+-- | Resolve an absolute bytecode program counter to the nearest source entry
+-- in its containing function.
+lookupSourceAtPC :: BytecodeModule -> Int -> Maybe SourceInfo
+lookupSourceAtPC bm pc = do
+    function <- V.find (\fi -> pc >= fiEntry fi && pc < fiEntry fi + fiCodeLen fi)
+                         (bmFunctions bm)
+    let relative = pc - fiEntry function
+        candidates = V.filter (\entry -> deOffset entry <= relative)
+                              (diSourceMap (fiDebug function))
+    if V.null candidates then Nothing else Just (deSource (V.last candidates))
 
 -- | Dump module contents for debugging.
 dumpModule :: BytecodeModule -> String

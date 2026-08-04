@@ -19,7 +19,7 @@ useful baseline, not a reason to weaken the specification.
 
 ## 2. Verified Baseline
 
-Snapshot taken on 2026-08-03 from the current worktree.
+Snapshot taken on 2026-08-04 from the current worktree.
 
 ### 2.1 Working foundations
 
@@ -47,8 +47,12 @@ Snapshot taken on 2026-08-03 from the current worktree.
   Replacing that compatibility adapter with direct Stage-R -> CLM lowering is
   architectural cleanup; it is not a semantic fallback and cannot admit an
   unelaborated expression.
-- Dependent Pi application substitutes inferred/static types in important paths
-  instead of the accepted argument term.
+- Dependent Pi application uses capture-avoiding substitution of the accepted
+  term, and nominal subsumption preserves an explicit coercion in the dependent
+  result. Definitional conversion is demand-driven and may unfold only
+  declarations admitted by termination-based transparency metadata. Universe
+  levels are generalized and instantiated, with symbolic equality, successor,
+  maximum, cumulativity, contradiction, and positive-cycle solving.
 - Sigma parsing and internal nodes exist, but complete dependent introduction,
   elimination, witness scope, erasure, and runtime layout do not.
 - Stable binder, declaration, call, obligation, and witness identities now
@@ -58,12 +62,24 @@ Snapshot taken on 2026-08-03 from the current worktree.
 - Effects have useful rows and handlers, but not the normative deep-handler,
   scoped-resumption, and qualifier semantics.
 - Explicit `Lazy(a)`/`~expr` call-by-need is not implemented end to end.
-- The implementation still accepts legacy expression target switching, while
-  declaration placement policies and the target plan graph are not implemented.
+- Removed `execute` and call-site `on` forms are rejected. The parser still
+  contains transitional target-switch machinery, while declaration placement,
+  module defaults, refinement checks, and the target plan graph are incomplete.
 - Repr mappings are not yet justified and selected through explicit Iso/Embed
   evidence per target profile.
 - Dynamic class dispatch and lexical `super` pass bytecode/LLVM parity; general
   effect handlers remain incomplete.
+- Class methods that directly perform algebra/structure dispatch can still
+  reach the generated CLM method path without a resolved semantic call. The
+  minimal reproducer is
+  `tests/programs/gaps/gap_phase1_dispatch_inside_class_method.tl`.
+- Higher-kinded declarations are checked, but passing a constructor such as
+  `Maybe` as a first-class argument to runtime-reachable code is not yet lowered
+  end to end. The minimal reproducer is
+  `tests/programs/gaps/gap_phase2_first_class_type_constructor.tl`.
+- General elimination of `PropEq(a, x, y)` by matching `Refl` does not yet
+  refine arbitrary indices. This is part of Phase 3 dependent/GADT matching;
+  reflexive elimination and checked `Refl` introduction are supported.
 - Structured concurrency, channels, actors, and STM are designs rather than
   implemented language facilities.
 
@@ -71,16 +87,23 @@ Snapshot taken on 2026-08-03 from the current worktree.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `stack test` | 566/566 passing | includes closed Stage-R, stable identity, call-intent, class-dispatch, and backend boundary regressions |
+| `tests/run_conformance.sh` | 26 PASS, 39 expected XFAIL, 0 FAIL/XPASS across 65 target rows | primary acceptance inventory: 100 surface features, 52 programs, front end + bytecode + LLVM |
+| `stack test` | 598/598 passing | includes source-level negative rejection, closed Stage-R, dependent substitution, controlled conversion, universe solving, coercions, backend boundaries, and diagnostic registry enforcement |
+| `tests/run_diagnostics.sh` | 18/18 passing | real Tulam CLI programs cover exits, detail levels, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, and explanations |
 | standard-library strict check | passing | zero type errors and zero residual metas |
+| `tests/run_phase_programs.sh` | passing | four focused Phase 0-2 tulam programs; 43/43 assertions on bytecode and 43/43 on LLVM |
 | `tests/run_backends.sh` | passing | 120/120 assertions on bytecode and 120/120 on LLVM |
-| `tests/run_classes.sh` | passing | 9/9 assertions on bytecode and 9/9 on LLVM |
+| `tests/run_classes.sh` | passing | 13/13 assertions on bytecode and 13/13 on LLVM, including checked downcast success/failure cases |
 | `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive timings on both backends |
-| `tests/bench_backends.sh 1` | passing | all seven workloads match exact expected results on both backends and emit JSONL records |
+| `tests/bench_backends.sh 3` | passing | all seven workloads match exact expected results on both backends and emit JSONL records |
 
-The executable suite contract is recorded in `tests/manifest.json`. Backend,
-AWFY, and custom benchmark runners fail on missing output, compilation/runtime
-failure, invalid counts, verification failure, timeout, or zero timing.
+The executable suite contract is recorded in `tests/manifest.json`. The
+surface-language gate is non-fail-fast and records every observation in
+`tests/conformance/results/latest.json`. Its default mode accepts only named,
+stage-pinned `XFAIL` gaps; `--require-complete` also fails while any gap remains.
+Backend, AWFY, and custom benchmark runners fail on missing output,
+compilation/runtime failure, invalid counts, verification failure, timeout, or
+zero timing.
 
 ## 3. Ordering Principles
 
@@ -98,6 +121,76 @@ The phase order follows these dependencies:
 Phases may overlap only where their acceptance gates do not depend on one
 another. Documentation and conformance tests advance with every phase.
 
+### 3.1 Mandatory source-language acceptance
+
+Compiler-internal tests are necessary but cannot complete a programmer-visible
+feature. Every nontrivial syntax, typing, elaboration, or runtime feature must
+add at least two focused tulam source programs. Across those programs, the gate
+must cover ordinary use, composition, edge cases, and dependent or higher-order
+use where relevant.
+
+`tests/conformance/catalog.json` is the primary feature inventory. Runnable
+programs expose `run_all` and execute on every backend claiming support.
+Normative invalid programs must fail at the intended stage and diagnostic.
+Normative valid programs blocked by unfinished work are `XFAIL`, name their
+owning phase, and pin the observed implementation boundary; they are never
+described as invalid language programs. An unexpected pass is a gate failure
+until the case is promoted and the implementation status is updated.
+
+Phase-local positive and negative programs remain in `tests/programs/`, while
+the exhaustive programs live under `tests/conformance/`. Exact executable
+counts are registered in `tests/run_phase_programs.sh`, the conformance catalog,
+and `tests/manifest.json`.
+
+### 3.2 Intermission: complete surface acceptance baseline
+
+Before Phase 3 proceeds, the Language Reference has an executable inventory of
+100 feature IDs across 18 families and 52 Tulam programs. The full run produces
+65 target-specific rows: 26 currently satisfy the normative expectation and 39
+are named gaps owned by Phases 3 through 13. No expected failure weakens the
+normative rule: valid future programs still expect execution, and removed or
+invalid forms still expect rejection.
+
+The default gate answers whether the compiler regressed relative to this
+baseline. The `--require-complete` gate answers whether the entire specified
+surface language is implemented. Every later phase must turn its rows from
+`XFAIL` into `PASS` without changing the normative expectation to match old
+compiler behavior.
+
+### 3.3 Lightweight project manifest timing
+
+A project manifest is required before abstract target planning, but it is not a
+prerequisite for Phases 3 through 7. Until Phase 8, direct `check`, `run`, and
+`build` commands continue to take an entry source file; normal source imports
+define the module dependency graph.
+
+Phase 8 introduces one deliberately small, schema-versioned project manifest.
+Its responsibilities are limited to project identity, source roots, products
+and entry points, local or already-pinned dependency roots, requested target
+profiles, output/cache locations, and deployment capability constraints. CLI
+options may override operational choices, but cannot silently change source
+semantics or weaken declared capability restrictions.
+
+The preferred manifest form is a restricted pure Tulam module evaluated against
+a compiler-shipped manifest schema. It uses ordinary Tulam values rather than
+new declaration keywords, may not perform effects or import project/dependency
+code, and must normalize within a bounded compile-time budget. This preserves a
+non-circular bootstrap: the compiler can read the manifest before resolving the
+dependencies named by it. If that bootstrap proves disproportionate, the same
+typed schema may initially use a data-only serialization without changing the
+build model.
+
+This is not a build-script system. There are no arbitrary shell hooks, custom
+tasks, dependency version-range solver, or target-specific scripting language.
+Placement remains ordinary `TargetPolicy` data from `TargetDesign.md`; the
+manifest selects the permitted project/build environment rather than defining a
+second placement abstraction. Compiler-generated lock and artifact metadata are
+machine data and are not executed as Tulam.
+
+External package discovery, content-addressed publication, complete lockfiles,
+and registry/store tooling remain Phase 13 work. Single-file compiler use stays
+supported when no manifest is present.
+
 ## 4. Roadmap Summary
 
 | Phase | Deliverable | Depends on |
@@ -110,7 +203,7 @@ another. Documentation and conformance tests advance with every phase.
 | 5 | Normative effect rows and deep handlers | 4 |
 | 6 | Runtime and backend semantic parity | 5 |
 | 7 | Full explicit laziness | 6 |
-| 8 | Abstract target surface and static planning | 4, 5, 7 |
+| 8 | Lightweight project manifest, abstract target surface, and static planning | 4, 5, 7 |
 | 9 | Dynamic target discovery, transfer, fallback, and isolation | 8 |
 | 10 | High-performance compute and accelerator providers | 8, 9 |
 | 11 | OOP and foreign-platform target providers | 6, 8 |
@@ -149,15 +242,21 @@ and hardened runners are the executable baseline contract.
 - expected conformance gaps are isolated and named, not hidden as warnings;
 - benchmark scripts complete or report an explicit unsupported dependency;
 - CI can distinguish build, semantic, differential, and performance failures.
+- `P39_Phase0_Foundations.tl` and the existing core program pass every declared
+  backend with exact assertion counts.
 
 ## 6. Phase 1: Closed Typed Elaboration
 
-**Status: complete (2026-08-03).** `ESurface` has been removed, all supported
+**Status: core implementation complete; acceptance reopened (2026-08-04).**
+`ESurface` has been removed, all supported
 expression families have explicit Stage-R nodes, compiled functions require
 valid Stage-R, and both backends reject unresolved dispatch before lowering.
 Calls carry deterministic IDs, origins, and explicit direct, semantic, method,
 super, handler, intrinsic, or evidence intent. The standard library has zero
-Stage-R invariant violations and zero residual metavariables.
+Stage-R invariant violations and zero residual metavariables. The focused
+`P40_Phase1_ClosedElaboration.tl` program passes both backends; the class-method
+semantic-dispatch gap listed in Section 2.2 must close before the phase returns
+to fully complete status.
 
 ### Goals
 
@@ -186,8 +285,29 @@ Stage-R invariant violations and zero residual metavariables.
 - no residual metavariable reaches specialization;
 - all calls have stable semantic IDs and explicit intent;
 - current bytecode and LLVM correctness behavior remains unchanged.
+- `P40_Phase1_ClosedElaboration.tl` passes on both backends and every supported
+  new call family has a focused source program.
 
 ## 7. Phase 2: Proper Pi, Universes, Equality, and Subtyping
+
+**Status: core implementation complete; acceptance reopened (2026-08-04).**
+Pi application substitutes accepted terms
+capture-safely; binder metadata tracks explicitness, relevance, and
+multiplicity; conversion and nominal subtyping are separate relations; and
+nominal subsumption elaborates explicit coercions. Checked `downcast` lowers
+portably to class-tag/`Maybe` cases and passes both backends.
+
+Definitional equality now uses demand-driven normalization with controlled
+unfolding. A declaration is conversion-transparent only when its checked body
+is structurally eligible and terminating; intrinsic, effectful, target-specific,
+extern, representation-cast, and other opaque bodies do not unfold. Universe
+levels generalize and instantiate through schemes, and the residual solver
+handles equality, directed bounds, successor inversion, canonical maxima,
+self-maximum equations, contradictions, and positive successor cycles. The
+conversion audit and negative subtype/conversion regressions satisfy the core
+gate. `P41_Phase2_PiUniverses.tl` and
+`P42_Phase2_EqualitySubtyping.tl` pass both backends, while first-class runtime
+application of higher-kinded constructors remains the tracked reopening item.
 
 ### Goals
 
@@ -216,6 +336,9 @@ Stage-R invariant violations and zero residual metavariables.
 - universe inconsistency is rejected with actionable diagnostics;
 - subtype acceptance creates an inspectable coercion node;
 - no type checker path uses subtype success as definitional equality.
+- Phase 2 positive source programs pass on every supported backend, and the
+  bad-`Refl`, opaque-unfolding, subtype-as-equality, and universe-downcast
+  programs are rejected in strict mode.
 
 ## 8. Phase 3: Proper Sigma and Dependent Data
 
@@ -369,26 +492,35 @@ Stage-R invariant violations and zero residual metavariables.
 
 - implement the unified target abstraction without CPU/GPU hard-coding;
 - keep placement optional for ordinary callers;
-- make compilation and execution components composable.
+- make compilation and execution components composable;
+- introduce the minimum reproducible project/build boundary needed by target
+  planning without creating a general build language.
 
 ### Work
 
-1. Remove expression `TargetSwitch` from parser, AST, checker, and CLM.
-2. Parse and elaborate declaration `on policy` and module
+1. Implement the schema-versioned lightweight manifest from Section 3.3, root
+   discovery, deterministic precedence, validation diagnostics, and manifest-free
+   single-file fallback.
+2. Remove expression `TargetSwitch` from parser, AST, checker, and CLM.
+3. Parse and elaborate declaration `on policy` and module
    `default target policy;` clauses.
-3. Define standard `Target`, `Supports`, `Handles`, `Compiles`, `Executes`,
+4. Define standard `Target`, `Supports`, `Handles`, `Compiles`, `Executes`,
    `Portable`, and related evidence interfaces in the library/compiler contract.
-4. Treat policies as ordinary pure ADT values normalized for planning.
-5. Expand target blocks to functions/actions/methods, instances, handlers, repr,
+5. Treat policies as ordinary pure ADT values normalized for planning.
+6. Expand target blocks to functions/actions/methods, instances, handlers, repr,
    extern metadata, and private helpers.
-6. Check every target variant as a refinement of a canonical declaration.
-7. Infer capability, effect, representation, ABI, and transfer requirements.
-8. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
-9. Model current bytecode and LLVM outputs as initial target providers.
+7. Check every target variant as a refinement of a canonical declaration.
+8. Infer capability, effect, representation, ABI, and transfer requirements.
+9. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
+10. Model current bytecode and LLVM outputs as initial target providers.
 
 ### Acceptance gate
 
 - ordinary source calls contain no placement ceremony;
+- manifest-free single-file commands continue to work, while manifest builds
+  resolve the same module graph and product entry points deterministically;
+- malformed, effectful, non-normalizing, or dependency-importing manifests fail
+  before project code is loaded with structured diagnostics;
 - legacy target-switch and call-site placement syntax is rejected;
 - variant contract mismatches fail before code generation;
 - one canonical function can produce bytecode and LLVM target variants through
@@ -534,8 +666,9 @@ Stage-R invariant violations and zero residual metavariables.
 2. Separate semantic interface hashes from target artifact hashes.
 3. Implement incremental and parallel module compilation.
 4. Serialize bytecode, native objects, target plan fragments, and debug maps.
-5. Add package resolution, lockfiles, capability declarations, and reproducible
-   build manifests.
+5. Extend the Phase 8 manifest boundary with external content-addressed package
+   resolution, complete lockfiles, publication/store tooling, and reproducible
+   transitive dependency acquisition.
 6. Build language-server queries from the typed elaboration database.
 7. Add formatter, documentation generator, profiler, target-plan inspector, and
    conformance runner.
@@ -562,13 +695,38 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ### Diagnostics
 
-- preserve source spans and declaration context;
-- explain inferred/expected types, evidence candidates, effect rows, coercions,
-  target requirements, and fallback decisions;
-- test important diagnostics as stable user-facing behavior.
+- `Compiler.Source`, `Compiler.Stage`, and `Compiler.Diagnostic` now define the
+  shared source, pass, diagnostic, event, and rendering contracts. Current and
+  future passes are inventoried with implemented/foundation/planned status.
+- Batch `check`, `run`, `build`, `explain`, and `stages` commands and matching
+  REPL feedback controls use independent detail, verbosity, remark, format,
+  color, and error-limit settings. Diagnostics/events use stderr and program
+  results use stdout.
+- Human, short, JSON Lines, and aggregated SARIF rendering are implemented.
+  Registry validation runs at startup and in tests; recursive source audits
+  reject unregistered literal pass IDs/codes, raw tracing, and new legacy
+  producers. Optimization passes emit selectable applied, missed, and summary
+  remarks.
+- preserve exact source spans and declaration context through Stage-R, CLM,
+  target IR, artifacts, and runtime frames; declaration-level point spans are
+  the current compatibility foundation;
+- the active compiler has zero legacy diagnostic producer sites. Continue to
+  enrich inferred/expected types, evidence candidates, effect rows, coercions,
+  target requirements, and fallback decisions as those stages mature;
+- bytecode artifacts carry declaration provenance and runtime failures recover
+  source and stack context. Exact bytecode ranges, LLVM debug metadata/native
+  stack mapping, and warning allow/warn/deny policy remain open foundation work;
+- test important diagnostics as stable user-facing behavior. Registry,
+  renderer, color, stream-routing, batch-exit, and legacy-count checks are
+  continuous gates. See `DiagnosticDesign.md`.
 
 ### Testing
 
+- require multiple tulam source programs for every programmer-visible feature;
+- run positive programs through the full parser-to-backend pipeline on every
+  supported target and assert exact output counts;
+- assert negative source programs are rejected for the intended reason, while
+  keeping well-typed implementation gaps in a separate suite;
 - unit and property tests for local algorithms;
 - negative tests for static rejection;
 - elaborated/core-shape tests for pass invariants;
@@ -585,19 +743,23 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 20. Immediate Next Work
 
-Phases 0 and 1 are complete. The highest-value sequence now begins with Phase 2:
+Phase 0 is complete. Phases 1 and 2 have green focused programs but were
+reopened by the broader source-conformance pass. The highest-value sequence is:
 
-1. implement capture-avoiding term substitution for dependent Pi application;
-2. separate definitional equality, universe cumulativity, and nominal subtype
-   coercion in the checker and elaborated call representation;
-3. make strict typing the compiler default and require explicit opt-in for the
-   compatibility warning mode;
-4. complete Sigma introduction, elimination, existential escape checks, and
-   runtime representation;
+1. route semantic dispatch inside class methods through the same closed Stage-R
+   and specialization path as top-level functions;
+2. finish erasure/specialization for first-class higher-kinded constructor
+   arguments, then promote both gap fixtures into passing conformance programs;
+3. complete Sigma introduction, elimination, existential escape checks, and
+   retained-versus-erased witness representation;
+4. use telescopes consistently for dependent constructors, records, evidence,
+   and target discovery;
 5. replace the Stage-R-to-Surface compatibility adapter with direct Stage-R to
    CLM lowering, preserving the closed Stage-R boundary established in Phase 1;
 6. then move evidence, algebra laws, effects, laziness, and target policies onto
    that dependent core in the order specified by Phases 4 through 9.
 
-The Phase 0 manifest and the Phase 1 invariant checker remain mandatory gates
-for each later phase.
+The complete surface-language conformance catalog is the main acceptance gate
+for each later phase. The Phase 0 manifest, Phase 1 invariant checker, focused
+phase programs, backend differential suites, and benchmarks remain supporting
+gates.

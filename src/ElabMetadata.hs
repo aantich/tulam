@@ -9,6 +9,7 @@ module ElabMetadata
   , rootOrigin
   , childOrigin
   , Relevance(..)
+  , Multiplicity(..)
   , Role(..)
   , BinderInfo(..)
   , ArgInfo(..)
@@ -81,6 +82,11 @@ data Relevance = Runtime | Erased
 
 instance Binary Relevance
 
+data Multiplicity = Zero | One | Affine | Unrestricted
+  deriving (Show, Eq, Ord, Generic)
+
+instance Binary Multiplicity
+
 data Role
   = OrdinaryRole
   | EvidenceRole
@@ -95,6 +101,7 @@ instance Binary Role
 data BinderInfo = BinderInfo
   { binderVisibility :: Visibility
   , binderRelevance  :: Relevance
+  , binderMultiplicity :: Multiplicity
   , binderRole       :: Role
   } deriving (Show, Eq, Ord, Generic)
 
@@ -103,16 +110,17 @@ instance Binary BinderInfo
 data ArgInfo = ArgInfo
   { argVisibility :: Visibility
   , argRelevance  :: Relevance
+  , argMultiplicity :: Multiplicity
   , argRole       :: Role
   } deriving (Show, Eq, Ord, Generic)
 
 instance Binary ArgInfo
 
 defaultExplicitBinderInfo :: BinderInfo
-defaultExplicitBinderInfo = BinderInfo Explicit Runtime OrdinaryRole
+defaultExplicitBinderInfo = BinderInfo Explicit Runtime Unrestricted OrdinaryRole
 
 defaultImplicitBinderInfo :: BinderInfo
-defaultImplicitBinderInfo = BinderInfo Implicit Erased OrdinaryRole
+defaultImplicitBinderInfo = BinderInfo Implicit Erased Zero OrdinaryRole
 
 binderInfoFromVar :: Var -> BinderInfo
 binderInfoFromVar (Var n ty _) =
@@ -122,12 +130,14 @@ binderInfoFromVar (Var n ty _) =
   where
     classify :: Name -> Expr -> Visibility -> Relevance -> BinderInfo
     classify nm innerTy vis rel
-      | nm == "__refl" = BinderInfo vis rel ReflectionRole
-      | nm == "__repr" = BinderInfo vis rel ReprRole
-      | take 6 nm == "__meta" = BinderInfo vis rel MetaRole
-      | takesHandlerRole nm innerTy = BinderInfo vis rel HandlerRole
-      | takesEvidenceRole nm innerTy = BinderInfo vis rel EvidenceRole
-      | otherwise = BinderInfo vis rel OrdinaryRole
+      | nm == "__refl" = info ReflectionRole
+      | nm == "__repr" = info ReprRole
+      | take 6 nm == "__meta" = info MetaRole
+      | takesHandlerRole nm innerTy = info HandlerRole
+      | takesEvidenceRole nm innerTy = info EvidenceRole
+      | otherwise = info OrdinaryRole
+      where
+        info role = BinderInfo vis rel (if rel == Erased then Zero else Unrestricted) role
 
     takesHandlerRole name' innerTy =
       take 8 name' == "handler__" ||
@@ -151,7 +161,11 @@ binderInfoFromVar (Var n ty _) =
     mentions _ _ = False
 
 argInfoFromBinderInfo :: BinderInfo -> ArgInfo
-argInfoFromBinderInfo bi = ArgInfo (binderVisibility bi) (binderRelevance bi) (binderRole bi)
+argInfoFromBinderInfo bi = ArgInfo
+  (binderVisibility bi)
+  (binderRelevance bi)
+  (binderMultiplicity bi)
+  (binderRole bi)
 
 isSemanticRole :: Role -> Bool
 isSemanticRole EvidenceRole = True

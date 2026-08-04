@@ -18,6 +18,12 @@ library abstractions, targets, editor support, or public website copy, read
 4. Focused documents refine those contracts without overriding them.
 5. `doc/ImplementationPlan.md` alone owns current status and phase ordering.
 
+Compiler diagnostics, events, source provenance, output formats, and pass
+registration are governed by `doc/DiagnosticDesign.md`. Every new compiler pass
+or target/runtime provider must be registered in `Compiler.Stage` and executed
+through `runRegisteredPass`; every new diagnostic must use a stable registered
+code and structured payload.
+
 If implementation behavior or historical notes disagree, treat that as a gap;
 do not copy the old behavior into tools or documentation.
 
@@ -51,10 +57,54 @@ Once in the REPL: `:load <file>`, `:list types`, `:list functions`, `:env`, `:al
 
 ## Testing
 
+### Primary surface-language acceptance gate
+```bash
+./tests/run_conformance.sh              # Full front end + bytecode + LLVM gate
+./tests/run_conformance.sh --require-complete  # Fail while any specified gap remains
+```
+
+`tests/conformance/catalog.json` is the executable inventory of every feature
+in `doc/LanguageReference.md`. The default gate accepts catalogued `XFAIL`
+implementation gaps but fails on regressions, changed failure modes, and
+unexpected successes. It writes the complete program, feature, family, phase,
+diagnostic, and backend report to
+`tests/conformance/results/latest.json`.
+
 ### Unit tests (Haskell hspec)
 ```bash
 stack test                     # TC, parser, pipeline, bytecode, and LLVM tests
 ```
+
+### Compiler diagnostics acceptance
+```bash
+./tests/run_diagnostics.sh     # Batch exits, stages/codes, ANSI, JSONL, SARIF, backend failures
+```
+
+### Mandatory surface-language conformance
+
+Any change to syntax, static semantics, elaboration, programmer-visible
+behavior, or a language feature must add several programs written in tulam.
+Haskell unit tests do not substitute for source-language acceptance tests.
+
+- Add at least two focused `.tl` programs for each nontrivial surface feature
+  family. Together they must cover ordinary use, composition with existing
+  features, edge cases, and higher-order/dependent use where relevant.
+- Put phase-local runnable programs in `tests/programs/` and comprehensive
+  catalog programs in `tests/conformance/programs/`; give each a `run_all` and
+  execute it through every backend that claims support.
+- Put catalog invalid programs in `tests/conformance/negative/` (or reusable
+  compiler negatives in `tests/programs/neg/`) and assert rejection for the
+  intended reason and stage.
+- Put specified future-valid programs in `tests/conformance/future/`, mark them
+  with a phase-owned `knownGap`, and pin the current observed stage/diagnostic.
+- Put well-typed programs blocked by a known implementation gap in
+  `tests/programs/gaps/`; never describe those as negative language tests.
+- Register every feature and program in `tests/conformance/catalog.json`; the
+  catalog validator requires complete feature coverage and at least two
+  independent cases per family. Keep phase counts in
+  `tests/run_phase_programs.sh` and suite-level policy in `tests/manifest.json`.
+- A phase or surface feature is not complete until these source programs pass
+  the real parser, checker, elaborator, lowering pipeline, and supported targets.
 
 ### Multi-backend correctness test
 ```bash
@@ -90,11 +140,19 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 | Path | Content |
 |------|---------|
 | `test/Spec.hs` | Haskell unit tests (hspec) |
+| `tests/conformance/catalog.json` | Complete normative feature and expected-result inventory |
+| `tests/conformance/programs/` | Runnable cross-feature acceptance programs |
+| `tests/conformance/future/` | Normative valid programs blocked by named implementation phases |
+| `tests/conformance/negative/` | Programs that the normative language must reject |
 | `tests/programs/BCTest_Core.tl` | 120 assertions across 27 sections |
-| `tests/programs/P01-P38_*.tl` | Individual feature test programs |
+| `tests/programs/P01-P42_*.tl` | Individual and phase source-conformance programs |
+| `tests/programs/neg/` | Programs that must be rejected by static checking |
+| `tests/programs/gaps/` | Well-typed programs documenting known implementation gaps |
 | `tests/awfy/AWFY_*.tl` | Are-We-Fast-Yet benchmark ports |
 | `tests/benchmarks/B01-B05_*.tl` | Micro-benchmarks |
 | `tests/run_backends.sh` | Multi-backend correctness runner |
+| `tests/run_conformance.sh` | Primary non-fail-fast surface-language acceptance gate |
+| `tests/run_phase_programs.sh` | Phase 0-2 source conformance on all supported backends |
 | `tests/run_awfy.sh` | AWFY benchmark comparison runner |
 | `tests/bench_backends.sh` | Custom perf benchmark runner |
 
@@ -135,6 +193,9 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
 | `src/CaseOptimization.hs` | Pass 2: Case optimization. Beta reduction, pattern expansion. Uses `lookupAnyConstructor` (not `lookupConstructor`) to support both sum-type and class constructors in pattern matching. |
 | `src/TypeCheck.hs` | Bidirectional type checker with row polymorphism. Internal types (`Ty`: TVar, TRigid, TCon, TApp, TPi, TSigma, TId, TForall, TRecord, TU), row types (REmpty, RExtend, RVar, RRigid), unification engine, structure constraint resolution. Permissive mode by default (errors are warnings). |
 | `src/Logs.hs` | Error handling with source location tracking. |
+| `src/Compiler/Source.hs` | Compiler-wide source positions/spans and legacy SourceInfo compatibility. |
+| `src/Compiler/Stage.hs` | Stable stage/pass/provider registry with implemented/foundation/planned status. |
+| `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
 | `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). No-op in interpreter. |
 | `src/Backends/Bytecode/` | Bytecode VM: `Value.hs` (tagged union values), `Instruction.hs` (opcode set + encode/decode), `Compile.hs` (CLM→bytecode compiler), `VM.hs` (register-based execution engine with TCO), `Module.hs` (bytecode module type), `Debug.hs` (disassembler + stack traces). |
 | `src/Backends/LLVM/` | Native LLVM backend: `LIR.hs` (low-level IR), `CLMToLIR.hs` (CLM→LIR lowering with closures and pattern matching), `LIRToLLVM.hs` (LIR→LLVM IR text emission), `NativeCompile.hs` (orchestration: CompileDriver→CLM→LIR→LLVM→clang++). Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
@@ -161,9 +222,9 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - **Primitive types**: `primitive` keyword declares machine-level types with no constructors (Int, Float64, String, Char). Operations come through algebra instances.
 - **Intrinsics**: `intrinsic` keyword marks compiler-provided implementations. Works at instance level (`instance Num(Int) = intrinsic;`) or function level. The intrinsic registry in `src/Intrinsics.hs` maps `(funcName, typeName)` to Haskell evaluation functions. Intrinsics are checked before normal instance lookup in CLMIAP dispatch.
 - **Repr system**: `repr UserType as ReprType` declares a representation mapping. Stored in `reprMap` in `InterpreterState`. `toRepr`/`fromRepr` are registered as implicit-param wrapper lambdas + instance lambdas. `expr as Type` (`ReprCast`) resolves direction in `exprToCLM` using the repr map.
-- **Pi types (dependent functions)**: `a -> b` (non-dependent) and `(x:A) -> B(x)` (dependent) parse in all type positions via `pTypeArrow` (right-associative). `Pi (Maybe Name) Expr Expr` is the current surface node. Proper application substitutes the accepted argument term; only binders marked erased disappear at runtime. Current type-only substitution paths are tracked as a Phase 2 gap. `Prim`/`PrimCall` are removed (use `Function` + `Intrinsic`).
-- **Type checker**: Bidirectional type checking (infer/check) with row polymorphism for records. Internal type representation (`Ty`) is separate from Surface AST. Unification uses HashMap-based substitution with occurs check. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict mode is the default; relaxed REPL checking may accumulate warnings, but invalid declarations cannot enter artifacts. `NTuple [(Maybe Name, Expr)]` unifies positional and named tuple/record literals. `RecordType` remains separate for structural record types with open rows.
-- **Class system (OOP)**: First-class classes have single inheritance, dynamic method dispatch, and abstract/sealed modifiers. The current CLM uses `CLMNEW`, `CLMMCALL`, and `CLMSCALL`; portable dispatch is tag-based. Target backends may map canonical classes to native .NET/JS/C++ class mechanisms. Nominal subtype acceptance must elaborate an explicit upcast coercion and preserve proper Pi term substitution; current static-type substitution is a known Phase 2 gap. `lookupAnyConstructor` checks both ADT and class constructors. See `doc/ClassDesign.md`.
+- **Pi types (dependent functions)**: `a -> b` (non-dependent) and `(x:A) -> B(x)` (dependent) parse in all type positions via `pTypeArrow` (right-associative). `Pi (Maybe Name) Expr Expr` is the current surface node. Proper application capture-safely substitutes the accepted argument term, including an explicit coercion when subsumption is used; only binders marked erased disappear at runtime. Higher-kinded declarations check, but first-class runtime passage of type constructors remains an explicit gap. `Prim`/`PrimCall` are removed (use `Function` + `Intrinsic`).
+- **Type checker**: Bidirectional type checking (infer/check) uses unified `Expr` type terms, row polymorphism, controlled conversion, universe-level constraints, nominal subtyping, and structure-constraint resolution. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict mode is the default; relaxed REPL checking may accumulate warnings, but invalid declarations cannot enter artifacts. `NTuple [(Maybe Name, Expr)]` unifies positional and named tuple/record literals. `RecordType` remains separate for structural record types with open rows.
+- **Class system (OOP)**: First-class classes have single inheritance, dynamic method dispatch, and abstract/sealed modifiers. The current CLM uses `CLMNEW`, `CLMMCALL`, and `CLMSCALL`; portable dispatch is tag-based. Target backends may map canonical classes to native .NET/JS/C++ class mechanisms. Nominal subtype acceptance elaborates an explicit upcast coercion and preserves it in dependent Pi results. Checked `downcast(Target, value)` returns `Maybe(Target)` and lowers to portable class-tag cases; `as` is repr-only. `lookupAnyConstructor` checks both ADT and class constructors. See `doc/ClassDesign.md`.
 
 ### Design Documents
 
@@ -175,6 +236,7 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - `doc/InteropDesign.md` — .NET/JS/C++ interop: imports, type mapping, null/exception handling
 - `doc/CategoricalDesign.md` — Categorical type system design (algebras, morphisms, functors, monads, categories, arrows)
 - `doc/ConcurrencyDesign.md` — Effect-based structured concurrency: async/await, channels, STM, actors, parallel combinators
+- `doc/DiagnosticDesign.md` — Normative diagnostics, events, source provenance, controls, and pass registration
 - `doc/ImplementationPlan.md` — authoritative status, dependency-ordered roadmap, and acceptance gates
 - `doc/SigmaDesign.md` — Sigma types & telescopes: dependent pairs, existentials, relationship to existing systems
 - `doc/SigmaCoreChanges.md` — Sigma types: detailed CLM and TypeChecker changes required

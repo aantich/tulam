@@ -34,12 +34,14 @@ import Backends.LLVM.CLMToLIR (lowerFunction, buildExternMap,
                                 ExternMap, externDeclarations,
                                 sanitizeName, LowerError(..))
 import Backends.LLVM.LIRToLLVM (emitModule, addRuntimeExterns)
+import Logs
 
 -- | Compilation result.
 data CompileResult
     = CompileOK FilePath     -- ^ Path to produced binary
     | CompileIR String       -- ^ LLVM IR text (when emitIR mode)
     | CompileError String    -- ^ Error message
+    | CompileDiagnostic Diagnostic -- ^ Structured lowering/toolchain failure
     deriving (Show)
 
 -- | Configuration for native compilation.
@@ -64,23 +66,24 @@ defaultNativeConfig = NativeConfig
 compileNative :: Environment -> InterpreterState -> NativeConfig -> [Name] -> IO CompileResult
 compileNative _env state _config _funcNames
     | Just reason <- compilationBlocked state =
-        return $ CompileError $ "Compilation blocked after strict front-end failure: " ++ reason
+        return $ nativeFailure "TLC-PIPE-0001" stageDriver GeneralDiagnostic
+          "compilation blocked" reason
 compileNative env state config funcNames = do
     -- Check target declarations are loaded
     case Map.lookup "native" (targetExterns env) of
-        Nothing -> return $ CompileError
-            "Native target not loaded. Load lib/Backend/LLVM/Native.tl first."
+        Nothing -> return $ nativeFailure "TLC-TARGET-0001" stageTargetPlanning TargetDiagnostic
+            "native target is unavailable" "Load lib/Backend/LLVM/Native.tl first."
         Just allTexterns -> do
             -- Step 1: Build compilation plan (reachability + monomorphization)
             let flags = currentFlags state
                 plan = buildCompilationPlan (debugTrace flags) funcNames "native"
                          (monomorphLevel flags) (specLevel flags) env state
             if not (Prelude.null (cpStageRIssues plan))
-                then return $ CompileError $ "Typed IR boundary failed:\n"
-                    ++ unlines (map ("  - " ++) (cpStageRIssues plan))
+                then return $ nativeFailure "TLC-ELAB-0001" stageElaboration StaticDiagnostic
+                    "typed IR boundary failed" (unlines (map ("  - " ++) (cpStageRIssues plan)))
                 else if not (Prelude.null (cpUnresolved plan))
-                    then return $ CompileError $ "Monomorphization failed - unresolved implicit dispatch:\n"
-                        ++ unlines (map ("  - " ++) (cpUnresolved plan))
+                    then return $ nativeFailure "TLC-MONO-0001" stageMonomorphization StaticDiagnostic
+                        "unresolved semantic dispatch" (unlines (map ("  - " ++) (cpUnresolved plan)))
                     else compilePlan plan allTexterns
   where
     compilePlan plan allTexterns = do
@@ -89,8 +92,8 @@ compileNative env state config funcNames = do
             let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
             let compilable = Map.union (cpFunctions plan) compilableInsts
             if Map.null compilable
-                then return $ CompileError
-                    "No compilable functions found. Check that the function exists and has concrete types."
+                then return $ nativeFailure "TLC-TARGET-0002" stageTargetPlanning TargetDiagnostic
+                    "no compilable functions found" "Check that the entry function exists and has concrete types."
                 else do
                     -- Step 2: Convert plan functions to CLM
                     let classPlan = buildClassDispatchPlan env
@@ -133,22 +136,25 @@ compileNative env state config funcNames = do
                             ]
 
                     case residualIAP of
-                        xs@(_:_) -> return $ CompileError $
-                            "CLM boundary failed - residual implicit dispatch:\n"
-                            ++ unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs]
+                        xs@(_:_) -> return $ nativeFailure "TLC-CLM-0001" stageCLM StaticDiagnostic
+                            "CLM boundary contains residual dispatch"
+                            (unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs])
                         [] -> do
                             -- Step 5: Lower CLM → LIR (with per-function error reporting)
                             results <- mapM (\(n, clm) -> do
                                 r <- lowerFunction n clm funcTypeMap extMap globalNullary classMeta
                                 case r of
-                                    Left (LowerError err) -> return $ Left $ LowerError $
-                                        "in function '" ++ n ++ "': " ++ err
+                                    Left (LowerError err) ->
+                                      let origin = maybe SourceInteractive lamSrcInfo (Map.lookup n compilable)
+                                      in return $ Left $ (mkDiagnostic "TLC-LLVM-0001" stageLIR SeverityError
+                                          TargetDiagnostic origin "LIR lowering failed"
+                                          ("in function '" ++ n ++ "': " ++ err))
+                                          { diagnosticTarget = Just "native" }
                                     Right ok -> return $ Right ok
                                 ) (Map.toList clmFuncs)
 
                             case sequence results of
-                                Left (LowerError err) -> return $ CompileError $
-                                    "LIR lowering error: " ++ err
+                                Left diagnostic -> return $ CompileDiagnostic diagnostic
                                 Right funcsAndGlobals -> do
                                     let (lirFuncLists, globalss) = unzip funcsAndGlobals
                                         lirFuncs = nubBy (\a b -> lfuncName a == lfuncName b)
@@ -220,7 +226,8 @@ compileWithClang config llvmIR = do
     writeFile llFile llvmIR
     hasRuntime <- doesFileExist (ncRuntimePath config)
     if not hasRuntime
-        then return $ CompileError $ "Runtime not found: " ++ ncRuntimePath config
+        then return $ nativeFailure "TLC-TOOL-0001" stageToolchain ToolchainDiagnostic
+          "native runtime was not found" (ncRuntimePath config)
         else do
             let optFlag = "-O" ++ show (ncOptLevel config)
             (exitCode, _, stderr) <- readProcessWithExitCode "clang++"
@@ -231,8 +238,18 @@ compileWithClang config llvmIR = do
                 ] ""
             case exitCode of
                 ExitSuccess -> return $ CompileOK (ncOutputPath config)
-                ExitFailure n -> return $ CompileError $
-                    "clang++ failed (exit " ++ show n ++ "): " ++ stderr
+                ExitFailure n -> return $ CompileDiagnostic $
+                  (mkDiagnostic "TLC-TOOL-0001" stageToolchain SeverityError ToolchainDiagnostic
+                    SourceInteractive "clang++ failed"
+                    ("exit " ++ show n ++ ": " ++ stderr))
+                    { diagnosticTarget = Just "native"
+                    , diagnosticNotes = ["LLVM input: " ++ llFile]
+                    }
+
+nativeFailure :: String -> StageId -> DiagnosticCategory -> String -> String -> CompileResult
+nativeFailure code stage category title body = CompileDiagnostic $
+  (mkDiagnostic code stage SeverityError category SourceInteractive title body)
+    { diagnosticTarget = Just "native" }
 
 -- | Generate a main() function that calls the entry point and prints result.
 generateMain :: Name -> Map.HashMap Name (Name, [LType], LType) -> LFunction

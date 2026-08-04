@@ -14,7 +14,7 @@ module CaseOptimization
 
 import State
 import Surface
-import Logs
+import Logs hiding (mkLogPayload)
 
 import Control.Monad (when)
 import Control.Monad.Trans.State.Strict
@@ -23,6 +23,10 @@ import Util.PrettyPrinting as TC
 import Data.HashMap.Strict as Map
 import qualified Data.List
 import qualified Data.Set as Set
+
+mkLogPayload :: SourceInfo -> String -> LogPayload
+mkLogPayload origin body = mkDiagnostic "TLC-SAFE-0001" stageSafety
+  SeverityError SafetyDiagnostic origin "structural safety check failed" body
 
 --------------------------------------------------------------------------------
 -- PASS 2: Preliminary Optimizations and basic sanity checks
@@ -442,13 +446,27 @@ terminationCheckPass :: IntState ()
 terminationCheckPass = do
     s <- get
     let flags = currentFlags s
-    when (safeTermination flags /= PolicyOff) $ do
-        let env = currentEnvironment s
-        let lambdas = topLambdas env
-        -- Scope to current module: only check functions defined in parsedModule
-        let moduleNames = Set.fromList (extractModuleFuncNames (parsedModule s))
-        let moduleLambdas = Map.filterWithKey (\k _ -> k `Set.member` moduleNames) lambdas
-        mapM_ (checkFuncTermination env) (Map.toList moduleLambdas)
+        env = currentEnvironment s
+        md = parsedModule s
+        lambdas = topLambdas env
+        -- Scope diagnostics and transparency updates to declarations from this
+        -- module. Imported declarations retain metadata loaded from their cache.
+        moduleNames = Set.fromList (extractModuleFuncNames md)
+        moduleLambdas = Map.filterWithKey (\k _ -> k `Set.member` moduleNames) lambdas
+        topEntries =
+            [ (n, n, lam, maybe (body lam) id (lookupPreOptBody n md))
+            | (n, lam) <- Map.toList moduleLambdas
+            ]
+        instanceEntries = extractModuleInstanceEntries env md
+        update table (key, recursiveName, lam, sourceBody) =
+            if conversionEligible env recursiveName lam sourceBody
+            then Map.insert key True table
+            else Map.delete key table
+        transparency = Prelude.foldl update (conversionTransparent env)
+            (topEntries ++ instanceEntries)
+    put s { currentEnvironment = env { conversionTransparent = transparency } }
+    when (safeTermination flags /= PolicyOff) $
+        mapM_ (checkFuncTerminationBody env) topEntries
 
 -- | Extract function names from parsedModule expressions.
 -- Only includes top-level functions — NOT instance methods (which live in
@@ -463,6 +481,13 @@ extractModuleFuncNames = concatMap (go . fst)
 
 checkFuncTermination :: Environment -> (Name, Lambda) -> IntState ()
 checkFuncTermination env (funcName, lam) = do
+    s <- get
+    let preOptBody = lookupPreOptBody funcName (parsedModule s)
+        bodyForCheck = maybe (body lam) id preOptBody
+    checkFuncTerminationBody env (funcName, funcName, lam, bodyForCheck)
+
+checkFuncTerminationBody :: Environment -> (Name, Name, Lambda, Expr) -> IntState ()
+checkFuncTerminationBody _ (_, funcName, lam, bodyForCheck) = do
     -- Skip type-level lambdas (type constructors like Maybe, List, etc.)
     -- Their return type is U _ (a universe level), not a value type.
     let isTypeLevelLam = case lamType lam of
@@ -474,13 +499,6 @@ checkFuncTermination env (funcName, lam) = do
       -- loses the original constructor pattern bindings. The pre-optimization body
       -- still has CaseOf with Succ(k), Z, Cons(h,t) etc. — needed for structural
       -- subterm detection.
-      s <- get
-      let preOptBody = lookupPreOptBody funcName (parsedModule s)
-          -- Use pre-opt body for BOTH subterm collection AND call site analysis.
-          -- After case optimization, variable names get replaced with field access
-          -- expressions (e.g., n → tupleField(0, x)), making them unrecognizable
-          -- as subterms. The pre-opt body preserves original variable names.
-          bodyForCheck = maybe (body lam) id preOptBody
       -- Debug: uncomment to trace termination analysis
       -- when (funcName == "plus") $ do
       --     let paramNames2 = Set.fromList (Prelude.map name (params lam))
@@ -503,6 +521,96 @@ checkFuncTermination env (funcName, lam) = do
             emitSafety pol (mkLogPayload (lamSrcInfo lam)
                 ("[termination] function " ++ funcName
                  ++ " may not terminate: no structurally decreasing argument detected in recursive call(s)\n"))
+
+-- | Exact instance entries declared by the current module. Generated defaults
+-- remain opaque unless their own declaration is checked in its defining module.
+extractModuleInstanceEntries :: Environment -> [(Expr, SourceInfo)]
+                             -> [(Name, Name, Lambda, Expr)]
+extractModuleInstanceEntries env = concatMap fromDecl
+  where
+    fromDecl (Instance _ mTag typeArgs impls _, _) =
+      let typeNames = Prelude.map typeName typeArgs
+      in [ (key, lamName lam, stored, body lam)
+         | Function lam <- impls
+         , let key = mkInstanceKey (lamName lam) typeNames mTag
+         , Just stored <- [Map.lookup key (instanceLambdas env)]
+         ]
+    fromDecl _ = []
+
+    typeName (Id n) = n
+    typeName (App (Id n) _) = n
+    typeName _ = "unknown"
+
+-- | Conversion may unfold only declarations whose source body is pure and
+-- whose direct recursion is structurally decreasing. Calls reached while
+-- evaluating the body are independently filtered through the same metadata.
+conversionEligible :: Environment -> Name -> Lambda -> Expr -> Bool
+conversionEligible env recursiveName lam sourceBody =
+    body lam /= Intrinsic
+    && body lam /= Derive
+    && not (containsForbiddenConversion sourceBody)
+    && not (Prelude.any (`Map.member` effectOps env) (collectIdRefs sourceBody))
+    && structurallyTerminates recursiveName lam sourceBody
+
+structurallyTerminates :: Name -> Lambda -> Expr -> Bool
+structurallyTerminates funcName lam sourceBody =
+    let refs = Set.fromList (collectIdRefs sourceBody)
+        callArgs = collectRecursiveCallArgs funcName sourceBody
+        paramNames = Set.fromList (Prelude.map name (params lam))
+        subterms = collectSubterms sourceBody paramNames
+    in if funcName `Set.notMember` refs
+       then True
+       else not (Prelude.null callArgs)
+            && Prelude.all (hasDecreasingArg subterms) callArgs
+
+-- Keep the conversion evaluator independent of effects, placement, foreign
+-- calls, mutable actions, and runtime class/record machinery.
+containsForbiddenConversion :: Expr -> Bool
+containsForbiddenConversion e = case e of
+    Intrinsic -> True
+    Derive -> True
+    Action _ -> True
+    ActionBlock _ -> True
+    HandleWith _ _ -> True
+    EffectDecl _ _ _ -> True
+    HandlerDecl _ _ _ _ _ -> True
+    TargetBlock _ _ -> True
+    TargetSwitch _ -> True
+    ExternFunc _ _ _ _ -> True
+    ReprCast _ _ -> True
+    RecordUpdate _ _ -> True
+    OverrideApp _ _ _ -> True
+    _ -> Prelude.any containsForbiddenConversion (conversionChildren e)
+
+conversionChildren :: Expr -> [Expr]
+conversionChildren (App f xs) = f : xs
+conversionChildren (NTuple fs) = Prelude.map snd fs
+conversionChildren (ConTuple _ xs) = xs
+conversionChildren (UnaryOp _ x) = [x]
+conversionChildren (BinaryOp _ x y) = [x, y]
+conversionChildren (Function l) = [body l]
+conversionChildren (PatternMatches xs) = xs
+conversionChildren (CaseOf vs x _) = Prelude.map val vs ++ [x]
+conversionChildren (ExpandedCase checks x _) = checks ++ [x]
+conversionChildren (PatternGuard _ x) = [x]
+conversionChildren (Typed x t) = [x, t]
+conversionChildren (RecFieldAccess _ x) = [x]
+conversionChildren (IfThenElse c t f) = [c, t, f]
+conversionChildren (LetIn bs x) = Prelude.map snd bs ++ [x]
+conversionChildren (Pi _ a b) = [a, b]
+conversionChildren (Sigma _ a b) = [a, b]
+conversionChildren (RowExtend _ t r) = [t, r]
+conversionChildren (EffType r t) = [r, t]
+conversionChildren (Implicit x) = [x]
+conversionChildren (NamedRef x _) = [x]
+conversionChildren (ArrayLit xs) = xs
+conversionChildren (RecordConstruct _ fs) = Prelude.map snd fs
+conversionChildren (SubtypeCoerce x a b) = [x, a, b]
+conversionChildren (LevelConstrained _ x) = [x]
+conversionChildren (Lit (LList xs)) = xs
+conversionChildren (Lit (LVec xs)) = xs
+conversionChildren (Lit (LNTuple fs)) = Prelude.map snd fs
+conversionChildren _ = []
 
 -- | Look up a function's pre-optimization body from parsedModule.
 lookupPreOptBody :: Name -> [(Expr, SourceInfo)] -> Maybe Expr

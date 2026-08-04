@@ -1,18 +1,21 @@
-{-# LANGUAGE OverloadedStrings #-}
+{-# LANGUAGE OverloadedStrings, ScopedTypeVariables #-}
 module Main where
 
 import System.Console.Haskeline
 import System.Directory
-import System.Environment (getArgs)
+import System.Environment (getArgs, lookupEnv)
 import Data.Version (showVersion)
 import Paths_tulam (version)
 import System.FilePath (takeDirectory)
 import System.Exit
+import System.IO (hIsTerminalDevice, hPutStrLn, stderr, stdout)
+import System.Process (readProcessWithExitCode)
+import Control.Exception (Handler(..), SomeException, catches, throwIO)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict -- trying state monad transformer to maintain state
 import State
-import Control.Monad (zipWithM_, void, when, forM_)
+import Control.Monad (zipWithM_, void, when, forM_, unless)
 import Data.List (intercalate, partition, sort, sortBy, isPrefixOf)
 
 import qualified Data.Text.IO as T (readFile)
@@ -28,8 +31,8 @@ import TypeElaborate (typeElaboratePass)
 -- addBinding, traceExpr, installDefaultHandlers are in Pipeline (imported unqualified)
 import CLM (pprSummary)
 import ElabCore (ElabLambda(..), validateStageRExpr)
-import Backends.Bytecode.Runner (runBytecode, evalInteractive, compileToBytecode, BytecodeResult(..))
-import Logs (SourceInfo(..) )
+import Backends.Bytecode.Runner (runBytecode, evalInteractive, compileToBytecodeDiagnostic, BytecodeResult(..))
+import Logs
 import Util.PrettyPrinting as TC
 import ModuleSystem (loadModuleTree, loadFileQuiet, baseModulePath, preludeModulePath, runModulePasses, extractDependencies, resolveModulePath, extractModulePath)
 import qualified Data.Set as Set
@@ -51,9 +54,8 @@ type InputTState = InputT IntState
 
 -- | Print only when verbosity >= given level
 logAt :: Verbosity -> String -> IntState ()
-logAt minLevel msg = do
-    v <- gets (verbosity . currentFlags)
-    when (v >= minLevel) $ liftIO $ putStrLn msg
+logAt minLevel msg =
+    emitCompilerEvent minLevel stageDriver EventProgress "driver" msg Nothing []
 
 -- | Print progress info (pass names, file loading) — requires Normal or higher
 logProgress :: String -> IntState ()
@@ -65,22 +67,24 @@ logDetail = logAt Verbose
 
 processNew :: T.Text -> IntState ()
 processNew line = do
-    res <- parseToplevel line
+    res <- runRegisteredPass (PassId "parse") (parseToplevel line)
     case res of
         Right ex -> do
-            -- processing parsed input
-            liftIO $ putStrLn $ TC.as [TC.bold, TC.underlined] "Received expressions: " -- ++ (show $ length ex)
-            liftIO $ putStrLn (show ex) -- show what was parsed first
+            logDetail "Parsed one top-level expression."
             traceExpr ex
             addBinding ex
-            showAllLogs
-            clearAllLogs
+            flushLogs
             -- processSurfaceExpr ex -- processing expressions one by one
         Left err -> do
             -- it's not a top level expression, trying interactive expression
-            res1 <- parseExpr line
+            res1 <- runRegisteredPass (PassId "parse") (parseExpr line)
             case res1 of
-                Left err1 -> liftIO (print err) >> liftIO (print err1)
+                Left err1 -> emitDiagnosticNow $
+                    addNote ("Top-level parse attempt: " ++ show err) $
+                    addHelp "Enter a complete declaration or expression using the surface syntax in LanguageReference.md." $
+                    mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
+                      (parseErrorSourceInfo err1) "could not parse interactive input"
+                      (parseErrorMessage err1)
                 Right ex1 -> do
                     -- Desugar the expression (BinaryOp → App, IfThenElse → match, etc.)
                     let ex = desugarActions . desugarStringLiterals . afterparse $ traverseExpr afterparse ex1
@@ -94,6 +98,7 @@ processNew line = do
                         BCRunOK val -> liftIO $ putStrLn $ T.unpack (valToString val)
                         BCCompileError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Error: " ++ e
                         BCRuntimeError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Runtime error: " ++ e
+                        BCDiagnostic diagnostic -> emitDiagnosticNow diagnostic
                         _ -> pure ()
 
 
@@ -104,7 +109,15 @@ showHelp = do
     putStrLn ":q[uit]           -- quit"
     putStrLn ":a[ll]            -- list everything that was parsed, -d - in core format"
     putStrLn ":l[oad] <name>    -- load and interpret file <name>"
-    putStrLn ":s[et] <command>  -- set environment flags (:s trace on/off, :s verbose on/off, :s verbosity silent/errors/warnings/normal/verbose, :s stricttypes on/off)"
+    putStrLn ":s[et] <command>  -- set environment and feedback controls"
+    putStrLn ":s diagnostic-detail concise|normal|detailed|explain"
+    putStrLn ":s verbosity silent|errors|warnings|normal|verbose|trace"
+    putStrLn ":s remarks off|summary|optimization|missed|all"
+    putStrLn ":s message-format human|short|jsonl|sarif"
+    putStrLn ":s color auto|always|never  -- :s max-errors N"
+    putStrLn ":explain <code>    -- explain a stable compiler diagnostic"
+    putStrLn ":stages            -- list all compiler stages and status"
+    putStrLn ":report            -- show feedback settings and compiler status"
     putStrLn ":s optimize on/off      -- toggle all CLM optimization passes"
     putStrLn ":s opt:list             -- show all passes with status"
     putStrLn ":s opt:<name> on/off    -- toggle individual pass"
@@ -437,7 +450,10 @@ prettyInstanceKey key = case break (== '\0') key of
 processCommand :: [String] -> IntState ()
 processCommand (":help":_) = liftIO showHelp
 processCommand (":quit":_) = liftIO $ putStrLn "Goodbye." >> exitSuccess
-processCommand (":load":xs) = loadFileNew (head xs)
+processCommand (":load":[]) = emitDiagnosticNow $
+    addHelp "Use :load <file>." (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError
+      GeneralDiagnostic SourceInteractive "missing file for :load" "No source file was provided.")
+processCommand (":load":file:_) = loadFileNew file
 processCommand (":set":s:xs) = processSet s xs
 processCommand (":compile":"native":args) = compileNativeCmd args False
 processCommand (":compile":"native-ir":args) = compileNativeCmd args True
@@ -447,6 +463,23 @@ processCommand (":bc":"disasm":args) = disasmBytecodeCmd args
 processCommand (":bc":_) = liftIO $ putStrLn "Usage: :bc run <funcName> | :bc disasm <funcName>"
 processCommand (":inspect":name:_) = inspectName name
 processCommand (":inspect":_) = liftIO $ putStrLn "Usage: :inspect <name>"
+processCommand (":explain":code:_) = case explainDiagnosticCode code of
+    Just explanation -> liftIO $ putStrLn (code ++ ": " ++ explanation)
+    Nothing -> emitDiagnosticNow $ addHelp "Use :stages to inspect pipeline coverage."
+      (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError GeneralDiagnostic
+        SourceInteractive "unknown diagnostic code" code)
+processCommand (":explain":_) = emitDiagnosticNow $
+    addHelp "Use :explain TLC-AREA-NNNN." (mkDiagnostic "TLC-CLI-0001" stageDriver
+      SeverityError GeneralDiagnostic SourceInteractive "missing diagnostic code" "")
+processCommand (":stages":_) = liftIO $ mapM_ printStage allStages
+  where
+    printStage descriptor = do
+      putStrLn $ unStageId (stageId descriptor) ++ "\t" ++ show (stageStatus descriptor)
+        ++ "\t" ++ stageLabel descriptor ++ "\t" ++ stageOwner descriptor
+      mapM_ printPass [pass | pass <- allCompilerPasses, passStage pass == stageId descriptor]
+    printPass descriptor = putStrLn $ "  " ++ unPassId (passId descriptor) ++ "\t"
+      ++ show (passStatus descriptor) ++ "\t" ++ passLabel descriptor
+processCommand (":report":_) = printCompilerReport
 
 -- T1.5 diagnostic retained under its original command name for compatibility.
 processCommand (":stage-r-holes":_) = do
@@ -615,6 +648,27 @@ processCommand (":e":xs) = processCommand (":env":xs)
 
 processCommand _ = liftIO $ putStrLn "Unknown command. Type :h[elp] to show available list."
 
+printCompilerReport :: IntState ()
+printCompilerReport = do
+    state <- get
+    let flags = currentFlags state
+        countStatus wanted = length [stage | stage <- allStages, stageStatus stage == wanted]
+    liftIO $ putStrLn $ unlines
+      [ "Compiler feedback report"
+      , "  diagnostic detail: " ++ show (diagnosticDetail flags)
+      , "  verbosity: " ++ show (verbosity flags)
+      , "  remarks: " ++ show (remarkLevel flags)
+      , "  message format: " ++ show (messageFormat flags)
+      , "  color: " ++ show (colorMode flags)
+      , "  max errors: " ++ show (maxErrors flags)
+      , "  compiler errors: " ++ show (tcErrorCount state)
+      , "  artifact blocked: " ++ maybe "no" ("yes (" ++) (compilationBlocked state)
+          ++ maybe "" (const ")") (compilationBlocked state)
+      , "  stages: " ++ show (countStatus StageImplemented) ++ " implemented, "
+          ++ show (countStatus StageFoundation) ++ " foundation, "
+          ++ show (countStatus StagePlanned) ++ " planned"
+      ]
+
 -- | Compile function(s) to native binary via LLVM backend.
 compileNativeCmd :: [String] -> Bool -> IntState ()
 compileNativeCmd args emitIR = do
@@ -622,7 +676,9 @@ compileNativeCmd args emitIR = do
     let env = currentEnvironment st
     -- Check if Native.tl is loaded
     case Map.lookup "native" (targetExterns env) of
-        Nothing -> liftIO $ putStrLn "Native target not loaded. Run: :load lib/Backend/LLVM/Native.tl"
+        Nothing -> emitDiagnosticNow $ addHelp "Run :load lib/Backend/LLVM/Native.tl."
+          (mkDiagnostic "TLC-TARGET-0001" stageTargetPlanning SeverityError TargetDiagnostic
+            SourceInteractive "native target is unavailable" "The native target provider is not loaded.")
         Just _ -> do
             let funcNames = args
                 config = defaultNativeConfig
@@ -635,7 +691,9 @@ compileNativeCmd args emitIR = do
             case result of
                 CompileOK path -> liftIO $ putStrLn $ TC.as [TC.bold, TC.green] "Compiled: " ++ path
                 CompileIR ir   -> liftIO $ putStr ir
-                CompileError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Error: " ++ e
+                CompileError e -> emitDiagnosticNow $ mkDiagnostic "TLC-LLVM-0001" stageLLVM
+                  SeverityError TargetDiagnostic SourceInteractive "native compilation failed" e
+                CompileDiagnostic diagnostic -> emitDiagnosticNow diagnostic
 
 -- | Run function(s) via bytecode VM.
 runBytecodeCmd :: [String] -> IntState ()
@@ -646,8 +704,11 @@ runBytecodeCmd args = do
     result <- liftIO $ runBytecode env st args
     case result of
         BCRunOK val    -> liftIO $ putStrLn $ TC.as [TC.bold, TC.green] "Result: " ++ show val
-        BCCompileError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Compile error: " ++ e
-        BCRuntimeError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Runtime error: " ++ e
+        BCCompileError e -> emitDiagnosticNow $ mkDiagnostic "TLC-BC-0001" stageBytecode
+          SeverityError TargetDiagnostic SourceInteractive "bytecode compilation failed" e
+        BCRuntimeError e -> emitDiagnosticNow $ mkDiagnostic "TLC-RUN-0001" stageBytecodeRuntime
+          SeverityError RuntimeDiagnostic SourceInteractive "bytecode execution failed" e
+        BCDiagnostic diagnostic -> emitDiagnosticNow diagnostic
         BCDisassembly d  -> liftIO $ putStr d
 
 -- | Disassemble function(s) to bytecode.
@@ -656,8 +717,8 @@ disasmBytecodeCmd [] = liftIO $ putStrLn "Usage: :bc disasm <funcName> [funcName
 disasmBytecodeCmd args = do
     st <- get
     let env = currentEnvironment st
-    case compileToBytecode env st args of
-        Left err -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Error: " ++ err
+    case compileToBytecodeDiagnostic env st args of
+        Left diagnostic -> emitDiagnosticNow diagnostic
         Right bm -> liftIO $ putStr (dumpModule bm)
 
 -- various environment settings
@@ -700,7 +761,8 @@ processSet "verbosity" (level:_) = case level of
     "warnings" -> setV Warnings
     "normal"   -> setV Normal
     "verbose"  -> setV Verbose
-    _          -> liftIO $ putStrLn "Usage: :s verbosity silent|errors|warnings|normal|verbose"
+    "trace"    -> setV Trace
+    _          -> liftIO $ putStrLn "Usage: :s verbosity silent|errors|warnings|normal|verbose|trace"
   where
     setV v = do
         modify (\st -> st { currentFlags = (currentFlags st) { verbosity = v } })
@@ -719,6 +781,27 @@ processSet "warnings" ("on":_) = do
 processSet "warnings" ("off":_) = do
     modify (\st -> st { currentFlags = (currentFlags st) { showWarnings = False } })
     liftIO $ putStrLn $ "Set " ++ TC.as [TC.bold] "warnings off"
+
+processSet "diagnostic-detail" (value:_) = case parseDetail value of
+    Just detail -> setFeedback (\f -> f { diagnosticDetail = detail }) "diagnostic detail" value
+    Nothing -> feedbackUsage "diagnostic-detail concise|normal|detailed|explain"
+processSet "message-format" (value:_) = case parseFormat value of
+    Just format -> setFeedback (\f -> f { messageFormat = format }) "message format" value
+    Nothing -> feedbackUsage "message-format human|short|jsonl|sarif"
+processSet "color" (value:_) = case parseColor value of
+    Just mode -> do
+      enabled <- liftIO (resolveColor mode)
+      modify (\st -> st { currentFlags = (currentFlags st)
+        { colorMode = mode, diagnosticColorEnabled = enabled } })
+      liftIO (TC.setAnsiEnabled enabled)
+      liftIO $ putStrLn ("Set color " ++ value)
+    Nothing -> feedbackUsage "color auto|always|never"
+processSet "remarks" (value:_) = case parseRemarks value of
+    Just remarks -> setFeedback (\f -> f { remarkLevel = remarks }) "remarks" value
+    Nothing -> feedbackUsage "remarks off|summary|optimization|missed|all"
+processSet "max-errors" (value:_) = case reads value of
+    [(n, "")] | n >= (0 :: Int) -> setFeedback (\f -> f { maxErrors = n }) "max errors" value
+    _ -> feedbackUsage "max-errors N (N >= 0; 0 means unlimited)"
 
 processSet "positivity" (arg:_) = setSafetyPolicyCmd "positivity" arg (\p fs -> fs { safePositivity = p })
 processSet "termination" (arg:_) = setSafetyPolicyCmd "termination" arg (\p fs -> fs { safeTermination = p })
@@ -835,6 +918,17 @@ processSet s xs | take 4 s == "opt:" = do
 
 processSet _ _ = liftIO $ putStrLn "Unknown :set command. Type :h[elp] to show available list."
 
+setFeedback :: (CurrentFlags -> CurrentFlags) -> String -> String -> IntState ()
+setFeedback update label value = do
+    modify (\st -> st { currentFlags = update (currentFlags st) })
+    liftIO $ putStrLn ("Set " ++ label ++ " " ++ value)
+
+feedbackUsage :: String -> IntState ()
+feedbackUsage usage = emitDiagnosticNow $
+    addHelp ("Use :set " ++ usage ++ ".")
+      (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError GeneralDiagnostic
+        SourceInteractive "invalid feedback setting" usage)
+
 -- | Parse a SafetyPolicy argument from REPL. Accepts error|warn|off, plus
 -- on (→error) and off (→off) for back-compat with the old Bool-style flags.
 parseSafetyArg :: String -> Maybe SafetyPolicy
@@ -897,7 +991,7 @@ loadFileNewImpl nm = do
     stPre <- get
     let prevParsedModule = parsedModule stPre
     put $ stPre { parsedModule = [] }
-    res <- parseWholeFile fileText nm
+    res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
     st <- get
     let srcs = Map.insert nm fileText (loadedSources st)
     put $ st { currentSource = fileText, loadedSources = srcs }
@@ -905,7 +999,12 @@ loadFileNewImpl nm = do
     case res of
         Left err -> do
             modify (\s -> s { parsedModule = prevParsedModule })
-            liftIO ( putStrLn $ "There were " ++ TC.as [TC.red] "parsing errors:") >> liftIO (putStrLn $ showSyntaxError fileText err)
+            modify (\s -> s { tcErrorCount = tcErrorCount s + 1
+                             , compilationBlocked = Just ("parse failed in " ++ nm) })
+            emitDiagnosticNow $ addHelp "Correct the highlighted syntax and run the command again."
+              (mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
+                (parseErrorSourceInfo err) "could not parse source file"
+                (parseErrorMessage err))
         Right exprs -> do
                 -- Save this module's parsedModule BEFORE loading deps
                 -- (dep loading adds to parsedModule via loadFileQuiet)
@@ -926,36 +1025,25 @@ loadFileNewImpl nm = do
                 modify (\s -> s { parsedModule = thisModuleOnly })
                 logProgress "... successfully loaded."
                 logDetail $ "Received " ++ show (length thisModuleOnly) ++ " statements."
-                logDetail $ "Executing pass 0: " ++ TC.as [TC.bold, TC.underlined] "after parser desugaring"
-                timedPass "Pass 0 (desugar)" afterparserPass
+                timedPass (PassId "desugar.surface") afterparserPass
                 flushLogs
-                logDetail $ "Executing pass 0.25: " ++ TC.as [TC.bold, TC.underlined] "string literal desugaring"
-                timedPass "Pass 0.25 (string desugar)" stringLiteralDesugarPass
+                timedPass (PassId "desugar.strings") stringLiteralDesugarPass
                 flushLogs
-                logDetail $ "Executing pass 0.5: " ++ TC.as [TC.bold, TC.underlined] "action block desugaring"
-                timedPass "Pass 0.5 (action desugar)" actionDesugarPass
+                timedPass (PassId "desugar.actions") actionDesugarPass
                 flushLogs
-                -- Environment dump only at Verbose level
-                v <- gets (verbosity . currentFlags)
-                when (v >= Verbose) $ processCommand ([":e"])
-                logDetail $ "Executing pass 1: " ++ TC.as [TC.bold, TC.underlined] "initial top level environment building"
-                timedPass "Pass 1 (env build)" buildEnvPass
+                timedPass (PassId "environment.build") buildEnvPass
                 flushLogs
-                when (v >= Verbose) $ processCommand ([":e"])
-                logDetail $ "Executing pass 1.5: " ++ TC.as [TC.bold, TC.underlined] "record desugaring"
-                timedPass "Pass 1.5 (record desugar)" recordDesugarPass
+                timedPass (PassId "desugar.records") recordDesugarPass
                 flushLogs
-                logDetail $ "Executing pass 2: " ++ TC.as [TC.bold, TC.underlined] "initial optimizations"
-                timedPass "Pass 2 (case opt)" caseOptimizationPass
-                checkSealedExhaustiveness
+                timedPass (PassId "cases.optimize") caseOptimizationPass
+                timedPass (PassId "safety.sealed") checkSealedExhaustiveness
                 -- T1.2: run positivity + coverage checks in the REPL load path
                 -- too (previously only runModulePasses did this). They share the
                 -- tcErrorCount counter with the TC, and the halt check below
                 -- picks up their PolicyError diagnostics.
-                positivityCheckPass
-                coverageCheckPass
+                timedPass (PassId "safety.positivity") positivityCheckPass
+                timedPass (PassId "safety.coverage") coverageCheckPass
                 flushLogs
-                when (v >= Verbose) $ processCommand ([":e"])
                 -- T1.2: if safety passes (positivity/coverage) emitted errors
                 -- under PolicyError, halt before the type checker runs. The
                 -- file is still registered as "loaded" so the user can inspect
@@ -985,7 +1073,6 @@ loadFileNewImpl nm = do
                         logProgress $ "  Deferring type check: imports not yet loaded: " ++ intercalate ", " missingKeys
                         modify (\s -> s { deferredTCModules =
                             (nm, thisModuleParsed, missingKeys) : deferredTCModules s })
-                    when (v >= Verbose) $ processCommand ([":e"])
                 -- Restore accumulated parsedModule (this module's + previous)
                 stAfterPasses <- get
                 let allParsed = parsedModule stAfterPasses ++ prevParsedModule
@@ -1042,11 +1129,13 @@ runDeferredTC = do
 runCurrentModulePhase2 :: String -> IntState Bool
 runCurrentModulePhase2 modNm = do
     modify (\s -> s { tcErrorCount = 0 })
-    logDetail $ "Executing pass 3: " ++ TC.as [TC.bold, TC.underlined] "type annotation and checking"
-    timedPass "Pass 3 (type annotate)" typeAnnotatePass
-    timedPass "Pass 3.1 (typecheck)" typeCheckPass
-    timedPass "Pass 3.2 (type elaborate)" typeElaboratePass
-    terminationCheckPass
+    -- Conversion transparency must be established before annotation and type
+    -- checking so definitional equality can unfold current-module functions.
+    timedPass (PassId "safety.termination") terminationCheckPass
+    flushLogs
+    timedPass (PassId "types.annotate") typeAnnotatePass
+    timedPass (PassId "types.check") typeCheckPass
+    timedPass (PassId "types.elaborate") typeElaboratePass
     flushLogs
     st <- get
     let errs = tcErrorCount st
@@ -1060,11 +1149,9 @@ runCurrentModulePhase2 modNm = do
         flushLogs
         pure False
       else do
-        logDetail $ "Executing pass 4: " ++ TC.as [TC.bold, TC.underlined] "Lambdas to CLM"
-        timedPass "Pass 4 (CLM)" lamToCLMPass
+        timedPass (PassId "clm.lower") lamToCLMPass
         flushLogs
-        logDetail $ "Executing pass 4.5: " ++ TC.as [TC.bold, TC.underlined] "CLM optimization"
-        timedPass "Pass 4.5 (CLM opt)" runCLMOptPasses
+        timedPass (PassId "clm.optimize") runCLMOptPasses
         flushLogs
         pure True
 
@@ -1120,14 +1207,304 @@ runInterpreter noStdlib = do
             liftIO $ putStrLn "Ready."
     loop
 
+data DriverMode
+    = DriverRepl
+    | DriverCheck FilePath
+    | DriverRun FilePath
+    | DriverBuild FilePath
+    | DriverExplain String
+    | DriverStages
+    | DriverHelp
+    deriving (Show, Eq)
+
+data DriverOptions = DriverOptions
+    { driverMode :: DriverMode
+    , driverNoStdlib :: Bool
+    , driverBackend :: String
+    , driverEntry :: String
+    , driverOutput :: Maybe FilePath
+    , driverDetail :: DiagnosticDetail
+    , driverVerbosity :: Verbosity
+    , driverRemarks :: RemarkLevel
+    , driverFormat :: MessageFormat
+    , driverColor :: ColorMode
+    , driverMaxErrors :: Int
+    } deriving Show
+
+defaultDriverOptions :: DriverOptions
+defaultDriverOptions = DriverOptions DriverRepl False "bytecode" "main" Nothing
+    DetailNormal Normal RemarksOff FormatHuman ColorAuto 100
+
 main :: IO ()
-main = do
+main = mainImpl `catches`
+    [ Handler (\(exitCode :: ExitCode) -> throwIO exitCode)
+    , Handler handleInternalError
+    ]
+
+mainImpl :: IO ()
+mainImpl = do
     args <- getArgs
-    let noStdlib = "--nostdlib" `elem` args
-    greetings
-    -- setting up Haskeline loop
-    -- getting to the right monad in our crazy monad stack
-    initializeInterpreter >>= (runIntState (runInputT defaultSettings {historyFile=Just "./.tulam_history"} (runInterpreter noStdlib)))
+    case parseDriverOptions args of
+      Left problem -> do
+        enabled <- resolveColor ColorAuto
+        hPutStrLn stderr $ renderDiagnostic
+          (defaultRenderOptions { renderColor = enabled }) Nothing
+          (addHelp "Run tulam --help for accepted commands and options."
+            (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError GeneralDiagnostic
+              SourceInteractive "invalid command line" problem))
+        exitFailure
+      Right options -> runDriver options
+
+runDriver :: DriverOptions -> IO ()
+runDriver options
+  | not (Prelude.null registryProblems) = reportRegistryFailure options registryProblems
+  | otherwise = dispatch
+  where
+    registryProblems = validateStageRegistry ++ validateDiagnosticRegistry
+    dispatch = case driverMode options of
+      DriverHelp -> printDriverHelp
+      DriverExplain code -> case explainDiagnosticCode code of
+        Just explanation -> putStrLn (code ++ ": " ++ explanation)
+        Nothing -> hPutStrLn stderr ("unknown diagnostic code: " ++ code) >> exitFailure
+      DriverStages -> mapM_ printStage allStages
+      DriverRepl -> do
+        state <- configuredState options
+        greetings
+        runIntState (runInputT defaultSettings {historyFile=Just "./.tulam_history"}
+          (runInterpreter (driverNoStdlib options))) state
+      mode -> runBatch options mode
+    printStage descriptor = do
+      putStrLn $ unStageId (stageId descriptor) ++ "\t" ++ show (stageStatus descriptor)
+        ++ "\t" ++ stageLabel descriptor ++ "\t" ++ stageOwner descriptor
+      mapM_ printPass [pass | pass <- allCompilerPasses, passStage pass == stageId descriptor]
+    printPass descriptor = putStrLn $ "  " ++ unPassId (passId descriptor) ++ "\t"
+      ++ show (passStatus descriptor) ++ "\t" ++ passLabel descriptor
+
+reportRegistryFailure :: DriverOptions -> [String] -> IO ()
+reportRegistryFailure options problems = do
+    enabled <- resolveColor (driverColor options)
+    let renderOptions = defaultRenderOptions
+          { renderDetail = driverDetail options
+          , renderFormat = driverFormat options
+          , renderColor = enabled && driverFormat options == FormatHuman
+          }
+        diagnostics = [mkDiagnostic "TLC-INTERNAL-0001" stageInternal SeverityError
+          InternalDiagnostic SourceInteractive "invalid compiler registry" problem
+          | problem <- problems]
+    case driverFormat options of
+      FormatSARIF -> hPutStrLn stderr (renderSARIF diagnostics)
+      _ -> mapM_ (hPutStrLn stderr . renderDiagnostic renderOptions Nothing) diagnostics
+    exitFailure
+
+configuredState :: DriverOptions -> IO InterpreterState
+configuredState options = do
+    state <- initializeInterpreter
+    colorEnabled <- resolveColor (driverColor options)
+    TC.setAnsiEnabled colorEnabled
+    let flags = (currentFlags state)
+          { diagnosticDetail = driverDetail options
+          , verbosity = driverVerbosity options
+          , remarkLevel = driverRemarks options
+          , messageFormat = driverFormat options
+          , colorMode = driverColor options
+          , diagnosticColorEnabled = colorEnabled
+          , maxErrors = driverMaxErrors options
+          }
+    pure state { currentFlags = flags }
+
+runBatch :: DriverOptions -> DriverMode -> IO ()
+runBatch options mode = do
+    initial <- configuredState options
+    let batchInitial = initial { currentFlags = (currentFlags initial) { aggregateSARIF = True } }
+    (backendOK, final) <- runIntStateResult (batchAction options mode) batchInitial
+    when (driverFormat options == FormatSARIF) $
+      hPutStrLn stderr (renderSARIF (diagnosticBuffer final))
+    let frontOK = tcErrorCount final == 0 && compilationBlocked final == Nothing
+    unless (frontOK && backendOK) exitFailure
+
+batchAction :: DriverOptions -> DriverMode -> IntState Bool
+batchAction options mode = do
+    unless (driverNoStdlib options) $ do
+      loadModuleTree baseModulePath
+      installDefaultHandlers
+    let sourceFile = case mode of
+          DriverCheck file -> file
+          DriverRun file -> file
+          DriverBuild file -> file
+          _ -> ""
+    when (driverBackend options == "native" && not (driverNoStdlib options)) $
+      loadFileQuiet "lib/Backend/LLVM/Native.tl"
+    loadFileNew sourceFile
+    state <- get
+    let frontOK = tcErrorCount state == 0 && compilationBlocked state == Nothing
+    if not frontOK then pure False else case mode of
+      DriverCheck _ -> do
+        emitCompilerEvent Normal stageDriver EventSummary "check"
+          ("checked " ++ sourceFile ++ " successfully") Nothing []
+        pure True
+      DriverRun _ -> runBatchBackend options True state
+      DriverBuild _ -> runBatchBackend options False state
+      _ -> pure True
+
+runBatchBackend :: DriverOptions -> Bool -> InterpreterState -> IntState Bool
+runBatchBackend options execute state = case driverBackend options of
+    "bytecode" | execute -> do
+      result <- liftIO $ runBytecode (currentEnvironment state) state [driverEntry options]
+      case result of
+        BCRunOK value -> liftIO (putStrLn (T.unpack (valToString value))) >> pure True
+        BCCompileError problem -> backendFailure stageBytecode "TLC-BC-0001" "bytecode compilation failed" problem
+        BCRuntimeError problem -> backendFailure stageBytecodeRuntime "TLC-RUN-0001" "bytecode execution failed" problem
+        BCDiagnostic diagnostic -> emitDiagnosticNow diagnostic >> pure False
+        BCDisassembly _ -> pure True
+    "bytecode" -> backendFailure stageBytecode "TLC-BC-0001"
+      "bytecode artifact serialization is not implemented"
+      "Use `tulam run` for bytecode or `tulam build --backend native`."
+    "native" -> do
+      let config = defaultNativeConfig
+            { ncOutputPath = maybe (ncOutputPath defaultNativeConfig) id (driverOutput options) }
+      result <- liftIO $ compileNative (currentEnvironment state) state config [driverEntry options]
+      case result of
+        CompileError problem -> backendFailure stageLLVM "TLC-LLVM-0001" "native compilation failed" problem
+        CompileDiagnostic diagnostic -> emitDiagnosticNow diagnostic >> pure False
+        CompileIR _ -> backendFailure stageLLVM "TLC-LLVM-0001" "unexpected LLVM-only result" ""
+        CompileOK path
+          | not execute -> emitCompilerEvent Normal stageToolchain EventArtifact "native"
+              ("wrote " ++ path) Nothing [("path", path)] >> pure True
+          | otherwise -> do
+              (code, out, err) <- liftIO $ readProcessWithExitCode path [] ""
+              liftIO $ putStr out
+              unless (Prelude.null err) (liftIO $ hPutStrLn stderr err)
+              case code of
+                ExitSuccess -> pure True
+                ExitFailure n -> backendFailure stageNativeRuntime "TLC-RUN-0001"
+                  "native program failed" ("exit status " ++ show n)
+    other -> backendFailure stageTargetPlanning "TLC-TARGET-0001"
+      "unknown backend" other
+  where
+    backendFailure stage code title problem = do
+      emitDiagnosticNow $ mkDiagnostic code stage SeverityError TargetDiagnostic
+        SourceInteractive title problem
+      pure False
+
+resolveColor :: ColorMode -> IO Bool
+resolveColor ColorAlways = pure True
+resolveColor ColorNever = pure False
+resolveColor ColorAuto = do
+    noColor <- lookupEnv "NO_COLOR"
+    term <- lookupEnv "TERM"
+    terminal <- hIsTerminalDevice stderr
+    pure (terminal && noColor == Nothing && term /= Just "dumb")
+
+parseDriverOptions :: [String] -> Either String DriverOptions
+parseDriverOptions args = do
+    (options, positional) <- parseOptions defaultDriverOptions [] args
+    mode <- case positional of
+      [] -> Right DriverRepl
+      ["help"] -> Right DriverHelp
+      ["check", file] -> Right (DriverCheck file)
+      ["run", file] -> Right (DriverRun file)
+      ["build", file] -> Right (DriverBuild file)
+      ["explain", code] -> Right (DriverExplain code)
+      ["stages"] -> Right DriverStages
+      _ -> Left ("unexpected arguments: " ++ unwords positional)
+    pure options { driverMode = mode }
+  where
+    parseOptions opts positional [] = Right (opts, reverse positional)
+    parseOptions opts positional ("--help":rest) = parseOptions opts ("help":positional) rest
+    parseOptions opts positional ("--nostdlib":rest) = parseOptions opts { driverNoStdlib = True } positional rest
+    parseOptions opts positional ("--diagnostic-detail":value:rest) =
+      require "diagnostic detail" parseDetail value (\x -> opts { driverDetail = x }) positional rest
+    parseOptions opts positional ("--verbosity":value:rest) =
+      require "verbosity" parseVerbosity value (\x -> opts { driverVerbosity = x }) positional rest
+    parseOptions opts positional ("--remarks":value:rest) =
+      require "remarks" parseRemarks value (\x -> opts { driverRemarks = x }) positional rest
+    parseOptions opts positional ("--message-format":value:rest) =
+      require "message format" parseFormat value (\x -> opts { driverFormat = x }) positional rest
+    parseOptions opts positional ("--color":value:rest) =
+      require "color" parseColor value (\x -> opts { driverColor = x }) positional rest
+    parseOptions opts positional ("--backend":value:rest) = parseOptions opts { driverBackend = value } positional rest
+    parseOptions opts positional ("--entry":value:rest) = parseOptions opts { driverEntry = value } positional rest
+    parseOptions opts positional ("--output":value:rest) = parseOptions opts { driverOutput = Just value } positional rest
+    parseOptions opts positional ("--max-errors":value:rest) = case reads value of
+      [(n, "")] | n >= (0 :: Int) -> parseOptions opts { driverMaxErrors = n } positional rest
+      _ -> Left ("invalid max-errors: " ++ value)
+    parseOptions _ _ [flag] | "--" `isPrefixOf` flag = Left ("missing value for " ++ flag)
+    parseOptions _ _ (flag:_) | "--" `isPrefixOf` flag = Left ("unknown option: " ++ flag)
+    parseOptions opts positional (value:rest) = parseOptions opts (value:positional) rest
+    require :: String -> (String -> Maybe a) -> String
+            -> (a -> DriverOptions) -> [String] -> [String]
+            -> Either String (DriverOptions, [String])
+    require label parser value setter positional rest = case parser value of
+      Just parsed -> parseOptions (setter parsed) positional rest
+      Nothing -> Left ("invalid " ++ label ++ ": " ++ value)
+
+parseDetail :: String -> Maybe DiagnosticDetail
+parseDetail "concise" = Just DetailConcise
+parseDetail "normal" = Just DetailNormal
+parseDetail "detailed" = Just DetailDetailed
+parseDetail "explain" = Just DetailExplain
+parseDetail _ = Nothing
+
+parseVerbosity :: String -> Maybe Verbosity
+parseVerbosity "silent" = Just Silent
+parseVerbosity "errors" = Just Errors
+parseVerbosity "warnings" = Just Warnings
+parseVerbosity "normal" = Just Normal
+parseVerbosity "verbose" = Just Verbose
+parseVerbosity "trace" = Just Trace
+parseVerbosity _ = Nothing
+
+parseRemarks :: String -> Maybe RemarkLevel
+parseRemarks "off" = Just RemarksOff
+parseRemarks "summary" = Just RemarksSummary
+parseRemarks "optimization" = Just RemarksOptimization
+parseRemarks "missed" = Just RemarksMissed
+parseRemarks "all" = Just RemarksAll
+parseRemarks _ = Nothing
+
+parseFormat :: String -> Maybe MessageFormat
+parseFormat "human" = Just FormatHuman
+parseFormat "short" = Just FormatShort
+parseFormat "jsonl" = Just FormatJSONLines
+parseFormat "sarif" = Just FormatSARIF
+parseFormat _ = Nothing
+
+parseColor :: String -> Maybe ColorMode
+parseColor "auto" = Just ColorAuto
+parseColor "always" = Just ColorAlways
+parseColor "never" = Just ColorNever
+parseColor _ = Nothing
+
+printDriverHelp :: IO ()
+printDriverHelp = putStrLn $ unlines
+    [ "Usage: tulam [COMMAND] [OPTIONS]"
+    , ""
+    , "Commands:"
+    , "  check FILE             Parse, check, elaborate, and lower FILE"
+    , "  run FILE               Compile and execute FILE"
+    , "  build FILE             Build a native artifact"
+    , "  explain CODE           Explain a stable diagnostic code"
+    , "  stages                 List registered compiler stages"
+    , ""
+    , "Feedback options:"
+    , "  --diagnostic-detail concise|normal|detailed|explain"
+    , "  --verbosity silent|errors|warnings|normal|verbose|trace"
+    , "  --remarks off|summary|optimization|missed|all"
+    , "  --message-format human|short|jsonl|sarif"
+    , "  --color auto|always|never"
+    , "  --max-errors N"
+    , "  --backend bytecode|native  --entry NAME  --output PATH"
+    ]
+
+handleInternalError :: SomeException -> IO ()
+handleInternalError exception = do
+    enabled <- resolveColor ColorAuto
+    hPutStrLn stderr $ renderDiagnostic
+      (defaultRenderOptions { renderColor = enabled, renderDetail = DetailDetailed }) Nothing
+      (addHelp "Please report this compiler defect with the command and source file."
+        (mkDiagnostic "TLC-INTERNAL-0001" stageInternal SeverityError InternalDiagnostic
+          SourceInteractive "internal compiler error" (show exception)))
+    exitFailure
 
 greetings = do
     putStrLn "Welcome to tulam!"

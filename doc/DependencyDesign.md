@@ -2,7 +2,9 @@
 
 > This document follows the semantic/artifact identity split in
 > [LanguageDesign.md](LanguageDesign.md) and the target model in
-> [TargetDesign.md](TargetDesign.md). It does not define surface syntax.
+> [TargetDesign.md](TargetDesign.md). It does not define surface syntax. The
+> lightweight project/build boundary and its implementation timing are owned by
+> Section 3.3 and Phase 8 of [ImplementationPlan.md](ImplementationPlan.md).
 
 ## 1. Problem Statement: Why Dependency Hell Happens
 
@@ -652,26 +654,28 @@ No changes to the syntax. The dependency system is invisible in normal code.
 
 ### Project Manifest
 
-```json
-{
-  "name": "my-app";
-  "deps": {
-    "tulam-collections": "#manifest:e4a7b2c1d3f5..."
-  };
-  "instance-set": {}
-}
-```
+The Phase 8 project manifest is a restricted, pure Tulam value checked against
+the compiler-shipped manifest schema. It identifies the project, source roots,
+products/entry points, local or already-pinned dependency roots, requested
+target profiles, and deployment restrictions. It cannot import the dependencies
+that it is responsible for locating, perform effects, or run arbitrary build
+hooks. The exact ordinary-value API is finalized with the Phase 8 target library;
+this document does not introduce manifest-only syntax.
+
+External package discovery and publication are Phase 13 concerns. Their result
+feeds the same typed project schema rather than replacing it with a second build
+model.
 
 ### Lock File
 
 ```json
 {
   "resolved": {
-    "Collections.SortedSet.SortedSet": "#def:a1b2c3d4...";
-    "Collections.SortedSet.insert":    "#def:e5f6a7b8...";
-    "Collections.SortedSet.member":    "#def:c9d0e1f2...";
-    "Algebra.Ord.Ord":                 "#def:11223344...";
-    "Algebra.Ord.compare":             "#def:55667788...";
+    "Collections.SortedSet.SortedSet": "#def:a1b2c3d4...",
+    "Collections.SortedSet.insert":    "#def:e5f6a7b8...",
+    "Collections.SortedSet.member":    "#def:c9d0e1f2...",
+    "Algebra.Ord.Ord":                 "#def:11223344...",
+    "Algebra.Ord.compare":             "#def:55667788...",
     "Algebra.Eq.Eq":                   "#def:99aabbcc..."
   }
 }

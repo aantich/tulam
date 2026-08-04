@@ -30,6 +30,7 @@ AWFY_DIR="$PROJECT_ROOT/tests/awfy"
 REF_JS="$SCRIPT_DIR/reference/js"
 REF_CPP="$SCRIPT_DIR/reference/cpp"
 REF_HS="$SCRIPT_DIR/reference/haskell"
+CPP_HARNESS="${TMPDIR:-/tmp}/tulam_awfy_cpp_harness.$$"
 ITERS=10
 
 BENCHMARKS=(List Queens Permute Sieve Towers NBody Bounce Storage Mandelbrot)
@@ -82,7 +83,7 @@ run_cpp() {
   local bench=$1
   local iters=$2
   local inner=$(get_inner_iters "$bench")
-  local harness="$REF_CPP/harness"
+  local harness="$CPP_HARNESS"
   if [ ! -x "$harness" ]; then
     echo "SKIP"
     return
@@ -263,19 +264,21 @@ echo "Iterations: $ITERS per benchmark"
 echo "Backends:   ${BACKEND_LIST[*]}"
 echo ""
 
-# Build C++ harness if needed
+# Build the C++ reference from source for this run. The repository also carries
+# a convenience binary, but reusing it would make results depend on when and
+# where that executable happened to be built.
 for b in "${BACKEND_LIST[@]}"; do
-  if [ "$b" = "cpp" ] && [ ! -x "$REF_CPP/harness" ]; then
+  if [ "$b" = "cpp" ]; then
     echo "Building C++ harness..."
     (cd "$REF_CPP" && clang++ -std=c++17 -O3 -flto -march=native -ffp-contract=off \
       src/harness.cpp src/deltablue.cpp src/memory/object_tracker.cpp src/richards.cpp \
-      -o harness 2>&1) || echo "C++ build failed"
+      -o "$CPP_HARNESS" 2>&1) || echo "C++ build failed"
   fi
 done
 
 # Results file for ratio computation
 RESULTS_FILE=$(mktemp /tmp/awfy_results.XXXXXX)
-trap "rm -f $RESULTS_FILE /tmp/tulam_awfy_*" EXIT
+trap "rm -f $RESULTS_FILE $CPP_HARNESS /tmp/tulam_awfy_*" EXIT
 
 # Comparison ratio columns: tulam backend / reference backend
 # Only shown when both sides are present in BACKEND_LIST

@@ -30,6 +30,8 @@ import Util.IOLogger as Log
 import Util.PrettyPrinting
 import Logs as Logs
 import Control.Monad (when, forM_)
+import Data.Time.Clock (diffUTCTime, getCurrentTime)
+import System.IO (hPutStrLn, stderr)
 import GHC.Generics (Generic)
 import Data.Hashable (Hashable)
 import Data.Binary (Binary)
@@ -78,6 +80,9 @@ removeNames names env = env
     , topBindings = Map.filterWithKey (\k _ -> not (Set.member k names)) (topBindings env)
     , clmLambdas = Map.filterWithKey (\k _ -> not (Set.member k names)) (clmLambdas env)
     , clmBindings = Map.filterWithKey (\k _ -> not (Set.member k names)) (clmBindings env)
+    , conversionTransparent = Map.filterWithKey
+        (\k _ -> not (Set.member k names) && not (instanceKeyMatches k names))
+        (conversionTransparent env)
     }
 
 -- | Slice environment to keep only the given names (inverse of removeNames).
@@ -93,6 +98,9 @@ sliceEnvironment keepNames env = env
     -- Instance keys are "funcName\0type1\0..." — keep if function name part matches
     , instanceLambdas = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (instanceLambdas env)
     , clmInstances = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (clmInstances env)
+    , conversionTransparent = Map.filterWithKey
+        (\k _ -> Set.member k keepNames || instanceKeyMatches k keepNames)
+        (conversionTransparent env)
     -- These are keyed by type/class/effect name
     , structInheritance = Map.filterWithKey (\k _ -> Set.member k keepNames) (structInheritance env)
     , reprMap = Map.filterWithKey (\k _ -> Set.member k keepNames) (reprMap env)
@@ -134,6 +142,7 @@ mergeEnvironment base overlay = Environment
     , instanceLambdasR = Map.union (instanceLambdasR overlay) (instanceLambdasR base)
     , topLambdaBinderInfo = Map.union (topLambdaBinderInfo overlay) (topLambdaBinderInfo base)
     , instanceLambdaBinderInfo = Map.union (instanceLambdaBinderInfo overlay) (instanceLambdaBinderInfo base)
+    , conversionTransparent = Map.union (conversionTransparent overlay) (conversionTransparent base)
     , structInheritance = Map.union (structInheritance overlay) (structInheritance base)
     , reprMap = Map.union (reprMap overlay) (reprMap base)
     , effectDecls = Map.union (effectDecls overlay) (effectDecls base)
@@ -196,6 +205,9 @@ data Environment = Environment {
     -- Produced by TypeCheck and preserved by compatibility elaboration.
     topLambdaBinderInfo      :: NameMap [BinderInfo],
     instanceLambdaBinderInfo :: NameMap [BinderInfo],
+    -- Declarations admitted for unfolding by definitional conversion.
+    -- Keys are ordinary lambda names or canonical instance keys.
+    conversionTransparent :: NameMap Bool,
     -- structure inheritance: maps child structure name to list of (parent name, optional tag)
     structInheritance :: NameMap [(Name, Maybe Name)],
     -- repr map: user type -> list of (reprTypeName, isDefault, toReprLam, fromReprLam, maybeInvariant)
@@ -281,6 +293,7 @@ instance Binary Environment where
         putHashMap (instanceLambdasR env)
         putHashMap (topLambdaBinderInfo env)
         putHashMap (instanceLambdaBinderInfo env)
+        putHashMap (conversionTransparent env)
         putHashMap (structInheritance env)
         putHashMap (reprMap env)
         putHashMap (effectDecls env)
@@ -299,7 +312,7 @@ instance Binary Environment where
         putNestedHashMap (targetExterns env)
     get = Environment <$> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
-                      <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
+                      <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap  -- effectOps, defaultHandlers
@@ -322,6 +335,7 @@ initialEnvironment = Environment {
     instanceLambdasR = Map.empty,
     topLambdaBinderInfo = Map.empty,
     instanceLambdaBinderInfo = Map.empty,
+    conversionTransparent = Map.empty,
     structInheritance = Map.empty,
     reprMap = Map.empty,
     effectDecls = Map.empty,
@@ -371,7 +385,11 @@ addFixity op fix env = env { fixityTable = Map.insert op fix (fixityTable env) }
 type IntState = StateT InterpreterState LambdaLoggerMonad
 
 -- function to run IntState monad on top of Logger state monad
-runIntState act s = evalStateT (evalStateT act s) initLogState
+runIntState act s = fmap fst (runIntStateResult act s)
+
+-- | Run an interpreter/compiler action and retain its final state. Batch
+-- drivers use this to derive a process exit status independently of rendering.
+runIntStateResult act s = evalStateT (runStateT act s) initLogState
 --type HashTable k v = H.BasicHashTable k v
 --type ExpressionTable = HashTable Name Expr
 
@@ -411,6 +429,7 @@ data InterpreterState = InterpreterState {
     -- Set after any strict front-end failure. Backends must refuse to compile
     -- because phase 1 may already have populated declarations from that module.
     compilationBlocked :: Maybe String
+    , diagnosticBuffer :: [Diagnostic] -- batch SARIF aggregation, in emission order
 }
 
 instance Show InterpreterState where
@@ -439,7 +458,8 @@ emptyIntState = InterpreterState {
     tcErrorCount = 0,
     moduleParsedExprs = Map.empty,
     deferredTCModules = [],
-    compilationBlocked = Nothing
+    compilationBlocked = Nothing,
+    diagnosticBuffer = []
 }
 
 -- | Per-pass optimization flags
@@ -481,6 +501,13 @@ defaultFlags = CurrentFlags
     , monomorphLevel = MonoFull  -- full monomorphization by default (all instance dispatch resolved)
     , specLevel = SpecFull      -- full specialization by default (for bytecode/native)
     , debugTrace = False
+    , diagnosticDetail = DetailNormal
+    , messageFormat = FormatHuman
+    , colorMode = ColorAuto
+    , diagnosticColorEnabled = True
+    , remarkLevel = RemarksOff
+    , maxErrors = 100
+    , aggregateSARIF = False
     }
 
 -- | Compiler output verbosity levels (ordered: Silent < Errors < ... < Verbose)
@@ -489,6 +516,7 @@ data Verbosity = Silent    -- ^ No output (for tests)
                | Warnings  -- ^ Errors + warnings
                | Normal    -- ^ Errors + warnings + progress (default)
                | Verbose   -- ^ All above + per-pass timing
+               | Trace     -- ^ Structured pass/event trace and debug details
                deriving (Show, Eq, Ord)
 
 -- | How a safety-pass failure (positivity, termination, coverage, purity) is
@@ -539,6 +567,13 @@ data CurrentFlags = CurrentFlags {
   , monomorphLevel :: MonomorphLevel -- how aggressively to monomorphize (MonoNone for interpreter)
   , specLevel :: SpecLevel -- how aggressively to specialize generic instances (SpecFull for native/bytecode)
   , debugTrace :: Bool -- emit debug trace output (monomorphizer, instance resolution, etc.)
+  , diagnosticDetail :: DiagnosticDetail -- independent diagnostic expansion
+  , messageFormat :: MessageFormat -- human, short, JSON Lines, or SARIF result stream
+  , colorMode :: ColorMode -- requested terminal color policy
+  , diagnosticColorEnabled :: Bool -- resolved color policy for this session
+  , remarkLevel :: RemarkLevel -- optimization and missed-optimization feedback
+  , maxErrors :: Int -- maximum errors rendered per flush (0 means unlimited)
+  , aggregateSARIF :: Bool -- defer SARIF records for one valid batch document
 } deriving Show
 
 -- Safety limits for evaluation
@@ -567,7 +602,8 @@ initializeInterpreter = return $ InterpreterState {
     tcErrorCount = 0,
     moduleParsedExprs = Map.empty,
     deferredTCModules = [],
-    compilationBlocked = Nothing
+    compilationBlocked = Nothing,
+    diagnosticBuffer = []
 }
 
 -- | Look up a handler op by name in the handler stack (innermost first)
@@ -686,12 +722,12 @@ lookupAnyLambdaBinderInfo n env =
 
 lambdaHasSemanticImplicit :: Lambda -> [BinderInfo] -> Bool
 lambdaHasSemanticImplicit lam infos =
-    let relevantInfos = Prelude.take (Prelude.length (params lam)) (infos ++ Prelude.repeat (BinderInfo EM.Explicit EM.Runtime EM.OrdinaryRole))
+    let relevantInfos = Prelude.take (Prelude.length (params lam)) (infos ++ Prelude.repeat (BinderInfo EM.Explicit EM.Runtime EM.Unrestricted EM.OrdinaryRole))
     in Prelude.any (\bi -> binderVisibility bi == EM.Implicit && isSemanticRole (binderRole bi)) relevantInfos
 
 defaultBinderInfoFromVar :: Var -> BinderInfo
-defaultBinderInfoFromVar (Var _ (Implicit _) _) = BinderInfo EM.Implicit EM.Erased EM.OrdinaryRole
-defaultBinderInfoFromVar _ = BinderInfo EM.Explicit EM.Runtime EM.OrdinaryRole
+defaultBinderInfoFromVar (Var _ (Implicit _) _) = BinderInfo EM.Implicit EM.Erased EM.Zero EM.OrdinaryRole
+defaultBinderInfoFromVar _ = BinderInfo EM.Explicit EM.Runtime EM.Unrestricted EM.OrdinaryRole
 
 -- | Deep-erase all Typed wrappers from an expression.
 -- Use at boundaries where raw Surface syntax is required (e.g. normalizeTy).
@@ -716,6 +752,9 @@ stripAllTypedExpr expr = case expr of
     Implicit e              -> Implicit (stripAllTypedExpr e)
     RecFieldAccess ac e     -> RecFieldAccess ac (stripAllTypedExpr e)
     ReprCast e t            -> ReprCast (stripAllTypedExpr e) (stripAllTypedExpr t)
+    SubtypeCoerce e fromTy toTy -> SubtypeCoerce
+        (stripAllTypedExpr e) (stripAllTypedExpr fromTy) (stripAllTypedExpr toTy)
+    LevelConstrained cs e   -> LevelConstrained cs (stripAllTypedExpr e)
     HandleWith a h          -> HandleWith (stripAllTypedExpr a) (stripAllTypedExpr h)
     OverrideApp f ovs args  -> OverrideApp (stripAllTypedExpr f)
                                            [ (n, stripAllTypedExpr e) | (n, e) <- ovs ]
@@ -776,6 +815,8 @@ traverseExprM _ Intrinsic = pure Intrinsic
 traverseExprM _ Derive = pure Derive
 traverseExprM f (Repr nm tp def fns inv) = Repr nm <$> f tp <*> pure def <*> mapM f fns <*> traverse f inv
 traverseExprM f (ReprCast e tp) = ReprCast <$> f e <*> f tp
+traverseExprM f (SubtypeCoerce e fromTy toTy) = SubtypeCoerce <$> f e <*> f fromTy <*> f toTy
+traverseExprM f (LevelConstrained cs e) = LevelConstrained cs <$> f e
 traverseExprM f (PatternGuard pc ex) = PatternGuard pc <$> f ex
 -- Module system nodes
 traverseExprM _ e@(ModuleDecl _) = pure e
@@ -1185,19 +1226,22 @@ addManyLambdas ls env = env { topLambdas = Prelude.foldl (\acc (n1,l1) -> Map.in
 trace :: String -> IntState ()
 trace msg = do
     tr <- currentFlags <$> get >>= pure . tracing
-    if tr then liftIO (putStrLn msg) else pure ()
+    if tr then emitCompilerEvent Trace stageInternal EventProgress "interpreter" msg Nothing [] else pure ()
 
 -- outputs a message only if verbosity >= Verbose
 verboseLog :: String -> IntState ()
 verboseLog msg = do
     v <- verbosity . currentFlags <$> get
-    if v >= Verbose then liftIO (putStrLn msg) else pure ()
+    if v >= Verbose then emitCompilerEvent Verbose stageInternal EventProgress "detail" msg Nothing [] else pure ()
 
 -- | Output a debug trace message (only when :s debug on).
 -- Pure variant for use outside IntState (e.g. in monomorphizer).
 debugLogPure :: CurrentFlags -> String -> IO ()
 debugLogPure flags msg =
-    if debugTrace flags then putStrLn ("[debug] " ++ msg) else pure ()
+    when (debugTrace flags) $ hPutStrLn stderr $
+      renderDiagnostic (diagnosticRenderOptions flags) Nothing $
+        mkDiagnostic "TLC-DEBUG-0001" stageInternal SeverityDebug InternalDiagnostic
+          SourceInteractive "compiler debug trace" msg
 
 -- | Output a debug trace message (only when :s debug on). IntState variant.
 debugLog :: String -> IntState ()
@@ -1217,24 +1261,116 @@ flushLogs = do
         warnOn = showWarnings flags
         srcMap = loadedSources st
         src = currentSource st
-    liftIO $ forM_ (Foldable.toList logMsgs) $ \logMsg ->
-        let shouldShow = case Log.level logMsg of
-              LogError   -> v > Silent && errOn
-              LogWarning -> v > Silent && warnOn
-              _          -> v >= Verbose
-        in when shouldShow $
-            let fname = filename (payload logMsg)
-                srcText = case Map.lookup fname srcMap of
-                    Just s  -> s
-                    Nothing -> src
-            in putStrLn (showErrorWithSource srcText logMsg)
+        opts = diagnosticRenderOptions flags
+        visible = Prelude.filter (shouldShow v errOn warnOn) (Foldable.toList logMsgs)
+        errorCap = maxErrors flags
+        limited = limitErrors errorCap visible
+    let diagnostics =
+          [ withSeverity (severityFor (Log.level entry)) (payload entry) | entry <- limited ]
+    if messageFormat flags == FormatSARIF && aggregateSARIF flags
+      then modify (\state -> state
+        { diagnosticBuffer = diagnosticBuffer state ++ diagnostics })
+      else if messageFormat flags == FormatSARIF
+      then when (not (Prelude.null diagnostics)) $ liftIO $ hPutStrLn stderr $ renderSARIF diagnostics
+      else liftIO $ forM_ limited $ \logMsg ->
+          let fname = filename (payload logMsg)
+              srcText = case Map.lookup fname srcMap of
+                  Just s  -> s
+                  Nothing -> src
+          in hPutStrLn stderr (showErrorWithSourceOptions opts srcText logMsg)
+    let omitted = Prelude.length visible - Prelude.length limited
+    when (omitted > 0) $ emitDiagnosticNow $
+        addHelp "Use --max-errors 0 or :set max-errors 0 to show every diagnostic."
+          (mkDiagnostic "TLC-DRIVER-0002" stageDriver SeverityNote GeneralDiagnostic
+            SourceInteractive "additional diagnostics omitted"
+            (show omitted ++ " message(s) were not rendered."))
     State.clearAllLogs
+  where
+    shouldShow v errOn warnOn logMsg = case Log.level logMsg of
+      LogError   -> v > Silent && errOn
+      LogWarning -> v > Silent && warnOn
+      _          -> v >= Verbose
+    limitErrors cap entries
+      | cap <= 0 = entries
+      | otherwise = go cap entries
+      where
+        go _ [] = []
+        go remaining (x:xs)
+          | Log.level x == LogError && remaining <= 0 = go remaining xs
+          | Log.level x == LogError = x : go (remaining - 1) xs
+          | otherwise = x : go remaining xs
+    severityFor LogError = SeverityError
+    severityFor LogWarning = SeverityWarning
+    severityFor LogInfo = SeverityNote
+    severityFor LogVerbose = SeverityRemark
+    severityFor LogDebug = SeverityDebug
+    severityFor LogTrace = SeverityTrace
+    severityFor _ = SeverityNote
+
+diagnosticRenderOptions :: CurrentFlags -> RenderOptions
+diagnosticRenderOptions flags = defaultRenderOptions
+  { renderDetail = diagnosticDetail flags
+  , renderFormat = messageFormat flags
+  , renderColor = diagnosticColorEnabled flags && messageFormat flags == FormatHuman
+  }
+
+emitDiagnosticNow :: Diagnostic -> IntState ()
+emitDiagnosticNow diagnostic = do
+  flags <- currentFlags <$> get
+  let severity = diagnosticSeverity diagnostic
+      allowed = case severity of
+        SeverityError -> verbosity flags > Silent && showErrors flags
+        SeverityWarning -> verbosity flags > Silent && showWarnings flags
+        SeverityRemark -> remarkLevel flags /= RemarksOff
+        SeverityDebug -> verbosity flags >= Verbose
+        SeverityTrace -> verbosity flags >= Trace
+        _ -> verbosity flags >= Normal
+  when allowed $
+    if messageFormat flags == FormatSARIF && aggregateSARIF flags
+      then modify (\state -> state
+        { diagnosticBuffer = diagnosticBuffer state ++ [diagnostic] })
+      else liftIO $ hPutStrLn stderr
+        (renderDiagnostic (diagnosticRenderOptions flags) Nothing diagnostic)
+
+emitCompilerEvent :: Verbosity -> StageId -> EventKind -> String -> String
+                  -> Maybe Double -> [(String, String)] -> IntState ()
+emitCompilerEvent minLevel stage kind name msg duration fields = do
+  flags <- currentFlags <$> get
+  when (verbosity flags >= minLevel) $ do
+    let rendered = renderCompilerEvent (diagnosticRenderOptions flags)
+          (CompilerEvent kind stage name msg duration fields)
+    when (not (Prelude.null rendered)) $ liftIO $ hPutStrLn stderr rendered
+
+runRegisteredPass :: PassId -> IntState a -> IntState a
+runRegisteredPass ident action = case lookupPass ident of
+  Nothing -> do
+    emitDiagnosticNow $ addHelp "Register the pass in Compiler.Stage.allCompilerPasses."
+      (mkDiagnostic "TLC-INTERNAL-0001" stageInternal SeverityError InternalDiagnostic
+        SourceInteractive "unregistered compiler pass" (unPassId ident))
+    modify (\state -> state
+      { tcErrorCount = tcErrorCount state + 1
+      , compilationBlocked = Just ("unregistered compiler pass: " ++ unPassId ident)
+      })
+    action
+  Just descriptor -> do
+    flags <- currentFlags <$> get
+    when (verbosity flags >= Trace) $
+      emitCompilerEvent Trace (passStage descriptor) EventPassStarted
+        (unPassId ident) ("starting " ++ passLabel descriptor) Nothing []
+    started <- liftIO getCurrentTime
+    result <- action
+    finished <- liftIO getCurrentTime
+    let seconds = realToFrac (diffUTCTime finished started)
+    when (verbosity flags >= Verbose) $
+      emitCompilerEvent Verbose (passStage descriptor) EventPassFinished
+        (unPassId ident) ("finished " ++ passLabel descriptor) (Just seconds)
+        [("status", show (passStatus descriptor)), ("owner", passOwner descriptor)]
+    pure result
 
 -- | Output a compiler progress/status message at a given verbosity threshold.
 compilerMsg :: Verbosity -> String -> IntState ()
 compilerMsg minLevel msg = do
-    v <- verbosity . currentFlags <$> get
-    when (v >= minLevel) $ liftIO $ putStrLn msg
+    emitCompilerEvent minLevel stageDriver EventProgress "compiler" msg Nothing []
 
 -- | T2.10: find which loaded module (if any) publicly declared a name.
 -- Used by the orphan-instance check: an instance for Structure(T) is legal
@@ -1253,24 +1389,24 @@ moduleDeclaring nm mods =
 -- PolicyOff is a silent no-op (saves the work of formatting the message).
 emitSafety :: SafetyPolicy -> LogPayload -> IntState ()
 emitSafety PolicyOff   _   = pure ()
-emitSafety PolicyWarn  lpl = lift (Log.logWarning lpl)
+emitSafety PolicyWarn  lpl = lift (Log.logWarning (withSeverity SeverityWarning lpl))
 emitSafety PolicyError lpl = do
-    lift (Log.logError lpl)
+    lift (Log.logError (withSeverity SeverityError lpl))
     modify (\s -> s { tcErrorCount = tcErrorCount s + 1 })
 
 -- lifted versions of the IOLogger monad functions
 logError :: LogPayload -> IntState ()
-logError    = lift . Log.logError
+logError    = lift . Log.logError . withSeverity SeverityError
 logWarning :: LogPayload -> IntState ()
-logWarning  = lift . Log.logWarning
+logWarning  = lift . Log.logWarning . withSeverity SeverityWarning
 logInfo :: LogPayload -> IntState ()
-logInfo     = lift . Log.logInfo
+logInfo     = lift . Log.logInfo . withSeverity SeverityNote
 logVerbose :: LogPayload -> IntState ()
-logVerbose  = lift . Log.logVerbose
+logVerbose  = lift . Log.logVerbose . withSeverity SeverityRemark
 logDebug :: LogPayload -> IntState ()
-logDebug    = lift . Log.logDebug
+logDebug    = lift . Log.logDebug . withSeverity SeverityDebug
 logTrace :: LogPayload -> IntState ()
-logTrace    = lift . Log.logTrace
+logTrace    = lift . Log.logTrace . withSeverity SeverityTrace
 
 showAllLogsWSource :: IntState ()
 showAllLogsWSource = do

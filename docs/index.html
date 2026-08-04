@@ -261,33 +261,37 @@
 <section id="benchmarks">
   <div class="inner">
     <h2 class="section-title">AWFY Performance</h2>
-    <p class="section-sub">All nine Are We Fast Yet workloads pass their correctness checks on both the bytecode VM and native LLVM backend.</p>
+    <p class="section-sub">Native tulam compared with the bundled C++, JavaScript, and Haskell implementations of all nine Are We Fast Yet workloads.</p>
 
     <div class="bench-table-wrap">
       <table class="bench-table">
         <thead>
           <tr>
             <th>Benchmark</th>
-            <th>Bytecode VM</th>
-            <th>Native LLVM</th>
-            <th>Native speedup</th>
+            <th>Tulam native</th>
+            <th>C++</th>
+            <th>JavaScript</th>
+            <th>Haskell</th>
           </tr>
         </thead>
         <tbody>
-          <tr><td>Sieve</td><td>12.2 ms</td><td class="col-tulam">14 us</td><td class="col-ratio">871x</td></tr>
-          <tr><td>Queens</td><td>16.4 ms</td><td class="col-tulam">9 us</td><td class="col-ratio">1,822x</td></tr>
-          <tr><td>Bounce</td><td>35.4 ms</td><td class="col-tulam">20 us</td><td class="col-ratio">1,769x</td></tr>
-          <tr><td>Permute</td><td>2.9 ms</td><td class="col-tulam">4 us</td><td class="col-ratio">736x</td></tr>
-          <tr><td>Storage</td><td>44.9 ms</td><td class="col-tulam">186 us</td><td class="col-ratio">242x</td></tr>
-          <tr><td>Towers</td><td>19.3 ms</td><td class="col-tulam">78 us</td><td class="col-ratio">248x</td></tr>
-          <tr><td>List</td><td>35.6 ms</td><td class="col-tulam">27 us</td><td class="col-ratio">1,318x</td></tr>
-          <tr><td>Mandelbrot</td><td>10.26 s</td><td class="col-tulam">18.5 ms</td><td class="col-ratio">555x</td></tr>
-          <tr><td>NBody</td><td>39.30 s</td><td class="col-tulam">14.9 ms</td><td class="col-ratio">2,631x</td></tr>
+          <tr><td>Sieve</td><td class="col-tulam">27 µs</td><td>10 µs</td><td>120 µs</td><td>36 µs</td></tr>
+          <tr><td>Queens</td><td class="col-tulam">16 µs</td><td>23 µs</td><td>88 µs</td><td>4 µs</td></tr>
+          <tr><td>Bounce</td><td class="col-tulam">15 µs</td><td>9 µs</td><td>177 µs</td><td>25 µs</td></tr>
+          <tr><td>Permute</td><td class="col-tulam">4 µs</td><td>22 µs</td><td>212 µs</td><td>75 µs</td></tr>
+          <tr><td>Storage</td><td class="col-tulam">183 µs</td><td>270 µs</td><td>231 µs</td><td>90 µs</td></tr>
+          <tr><td>Towers</td><td class="col-tulam">65 µs</td><td>20 µs</td><td>136 µs</td><td>63 µs</td></tr>
+          <tr><td>List</td><td class="col-tulam">28 µs</td><td>20 µs</td><td>69 µs</td><td>8 µs</td></tr>
+          <tr><td>Mandelbrot</td><td class="col-tulam">16.1 ms</td><td>26.7 ms</td><td>27.5 ms</td><td>12.6 ms</td></tr>
+          <tr><td>NBody</td><td class="col-tulam">12.7 ms</td><td>11.8 ms</td><td>16.5 ms</td><td>32.9 ms</td></tr>
         </tbody>
+        <tfoot>
+          <tr><td>Geomean vs tulam</td><td class="col-tulam">1.00x</td><td>0.99x</td><td>3.92x</td><td>1.13x</td></tr>
+        </tfoot>
       </table>
     </div>
 
-    <p class="bench-note"><span class="bench-win-dot"></span>Verified local run on 2026-08-03. Times are workload-reported averages from <code>tests/run_awfy.sh</code>; lower is better, startup is excluded, and speedup is bytecode time divided by native time.</p>
+    <p class="bench-note"><span class="bench-win-dot"></span>Local arm64 run on 2026-08-03 using <code>benchmarks/awfy/run_benchmarks.sh</code>: 10 measured iterations per workload (3 for NBody and Mandelbrot), with compilation and startup excluded. C++ uses clang++ 17 <code>-O3</code>, Haskell uses GHC 9.6.7 <code>-O2</code>, and JavaScript uses Node.js 25.1. Lower is better; the geomean row is runtime relative to tulam.</p>
 
     <div class="status-grid">
       <div class="status-card">

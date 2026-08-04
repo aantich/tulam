@@ -39,8 +39,6 @@ import Util.PrettyPrinting
 import Text.Pretty.Simple (pShow)
 import qualified Data.Text.Lazy as TL
 
-dbg msg = liftIO $ putStrLn msg
-
 -- | Parse optional type/value parameters in parentheses. Returns [] if none present.
 pOptionalVars :: Parser [Var]
 pOptionalVars = try pVars <|> pure []
@@ -48,6 +46,12 @@ pOptionalVars = try pVars <|> pure []
 -- | Construct a SourceInfo from a Parsec SourcePos.
 mkSrcInfo :: SourcePos -> SourceInfo
 mkSrcInfo pos = SourceInfo (sourceLine pos) (sourceColumn pos) (sourceName pos) ""
+
+parseErrorSourceInfo :: ParseError -> SourceInfo
+parseErrorSourceInfo = mkSrcInfo . errorPos
+
+parseErrorMessage :: ParseError -> String
+parseErrorMessage = show
 
 -- | Phase 4.1: Build a type expression for a let-block function binding from its Lambda.
 -- Constructs ArrowType chain from value param types → return type.
@@ -1622,12 +1626,11 @@ showSyntaxError s err =
                        else "<source line unavailable>"
         lineNumStr = show (sourceLine pos)
         gutterW = Prelude.length lineNumStr
-        header = as [bold, red] "[Parse] Error" ++ " in "
+        header = "[Parse] Error in "
                  ++ (if Prelude.null fname then "<interactive>" else fname)
                  ++ ":" ++ show (sourceLine pos) ++ ":" ++ show (sourceColumn pos)
         gutter = replicate gutterW ' ' ++ " |"
         lineGutter = lineNumStr ++ " | "
-        caret = replicate gutterW ' ' ++ " | " ++ replicate (max 0 (fromIntegral col)) ' '
-                ++ as [bold, green] "^"
+        caret = replicate gutterW ' ' ++ " | " ++ replicate (max 0 (fromIntegral col)) ' ' ++ "^"
         msg = "    " ++ show err
     in Prelude.unlines ["", header, gutter, lineGutter ++ L.unpack lineContents, caret, msg]

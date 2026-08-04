@@ -36,6 +36,7 @@ is not an alternative language rule.
 | [EffectDesign.md](EffectDesign.md) | Row effects and qualified handlers |
 | [PrimitiveDesign.md](PrimitiveDesign.md) | Primitive values, intrinsics, representations, bulk computation |
 | [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
+| [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
 | [ImplementationPlan.md](ImplementationPlan.md) | Current status, dependencies, milestones, acceptance tests |
 
 ## Supporting Documents
