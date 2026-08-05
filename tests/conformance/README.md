@@ -10,6 +10,10 @@ Run the regression gate:
 ./tests/run_conformance.sh
 ```
 
+The default catalog contains front-end and LLVM native rows. LLVM native is the
+sole reference execution target; the legacy bytecode VM is not part of this
+gate.
+
 Known conformance gaps are reported as `XFAIL`; regressions and unexpected
 successes make the command fail. To make every remaining gap fail the command,
 use the completion gate:
@@ -21,7 +25,7 @@ use the completion gate:
 Useful focused runs:
 
 ```bash
-./tests/run_conformance.sh --backend bytecode
+./tests/run_conformance.sh --backend llvm
 ./tests/run_conformance.sh --family effects
 ./tests/run_conformance.sh --case 'pi-*'
 ./tests/run_conformance.sh --implemented-only

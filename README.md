@@ -45,11 +45,14 @@ Useful commands include:
 
 ```bash
 stack test
-./tests/run_backends.sh
+./tests/run_native.sh
 ./tests/run_classes.sh
 ./tests/run_awfy.sh
-./tests/bench_backends.sh
+./tests/bench_native.sh
 ```
+
+LLVM native is the project reference implementation. Routine acceptance and
+performance suites do not run the legacy bytecode VM.
 
 The project is under active semantic and backend development. See the verified
 baseline and current failures in

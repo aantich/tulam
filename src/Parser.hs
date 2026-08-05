@@ -87,13 +87,13 @@ pSumType = do
     name <- uIdentifier
     args <- pOptionalVars
     -- Constructors are optional: `type Void;` has zero constructors (uninhabited type)
-    (allArgs, ex) <- option (args, []) $ do
+    (allArgs, typeBody) <- option (args, Constructors []) $ do
         reservedOp "="
         pExistsOrTypeBody args name pos
     let lam = Lambda {
        lamName    = name
      , params = allArgs
-     , body       = Constructors ex
+     , body       = typeBody
      , lamType    = Type
      , lamRequires = []
      , lamSrcInfo = mkSrcInfo pos
@@ -108,7 +108,7 @@ pSumTypeWithDeriving = do
     name <- uIdentifier
     args <- pOptionalVars
     -- Constructors are optional: `type Void;` has zero constructors (uninhabited type)
-    (allArgs, ex) <- option (args, []) $ do
+    (allArgs, typeBody) <- option (args, Constructors []) $ do
         reservedOp "="
         pExistsOrTypeBody args name pos
     -- Optional deriving clause
@@ -118,7 +118,7 @@ pSumTypeWithDeriving = do
     let lam = Lambda {
        lamName    = name
      , params = allArgs
-     , body       = Constructors ex
+     , body       = typeBody
      , lamType    = Type
      , lamRequires = []
      , lamSrcInfo = mkSrcInfo pos
@@ -129,9 +129,9 @@ pSumTypeWithDeriving = do
     return (sumType : deriveInstances)
 
 -- Parse exists binders or normal type body after '='
--- Returns (allArgs, constructors) where allArgs includes any existential binders
--- exists (a:Type)(b:Type). body → binders added to type params, body parsed normally
-pExistsOrTypeBody :: [Var] -> Name -> SourcePos -> Parser ([Var], [Lambda])
+-- Existential binders remain hidden in an explicit AST node. They must never
+-- be promoted to the public parameters of the declared type.
+pExistsOrTypeBody :: [Var] -> Name -> SourcePos -> Parser ([Var], Expr)
 pExistsOrTypeBody args name pos =
     try pExistsTypeBody <|> pNormalTypeBody
   where
@@ -143,28 +143,13 @@ pExistsOrTypeBody args name pos =
         try (reserved "exists") <|> reserved "∃"
         binders <- many1 pExistsBinder
         reservedOp "."
-        let allArgs = args ++ binders
-        let defaultTp = mkDefaultTp allArgs
-        constructors <- try (pTypeBody defaultTp name pos) <|> pExistsBodyAsType defaultTp name pos
-        return (allArgs, constructors)
-
-    -- Fallback: parse exists body as a bare type expression (e.g. `exists (a:Type). a`)
-    -- Creates an implicit constructor with a single unnamed field of that type
-    pExistsBodyAsType defaultTp typeName p = do
-        tp <- concreteType
-        return [Lambda {
-           lamName = typeName
-         , params = [Var "_payload" tp UNDEFINED]
-         , body = UNDEFINED
-         , lamType = defaultTp
-         , lamRequires = []
-         , lamSrcInfo = mkSrcInfo p
-        }]
+        payload <- concreteType
+        return (args, Exists binders payload)
 
     pNormalTypeBody = do
         let defaultTp = mkDefaultTp args
         constructors <- pTypeBody defaultTp name pos
-        return (args, constructors)
+        return (args, Constructors constructors)
 
 -- Parse a single exists binder: (name:Kind) or bare name (defaults to Type)
 pExistsBinder :: Parser Var
@@ -692,6 +677,8 @@ pPlainLawAtom = do
 -- in the left part of pattern matches
 pInsideLeftPattern :: Parser Expr
 pInsideLeftPattern = try pNamedFieldPattern
+    <|> try pTuplePattern
+    <|> try pStarConstructorPattern
     <|> try pApp
     <|> try (Lit <$> floating)
     <|> try (Lit <$> int)
@@ -699,6 +686,27 @@ pInsideLeftPattern = try pNamedFieldPattern
     <|> try (Lit <$> stringVal)
     <|> symbolId
     <?> "named field pattern, constructor application, literal, or a value"
+
+-- Constructor pattern syntax mirrors data declarations: `Just * value`.
+pStarConstructorPattern :: Parser Expr
+pStarConstructorPattern = do
+    constructor <- uIdentifier
+    fields <- many1 (symbol "*" >> pPatternField)
+    return $ App (Id constructor) fields
+  where
+    pPatternField = try pNamedFieldPattern
+        <|> try pTuplePattern
+        <|> try pApp
+        <|> try (parens pInsideLeftPattern)
+        <|> try (Lit <$> floating)
+        <|> try (Lit <$> int)
+        <|> try (Lit <$> charVal)
+        <|> try (Lit <$> stringVal)
+        <|> symbolId
+
+pTuplePattern :: Parser Expr
+pTuplePattern = NTuple . map (\e -> (Nothing, e))
+    <$> braces (sepBy pInsideLeftPattern (reservedOp ","))
 
 -- Named field pattern: Point { x = Z, y = _ } or Point { x } (field punning)
 pNamedFieldPattern :: Parser Expr
@@ -1001,7 +1009,12 @@ fieldType = pTypeArrowWith pTypeApp
 -- Type application: Vec(a, n), Maybe(a), or bare name/universe
 -- Also: Eff { label: Type, ... | r } ResultType
 pTypeApp :: Parser Expr
-pTypeApp = try pEffTypeApp
+pTypeApp = pTypeAtom >>= pTypeProjectionChain
+
+-- Type terms use the same projection representation as value expressions.
+-- Method calls and record updates remain value-only postfix forms.
+pTypeAtom :: Parser Expr
+pTypeAtom = try pEffTypeApp
     <|> try (do
     nm <- identifier
     case nm of
@@ -1019,6 +1032,11 @@ pTypeApp = try pEffTypeApp
     <|> try pRecordTypeExpr  -- record types in type position: {x:Int, y:Bool} or {x:Int, ..}
     <|> try (braces (sepBy concreteType (reservedOp ",")) >>= \es -> return $ Telescope (map (\e -> (Nothing, e)) es))
     <|> parens concreteType
+
+pTypeProjectionChain :: Expr -> Parser Expr
+pTypeProjectionChain e = do
+    next <- optionMaybe (try (pProjectionStep e))
+    maybe (return e) pTypeProjectionChain next
 
 -- Eff { label: Type, ... | r } ResultType
 -- or Eff {} ResultType
@@ -1103,8 +1121,10 @@ pNamedTupleExpr = braces $ do
 -- Distinguished from tuple by "name :" pattern (using identifier then colon)
 pRecordTypeExpr :: Parser Expr
 pRecordTypeExpr = braces $ do
-    fields <- sepBy1 pRecordTypeField (reservedOp ",")
-    isOpen <- option False (reservedOp "," >> reservedOp ".." >> return True)
+    first <- pRecordTypeField
+    rest <- many (try (reservedOp "," >> notFollowedBy (reservedOp "..") >> pRecordTypeField))
+    isOpen <- option False (try (reservedOp "," >> reservedOp ".." >> optional identifier >> return True))
+    let fields = first : rest
     return $ RecordType fields isOpen
   where
     pRecordTypeField = do
@@ -1309,9 +1329,8 @@ pFactorBase = pIfThenElse          -- starts with reserved "if"
     <|> pContainers
     <?> "if/then/else, let/in, match, handle, container, literal, symbol id or parenthesized expression"
 
--- Unpack expression: unpack expr as (tyVar, valVar) in body
--- Desugars to LetIn with the value binding
--- e.g. unpack s as (a, x) in x  →  let x = s in x (type var erased)
+-- Unpack remains explicit until existential skolem scope and escape checking
+-- are complete. Lowering erases the witness binder afterwards.
 pUnpackExpr :: Parser Expr
 pUnpackExpr = do
     reserved "unpack"
@@ -1324,8 +1343,7 @@ pUnpackExpr = do
         return (tv, vv)
     reserved "in"
     bdy <- pExpr
-    -- Desugar: bind valVar to the expression, type variable is erased
-    return $ LetIn [(Var valVar UNDEFINED UNDEFINED, e)] bdy
+    return $ Unpack e tyVar valVar bdy
 
 -- Named record construction: Point { x = 1, y = 2 }
 pRecordConstruct :: Parser Expr
@@ -1345,7 +1363,9 @@ pPostfix :: Expr -> Parser Expr
 pPostfix e = do
     e' <- pDotMethodChain e
     mUpd <- optionMaybe (try pUpdateFields)
-    return $ maybe e' (RecordUpdate e') mUpd
+    case mUpd of
+      Nothing -> return e'
+      Just fields -> pPostfix (RecordUpdate e' fields)
 
 -- Chain of .fieldName and .method(args) accesses (left-associative)
 -- Handles: obj.field, obj.method(args), obj.field.method(args).field2, etc.
@@ -1358,13 +1378,26 @@ pDotMethodChain e = do
 
 pDotStep :: Expr -> Parser (Maybe Expr)
 pDotStep e = optionMaybe $ try $ do
-    reservedOp "."
-    field <- identifier
+    projected <- pProjectionStep e
     -- After dot-field, check if followed by (args) — method call
     mArgs <- optionMaybe (try (parens (sepBy pExpr (reservedOp ","))))
     case mArgs of
-        Just args -> return $ App (RecFieldAccess (field, -1) e) args
-        Nothing   -> return $ RecFieldAccess (field, -1) e
+        Just args -> return $ App projected args
+        Nothing   -> return projected
+
+-- Shared named/numeric projection syntax. Anonymous telescope fields are
+-- addressed by a zero-based numeric slot, e.g. tuple.2.
+pProjectionStep :: Expr -> Parser Expr
+pProjectionStep e = do
+    reservedOp "."
+    try numericProjection <|> namedProjection
+  where
+    numericProjection = do
+        idx <- fromInteger <$> integer
+        return $ RecFieldAccess ("", idx) e
+    namedProjection = do
+        field <- identifier
+        return $ RecFieldAccess (field, -1) e
 
 -- Record update fields: { field = expr, ... }
 pUpdateFields :: Parser [(Name, Expr)]

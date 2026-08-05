@@ -75,9 +75,9 @@ runPatternCheck (CLMCheckTag (ConsTag _ i) (CLMCON (ConsTag _ i1) _)) = (i == i1
 runPatternCheck (CLMCheckLit lit (CLMLIT lit2)) = (lit == lit2)
 -- Handle field access in pattern checks: evaluate the access inline
 runPatternCheck (CLMCheckTag ct (CLMFieldAccess ("", n) (CLMCON tag tuple)))
-    | n < length tuple = runPatternCheck (CLMCheckTag ct (tuple !! n))
+    | n >= 0 && n < length tuple = runPatternCheck (CLMCheckTag ct (tuple !! n))
 runPatternCheck (CLMCheckLit lit (CLMFieldAccess ("", n) (CLMCON _ tuple)))
-    | n < length tuple = runPatternCheck (CLMCheckLit lit (tuple !! n))
+    | n >= 0 && n < length tuple = runPatternCheck (CLMCheckLit lit (tuple !! n))
 runPatternCheck (CLMCheckTag ct (CLMFieldAccess (nm, n) (CLMCON tag tuple)))
     | n >= 0 && n < length tuple = runPatternCheck (CLMCheckTag ct (tuple !! n))
 runPatternCheck (CLMCheckLit lit (CLMFieldAccess (nm, n) (CLMCON _ tuple)))

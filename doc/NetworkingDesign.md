@@ -345,5 +345,6 @@ This ordering is local to the networking subsystem; the project roadmap remains
 - effectful streams provide backpressure and do not hide reads;
 - browser planning rejects raw `Net` regions but accepts supported `Http` regions;
 - remote fallback does not duplicate observed requests;
-- bytecode/native/provider behavior agrees on portable observations;
+- LLVM native behavior satisfies portable observations; any future promoted
+  provider must pass the same contract;
 - long-running server/client stress tests have bounded memory and handles.

@@ -22,7 +22,7 @@ import System.Process (readProcessWithExitCode)
 import System.Exit (ExitCode(..))
 import System.Directory (doesFileExist)
 
-import Surface (Name, Lambda(..), Var(..), Expr(..))
+import Surface (Name, Lambda(..), Var(..), Expr(..), isRuntimeVar)
 import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLevel(..), CurrentFlags(..), ClassMeta(..))
 import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), buildCompilationPlan)
@@ -96,7 +96,7 @@ compileNative env state config funcNames = do
                     "no compilable functions found" "Check that the entry function exists and has concrete types."
                 else do
                     -- Step 2: Convert plan functions to CLM
-                    let classPlan = buildClassDispatchPlan env
+                    let classPlan = buildClassDispatchPlan "native" env
                     let clmFuncs = Map.union
                             (Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable)
                             (cdpFunctions classPlan)
@@ -115,7 +115,7 @@ compileNative env state config funcNames = do
                     let funcTypeMap = Map.fromList
                             [(n, ( "tulam_" ++ sanitizeName n
                                  , map (surfaceTypeToLType . typ)
-                                       (filter (not . isImplicitVar) (params lam))
+                                       (filter isRuntimeVar (params lam))
                                  , surfaceRetTypeToLType (lamType lam)
                                  )) | (n, lam) <- Map.toList allSignatures]
 

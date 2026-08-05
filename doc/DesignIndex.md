@@ -18,7 +18,8 @@ When documents overlap, use this order:
    transfer, discovery, and fallback.
 4. Focused subsystem documents refine those contracts without changing them.
 5. [ImplementationPlan.md](ImplementationPlan.md) is the only authoritative
-   implementation-status and phase-order document.
+   implementation-status, reference-target, acceptance-gate, and phase-order
+   document.
 
 If code differs from a normative document, that is an implementation gap. It
 is not an alternative language rule.
@@ -37,7 +38,7 @@ is not an alternative language rule.
 | [PrimitiveDesign.md](PrimitiveDesign.md) | Primitive values, intrinsics, representations, bulk computation |
 | [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
 | [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
-| [ImplementationPlan.md](ImplementationPlan.md) | Current status, dependencies, milestones, acceptance tests |
+| [ImplementationPlan.md](ImplementationPlan.md) | Current status, reference targets, dependencies, milestones, acceptance tests |
 
 ## Supporting Documents
 

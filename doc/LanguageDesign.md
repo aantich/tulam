@@ -178,7 +178,8 @@ Sigma support is complete only when the compiler implements:
 5. alpha-equivalent unification;
 6. normalization after substitution;
 7. relevance-based witness erasure;
-8. bytecode and native representation parity.
+8. LLVM native representation/layout conformance; any future promoted reference
+   target must satisfy the same observable contract.
 
 ### 3.5 Equality and conversion
 
@@ -190,6 +191,9 @@ arbitrary effects.
 Propositional equality is an ordinary indexed type whose constructors may only
 be produced when their typing rules succeed. The compiler must never create
 `Refl` merely because a declaration was written with `law` syntax.
+Eliminating `PropEq(a,x,y)` by matching `Refl` introduces the branch-local
+refinement `x = y`; it may rewrite arbitrary dependent indices in that branch,
+but cannot make definitionally distinct concrete endpoints equal.
 
 ### 3.6 Induction, positivity, and termination
 

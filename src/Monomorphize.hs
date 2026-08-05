@@ -236,10 +236,19 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
             _ -> Typed arr retTy
     lower (EList es) = Lit (LList (Prelude.map lower es))
     lower (EVector es) = Lit (LVec (Prelude.map lower es))
-    lower (ETuple fields retTy) = annotate retTy $ NTuple
-        [(mn, lower e) | (mn, e) <- fields]
-    lower (EConstructor tag es retTy) = annotate retTy $
-        ConTuple tag (Prelude.map lower es)
+    lower (ETuple fields layout retTy) = annotate retTy $ NTuple
+        [ (fieldLabel field, lower (elabFieldValue field))
+        | field <- retainedElabFields fields layout
+        ]
+    lower (EConstructor tag fields layout retTy) = annotate retTy $
+        ConTuple tag
+          [ lower (elabFieldValue field)
+          | field <- retainedElabFields fields layout
+          ]
+    lower (EExistentialPack _ _ payload _ retTy) = annotate retTy (lower payload)
+    lower (EExistentialUnpack _ payloadBinder package bodyExpr _ retTy) = annotate retTy $
+        LetIn [(Var (elabBinderName payloadBinder) (elabBinderType payloadBinder) UNDEFINED,
+                lower package)] (lower bodyExpr)
     lower (ESequence es) = Statements (Prelude.map lower es)
     lower (EBinding v e) = Binding (v { val = lower e })
     lower (EUnary op e retTy) = annotate retTy $ UnaryOp op (lower e)
@@ -258,35 +267,47 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
         ActionBlock (Prelude.map lowerActionStmt stmts)
     lower (ETargetSwitch branches retTy) = annotate retTy $
         TargetSwitch [(target, lower e) | (target, e) <- branches]
-    lower (EOverrideCall f overrides args retTy) = annotate retTy $
+    lower (EOverrideCall f overrides args layout retTy) = annotate retTy $
         OverrideApp (lower f)
           [(mn, lower e) | (mn, e) <- overrides]
-          (Prelude.map (lower . elabArgExpr) args)
+          (Prelude.map (lower . elabArgExpr) (retainedElabArgs args layout))
     lower (EError msg) = ERROR msg
     lower (EDeclaration e) = e
     lower (EMarker UndefinedMarker) = UNDEFINED
     lower (EMarker IntrinsicMarker) = Intrinsic
     lower (EMarker DeriveMarker) = Derive
-    lower (ECall _ _ kind headExpr args retTy) =
+    lower (ECall _ _ kind headExpr args layout retTy) =
         let -- Lower arguments with callee parameter type context for morphism dispatch.
             -- For DirectCall to a known function, propagate param types as mLamRet context
             -- so that nested SemanticCalls (e.g., convert(True) inside nat_to_int) can
             -- resolve morphism dispatch using the expected return type from the call site.
+            runtimeArgs = retainedElabArgs args layout
+            -- This adapter still re-enters the Surface-to-CLM converter. For a
+            -- known direct call, preserve the typed argument telescope so that
+            -- converter performs the one physical erasure using the callee's
+            -- binders. Passing runtimeArgs here would erase a second time and
+            -- shift retained values into erased parameter positions.
+            allLoweredArgs = map (lower . elabArgExpr) args
             loweredArgs = case (kind, calleeHeadName (lower headExpr)) of
                 (DirectCall, Just funcName) ->
                     case lookupLambdaRep ElabLambdaRep funcName env of
                         Just calleeLam ->
-                            let valParams = filter (not . isImplicitVar) (params calleeLam)
+                            let valParams = filter isRuntimeVar (params calleeLam)
                             in [ case (safeIdx i valParams >>= exprToTypeName . typ) of
                                      Just ptn | not (null ptn) && head ptn >= 'A' && head ptn <= 'Z' ->
                                          lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv (Just ptn) (elabArgExpr a)
                                      _ -> lower (elabArgExpr a)
-                               | (i, a) <- zip [0..] args
+                               | (i, a) <- zip [0..] runtimeArgs
                                ]
-                        Nothing -> map (lower . elabArgExpr) args
-                _ -> map (lower . elabArgExpr) args
+                        Nothing -> map (lower . elabArgExpr) runtimeArgs
+                _ -> map (lower . elabArgExpr) runtimeArgs
             safeIdx i xs = if i < length xs then Just (xs !! i) else Nothing
             loweredHead = lower headExpr
+            directArgs = case calleeHeadName loweredHead of
+              Just funcName -> case lookupLambdaRep ElabLambdaRep funcName env of
+                Just _ -> allLoweredArgs
+                Nothing -> loweredArgs
+              Nothing -> loweredArgs
             wrapRet e = case exprToTypeName retTy of
               Just _ -> Typed e retTy
               Nothing -> e
@@ -350,11 +371,11 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                     -- Re-enter the typed Surface resolver for those calls; the
                     -- ECall return annotation preserves return-directed cases
                     -- such as toEnum(65) : Char.
-                    goSurface (wrapRet (App loweredHead loweredArgs))
+                    goSurface (wrapRet (App loweredHead directArgs))
             (DirectCall, Just funcName) | semanticNow funcName ->
-                goSurface (App loweredHead loweredArgs)
-            (DirectCall, Just _) -> wrapRet (App loweredHead loweredArgs)
-            (DirectCall, _) -> wrapRet (App loweredHead loweredArgs)
+                goSurface (App loweredHead directArgs)
+            (DirectCall, Just _) -> wrapRet (App loweredHead directArgs)
+            (DirectCall, _) -> wrapRet (App loweredHead directArgs)
             (MethodCall _, _) -> wrapRet (App loweredHead loweredArgs)
             (SuperCall _, _) -> wrapRet (App loweredHead loweredArgs)
             (IntrinsicCall funcName, _) ->
@@ -387,6 +408,9 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
 
     annotate UNDEFINED e = e
     annotate ty e = Typed e ty
+    fieldLabel field =
+      let n = elabBinderName (elabFieldBinder field)
+      in if take 8 n == "__field_" then Nothing else Just n
 
     lowerActionStmt (EActionBind n e) = ActionBind n (lower e)
     lowerActionStmt (EActionLet n e) = ActionLet n (lower e)

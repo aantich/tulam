@@ -12,9 +12,11 @@ import Data.List (sortOn)
 import qualified Data.Set as Set
 
 import CLM
+import ClassNames
 import Logs (SourceInfo(..))
+import Monomorphize (monomorphizeLambdas)
 import Pipeline (lambdaToCLMLambda)
-import State (ClassMeta(..), Environment(..))
+import State (ClassMeta(..), Environment(..), MonomorphLevel(..))
 import Surface
 
 -- | Backend-ready class functions. Implementations retain their lexical owner,
@@ -24,17 +26,8 @@ data ClassDispatchPlan = ClassDispatchPlan
     , cdpSignatures :: HashMap Name Lambda
     } deriving (Show, Eq)
 
-methodImplementationName :: Name -> Name -> Name
-methodImplementationName owner method =
-    "__method_" ++ show (length owner) ++ "_" ++ owner
-        ++ "_" ++ show (length method) ++ "_" ++ method
-
-methodDispatcherName :: Name -> Name
-methodDispatcherName method =
-    "__dispatch_" ++ show (length method) ++ "_" ++ method
-
-buildClassDispatchPlan :: Environment -> ClassDispatchPlan
-buildClassDispatchPlan env = ClassDispatchPlan allFunctions allSignatures
+buildClassDispatchPlan :: Name -> Environment -> ClassDispatchPlan
+buildClassDispatchPlan targetName env = ClassDispatchPlan allFunctions allSignatures
   where
     classes = sortOn (cmTag . snd) (Map.toList (classDecls env))
     entries =
@@ -47,14 +40,7 @@ buildClassDispatchPlan env = ClassDispatchPlan allFunctions allSignatures
     methodNames = Set.toList $ Set.fromList
         [method | (_, _, method, _, _) <- entries]
 
-    implementationPairs = Map.fromList
-        [ let fn = methodImplementationName owner method
-              clm = rewriteOwnedMethod env knownMethods owner
-                    (lambdaToCLMLambda env lam)
-          in (fn, clm)
-        | (_, _, method, owner, lam) <- entries
-        ]
-    implementationSigs = Map.fromList
+    implementationSource = Map.fromList
         [ let fn = methodImplementationName owner method
           in (fn, lam { lamName = fn })
         | (_, _, method, owner, lam) <- entries
@@ -81,18 +67,34 @@ buildClassDispatchPlan env = ClassDispatchPlan allFunctions allSignatures
         ]
 
     staticEntries =
-        [ (className ++ "$" ++ method, owner, lam)
+        [ (staticMethodImplementationName className method, owner, lam)
         | (className, cm) <- classes
         , method <- Map.keys (cmStaticMethods cm)
         , Just (owner, lam) <- [findStaticMethodOwner env className method]
         ]
+    staticSource = Map.fromList
+        [(fn, lam { lamName = fn }) | (fn, _, lam) <- staticEntries]
+
+    sourceFunctions = Map.union implementationSource staticSource
+    (resolvedFunctions, _) = monomorphizeLambdas False MonoFull targetName env
+        sourceFunctions Map.empty
+    implementationPairs = Map.fromList
+        [ (fn, rewriteOwnedMethod env knownMethods owner
+                    (lambdaToCLMLambda env resolved))
+        | (_, _, method, owner, _) <- entries
+        , let fn = methodImplementationName owner method
+        , Just resolved <- [Map.lookup fn resolvedFunctions]
+        ]
     staticPairs = Map.fromList
         [ (fn, rewriteOwnedMethod env knownMethods owner
-                    (lambdaToCLMLambda env lam))
-        | (fn, owner, lam) <- staticEntries
+                    (lambdaToCLMLambda env resolved))
+        | (fn, owner, _) <- staticEntries
+        , Just resolved <- [Map.lookup fn resolvedFunctions]
         ]
-    staticSigs = Map.fromList
-        [(fn, lam { lamName = fn }) | (fn, _, lam) <- staticEntries]
+    implementationSigs = Map.filterWithKey
+        (\fn _ -> Map.member fn implementationSource) resolvedFunctions
+    staticSigs = Map.filterWithKey
+        (\fn _ -> Map.member fn staticSource) resolvedFunctions
 
     knownMethods = Set.fromList methodNames
     allFunctions = Map.unions [implementationPairs, dispatcherPairs, staticPairs]
@@ -115,7 +117,7 @@ makeDispatcher method entries@((_, _, _, representative):_) =
 -- local avoids making dispatch generation depend on a function body conversion.
 lambdaParamsToCLM :: Lambda -> [CLMVar]
 lambdaParamsToCLM lam =
-    [(name v, CLMEMPTY) | v <- params lam, not (isImplicitVar v)]
+    [(name v, CLMEMPTY) | v <- params lam, isRuntimeVar v]
 
 findMethodOwner :: Environment -> Name -> Name -> Maybe (Name, Lambda)
 findMethodOwner env className method = do

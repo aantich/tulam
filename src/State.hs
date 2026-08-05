@@ -879,6 +879,13 @@ traverseExprM _ e@(Meta _) = pure e
 traverseExprM _ RowEmpty = pure RowEmpty
 traverseExprM f (RowExtend n t r) = RowExtend n <$> f t <*> f r
 traverseExprM f (Sigma mn e1 e2) = Sigma mn <$> f e1 <*> f e2
+traverseExprM f (Exists binders payload) = do
+    binders' <- mapM (\v -> do { tp' <- f (typ v); pure (v { typ = tp' }) }) binders
+    Exists binders' <$> f payload
+traverseExprM f (Unpack package witness payload body) =
+    Unpack <$> f package <*> pure witness <*> pure payload <*> f body
+traverseExprM f (ExistentialPack witnesses payload resultTy) =
+    ExistentialPack <$> mapM f witnesses <*> f payload <*> f resultTy
 traverseExprM f e = f e
 
 traverseActionStmtM :: (Expr -> IntState Expr) -> ActionStmt -> IntState ActionStmt

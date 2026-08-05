@@ -392,7 +392,7 @@ Profiler events include:
 7. blocking/reentrant foreign calls;
 8. deterministic scheduler replay;
 9. target executor completion/fallback safety;
-10. bytecode/native behavioral parity.
+10. LLVM native behavioral conformance.
 
 Implementation milestones and required benchmark gates are in
 [../ImplementationPlan.md](../ImplementationPlan.md).

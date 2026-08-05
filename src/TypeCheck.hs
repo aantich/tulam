@@ -57,7 +57,8 @@ module TypeCheck
 
 import Surface
 import State
-import ElabMetadata (binderInfoFromVar, defaultExplicitBinderInfo, defaultImplicitBinderInfo,
+import ClassNames (methodImplementationName, staticMethodImplementationName)
+import ElabMetadata (binderInfoFromVar,
                      SemanticKind(..), SemanticId, ElabOrigin, mkSemanticId,
                      rootOrigin, childOrigin)
 import qualified ElabMetadata as EM
@@ -72,7 +73,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.HashMap.Strict as Map
 import qualified Data.IntSet as IntSet
 import qualified Data.Set as Set
-import Data.List (intercalate, nub, sortOn, isPrefixOf, isSuffixOf)
+import Data.List (intercalate, nub, sortOn, isPrefixOf, isSuffixOf, (\\))
 import qualified Data.Maybe as Maybe
 
 mkLogPayload :: SourceInfo -> String -> LogPayload
@@ -477,6 +478,7 @@ normalizeTypeExpr (U l) = tcPure (U l)
 normalizeTypeExpr (Lit l) = tcPure (Lit l)
 normalizeTypeExpr (Id name) = tcPure (Id name)
 normalizeTypeExpr (Meta n) = tcPure (Meta n)
+normalizeTypeExpr (Typed e _) = normalizeTypeExpr e
 normalizeTypeExpr RowEmpty = tcPure RowEmpty
 normalizeTypeExpr (RowExtend n t r) =
   normalizeTypeExpr t `tcBind` \t' ->
@@ -501,6 +503,17 @@ normalizeTypeExpr (Sigma mn a b) =
   normalizeTypeExpr a `tcBind` \a' ->
     normalizeTypeExpr b `tcBind` \b' ->
       tcPure (Telescope [(mn, a'), (Nothing, b')])
+normalizeTypeExpr (Exists binders payload) =
+  normalizeExistentialBinders binders payload `tcBind` \(binders', payload') ->
+    tcPure (Exists binders' payload')
+  where
+    normalizeExistentialBinders [] bodyTy =
+      normalizeTypeExpr bodyTy `tcBind` \bodyTy' -> tcPure ([], bodyTy')
+    normalizeExistentialBinders (v:vs) bodyTy =
+      normalizeTypeExpr (typ v) `tcBind` \kind ->
+        tcLocal (\env -> env { varTypes = Map.insert (name v) kind (varTypes env) })
+          (normalizeExistentialBinders vs bodyTy) `tcBind` \(vs', bodyTy') ->
+            tcPure (v { typ = kind } : vs', bodyTy')
 normalizeTypeExpr (Telescope fields) =
   tcMapM normalizeTelescopeField fields `tcBind` \fields' ->
     tcPure (Telescope fields')
@@ -546,6 +559,8 @@ normalizeTypeExpr (CaseOf _ _ _) = freshMeta
 normalizeTypeExpr (ExpandedCase _ _ _) = freshMeta
 normalizeTypeExpr (IfThenElse _ _ _) = freshMeta
 normalizeTypeExpr (LetIn _ _) = freshMeta
+normalizeTypeExpr (Unpack _ _ _ _) = freshMeta
+normalizeTypeExpr (ExistentialPack _ _ _) = freshMeta
 normalizeTypeExpr (Binding _) = freshMeta
 normalizeTypeExpr (Value _ _) = freshMeta
 normalizeTypeExpr (Primitive _) = freshMeta
@@ -553,7 +568,9 @@ normalizeTypeExpr (Action _) = freshMeta
 normalizeTypeExpr (Constructors _) = freshMeta
 normalizeTypeExpr (DeclBlock _) = freshMeta
 normalizeTypeExpr (PatternGuard _ _) = freshMeta
-normalizeTypeExpr (RecFieldAccess _ _) = freshMeta
+normalizeTypeExpr (RecFieldAccess projection base) =
+  normalizeTypeExpr base `tcBind` \base' ->
+    tcPure (RecFieldAccess projection base')
 normalizeTypeExpr (Repr _ _ _ _ _) = freshMeta
 normalizeTypeExpr (ReprCast _ _) = freshMeta
 normalizeTypeExpr (SubtypeCoerce e fromTy toTy) =
@@ -608,6 +625,12 @@ mapTypeChildren f (App c args)        = App (f c) (Prelude.map f args)
 mapTypeChildren f (Pi mn a b)         = Pi mn (f a) (f b)
 mapTypeChildren f (Sigma mn a b)      = Sigma mn (f a) (f b)
 mapTypeChildren f (Telescope fields)  = Telescope (Prelude.map (\(mn, e) -> (mn, f e)) fields)
+mapTypeChildren f (Exists binders payload) =
+  Exists (Prelude.map (\v -> v { typ = f (typ v) }) binders) (f payload)
+mapTypeChildren f (Unpack package witness payload bodyExpr) =
+  Unpack (f package) witness payload (f bodyExpr)
+mapTypeChildren f (ExistentialPack witnesses payload resultTy) =
+  ExistentialPack (Prelude.map f witnesses) (f payload) (f resultTy)
 mapTypeChildren f (RowExtend l t r)   = RowExtend l (f t) (f r)
 mapTypeChildren f (EffType r t)       = EffType (f r) (f t)
 mapTypeChildren f (NTuple fields)     = NTuple (Prelude.map (\(mn, e) -> (mn, f e)) fields)
@@ -632,6 +655,11 @@ foldMapTypeChildren f (App c args)        = f c <> mconcat (Prelude.map f args)
 foldMapTypeChildren f (Pi _ a b)          = f a <> f b
 foldMapTypeChildren f (Sigma _ a b)       = f a <> f b
 foldMapTypeChildren f (Telescope fields)  = mconcat (Prelude.map (f . snd) fields)
+foldMapTypeChildren f (Exists binders payload) =
+  mconcat (Prelude.map (f . typ) binders) <> f payload
+foldMapTypeChildren f (Unpack package _ _ bodyExpr) = f package <> f bodyExpr
+foldMapTypeChildren f (ExistentialPack witnesses payload resultTy) =
+  mconcat (Prelude.map f witnesses) <> f payload <> f resultTy
 foldMapTypeChildren f (RowExtend _ t r)   = f t <> f r
 foldMapTypeChildren f (EffType r t)       = f r <> f t
 foldMapTypeChildren f (NTuple fields)     = mconcat (Prelude.map (f . snd) fields)
@@ -746,6 +774,9 @@ typeChildren (App c args)        = c : args
 typeChildren (Pi _ a b)          = [a, b]
 typeChildren (Sigma _ a b)       = [a, b]
 typeChildren (Telescope fields)  = Prelude.map snd fields
+typeChildren (Exists binders payload) = Prelude.map typ binders ++ [payload]
+typeChildren (Unpack package _ _ bodyExpr) = [package, bodyExpr]
+typeChildren (ExistentialPack witnesses payload resultTy) = witnesses ++ [payload, resultTy]
 typeChildren (RowExtend _ t r)   = [t, r]
 typeChildren (EffType r t)       = [r, t]
 typeChildren (NTuple fields)     = Prelude.map snd fields
@@ -823,6 +854,10 @@ unify' (Sigma mn1 a1 r1) t2 = unify (Telescope [(mn1, a1), (Nothing, r1)]) t2
 unify' t1 (Sigma mn2 a2 r2) = unify t1 (Telescope [(mn2, a2), (Nothing, r2)])
 unify' (Telescope fields1) (Telescope fields2)
   | Prelude.length fields1 == Prelude.length fields2 = unifyTelescopeFields fields1 fields2
+unify' (Telescope fields) row@(RowExtend _ _ _)
+  | Just actualRow <- namedTelescopeRow fields = unify actualRow row
+unify' row@(RowExtend _ _ _) (Telescope fields)
+  | Just actualRow <- namedTelescopeRow fields = unify row actualRow
 unify' (Lit l1) (Lit l2) | l1 == l2 = tcPure ()
 -- Parsed/runtime constructors and normalized type-level constructors use two
 -- equivalent representations. Conversion compares their tags and fields.
@@ -841,6 +876,12 @@ unify' (App f1 as1) (App f2 as2)
   | Prelude.length as1 == Prelude.length as2 =
       unify f1 f2 `tcBind` \_ ->
         tcMapM_ (\(a, b) -> unify a b) (Prelude.zip as1 as2)
+-- A named projection's resolved slot is elaboration metadata. Conversion is
+-- defined by its source-visible label and base term. Anonymous projections
+-- have no such label and therefore compare by their numeric slot.
+unify' (RecFieldAccess (name1, idx1) base1) (RecFieldAccess (name2, idx2) base2)
+  | name1 /= "" && name1 == name2 = unify base1 base2
+  | name1 == "" && name2 == "" && idx1 == idx2 = unify base1 base2
 unify' (SubtypeCoerce e1 from1 to1) (SubtypeCoerce e2 from2 to2) =
   unify from1 from2 `tcBind` \_ ->
     unify to1 to2 `tcBind` \_ ->
@@ -883,6 +924,14 @@ unifyTelescopeFields ((mn1, t1):rest1) ((mn2, t2):rest2)
   | mn1 == mn2 = unify t1 t2 `tcBind` \_ -> unifyTelescopeFields rest1 rest2
   | otherwise = tcFail (Mismatch (Telescope ((mn1, t1):rest1)) (Telescope ((mn2, t2):rest2)))
 unifyTelescopeFields fields1 fields2 = tcFail (Mismatch (Telescope fields1) (Telescope fields2))
+
+namedTelescopeRow :: [(Maybe Name, Expr)] -> Maybe Expr
+namedTelescopeRow fields =
+  if Prelude.all (\(label, _) -> maybe False (const True) label) fields
+  then Just (Prelude.foldr
+        (\(label, fieldTy) rest -> RowExtend label fieldTy rest)
+        RowEmpty [(label, fieldTy) | (Just label, fieldTy) <- fields])
+  else Nothing
 
 -- | Extract a field from a row. When the row is an open meta tail, emit a
 -- CRowLack constraint on the new (fresh) tail so that a later attempt to add
@@ -1026,9 +1075,17 @@ substTyVar :: Name -> Expr -> Expr -> Expr
 substTyVar n r = go
   where
     go (Id m) | n == m = r
-    go (Pi mn a b) = substBinder Pi mn a b
-    go (Sigma mn a b) = substBinder Sigma mn a b
-    go (Telescope fields) = Telescope (substTelescope fields)
+    go (Pi mn a b) = substScopedBinder Pi mn a b
+    go (Sigma mn a b) = substScopedBinder Sigma mn a b
+    go (Telescope []) = Telescope []
+    go (Telescope ((mn, fieldTy):rest)) =
+      substScopedBinder (prependField rest) mn fieldTy (Telescope rest)
+    go (Exists binders payload) = substExists binders payload
+    go (Unpack package witness payload bodyExpr) =
+      let body' = if n == witness || n == payload then bodyExpr else go bodyExpr
+      in Unpack (go package) witness payload body'
+    go (ExistentialPack witnesses payload resultTy) =
+      ExistentialPack (Prelude.map go witnesses) (go payload) (go resultTy)
     go (U l) = U (substLevel n (exprToLevel r) l)
     go (LevelConstrained cs ty) =
       LevelConstrained (Prelude.map substConstraint cs) (go ty)
@@ -1039,33 +1096,48 @@ substTyVar n r = go
     substConstraint (LevelAtMost a b) =
       LevelAtMost (substLevel n (exprToLevel r) a) (substLevel n (exprToLevel r) b)
 
-    substBinder ctor mn a b =
-      let a' = go a
+    -- Pi codomains and n-ary telescope tails use one capture-avoiding binder
+    -- primitive. A binder scopes over the tail, never over its own domain.
+    substScopedBinder ctor mn domain tail =
+      let domain' = go domain
       in case mn of
           Just bound
-            | bound == n -> ctor mn a' b
+            | bound == n -> ctor mn domain' tail
             | Set.member bound replacementFree ->
-                let used = replacementFree `Set.union` freeTermNamesSet b `Set.union` Set.singleton n
+                let used = replacementFree `Set.union` freeTermNamesSet tail `Set.union` Set.singleton n
                     fresh = freshBinderName bound used
-                    renamedBody = substTyVar bound (Id fresh) b
-                in ctor (Just fresh) a' (go renamedBody)
-          _ -> ctor mn a' (go b)
+                    renamedTail = substTyVar bound (Id fresh) tail
+                in ctor (Just fresh) domain' (go renamedTail)
+          _ -> ctor mn domain' (go tail)
 
-    substTelescope [] = []
-    substTelescope ((mn, fieldTy):rest) =
-      let fieldTy' = go fieldTy
-      in case mn of
-          Just bound
-            | bound == n -> (mn, fieldTy') : rest
-            | Set.member bound replacementFree ->
-                let restExpr = Telescope rest
+    prependField originalRest label fieldTy tail =
+      case tail of
+        Telescope rest' -> Telescope ((label, fieldTy) : rest')
+        _ -> Telescope ((label, fieldTy) : originalRest)
+
+    substExists [] payload = Exists [] (go payload)
+    substExists (v:vs) payload =
+      let kind' = go (typ v)
+          bound = name v
+      in if bound == n
+         then Exists (v { typ = kind' } : vs) payload
+         else if Set.member bound replacementFree
+              then
+                let restExpr = Exists vs payload
                     used = replacementFree `Set.union` freeTermNamesSet restExpr `Set.union` Set.singleton n
                     fresh = freshBinderName bound used
-                    renamedRest = case substTyVar bound (Id fresh) restExpr of
-                      Telescope fields' -> fields'
-                      _ -> rest
-                in (Just fresh, fieldTy') : substTelescope renamedRest
-          _ -> (mn, fieldTy') : substTelescope rest
+                    renamedRest = substTyVar bound (Id fresh) restExpr
+                in case renamedRest of
+                    Exists vs' payload' ->
+                      case substExists vs' payload' of
+                        Exists tailBinders finalPayload ->
+                          Exists (v { name = fresh, typ = kind' } : tailBinders) finalPayload
+                        other -> other
+                    _ -> Exists (v { typ = kind' } : vs) (go payload)
+              else case substExists vs payload of
+                Exists tailBinders finalPayload ->
+                  Exists (v { typ = kind' } : tailBinders) finalPayload
+                other -> other
 
     replacementFree = freeTermNamesSet r
     -- Phase 2D fix: handle Id "Type" / Id "Type1" in level conversion
@@ -1093,6 +1165,17 @@ freeTermNamesSet (Telescope fields) = freeNamesInTelescope Set.empty fields
     freeNamesInTelescope bound ((mn, fieldTy):rest) =
       (freeTermNamesSet fieldTy `Set.difference` bound) `Set.union`
         freeNamesInTelescope (maybe bound (`Set.insert` bound) mn) rest
+freeTermNamesSet (Exists binders payload) = freeNamesInExists Set.empty binders payload
+  where
+    freeNamesInExists bound [] bodyTy = freeTermNamesSet bodyTy `Set.difference` bound
+    freeNamesInExists bound (v:vs) bodyTy =
+      (freeTermNamesSet (typ v) `Set.difference` bound) `Set.union`
+        freeNamesInExists (Set.insert (name v) bound) vs bodyTy
+freeTermNamesSet (Unpack package witness payload bodyExpr) =
+  freeTermNamesSet package `Set.union`
+    (freeTermNamesSet bodyExpr `Set.difference` Set.fromList [witness, payload])
+freeTermNamesSet (ExistentialPack witnesses payload resultTy) = Set.unions
+  (Prelude.map freeTermNamesSet (payload : resultTy : witnesses))
 freeTermNamesSet (RecFieldAccess _ e) = freeTermNamesSet e
 freeTermNamesSet (ReprCast e t) = freeTermNamesSet e `Set.union` freeTermNamesSet t
 freeTermNamesSet (SubtypeCoerce e fromTy toTy) =
@@ -1333,37 +1416,85 @@ extractTypeName _ = ""
 -- extract a value that doesn't exist.
 gadtRefineWithParams :: [Name] -> Lambda -> Expr -> TC [(Name, Expr)]
 gadtRefineWithParams typeParams conLam scrutExpr =
-  tcMapM (\_ -> freshMeta) typeParams `tcBind` \freshVars ->
-    let paramMapping = Prelude.zip typeParams freshVars
-        reverseMap = [(v, Id n) | (n, Meta v) <- paramMapping]
-    in gadtExprToTy paramMapping (lamType conLam) `tcBind` \gadtRetTy ->
+  tcGet `tcBind` \st ->
+    let start = nextMeta st
+        branchNames = ["#$gadt_" ++ show (start + i) | i <- [0 .. Prelude.length typeParams - 1]]
+        branchTerms = Prelude.map Id branchNames
+        mapping = Prelude.zip typeParams branchTerms
+        branchSet = Set.fromList branchNames
+    in tcModify (\s -> s { nextMeta = nextMeta s + Prelude.length typeParams }) `tcBind` \_ ->
+       gadtExprToTy mapping (lamType conLam) `tcBind` \constructorResult ->
        infer scrutExpr `tcBind` \scrutTy ->
-         applySubst scrutTy `tcBind` \scrutTy' ->
-           let scrutTyFresh = Prelude.foldl (\t (n, fv) -> substTyVar n fv t) scrutTy' paramMapping
-           in tcTry (unify gadtRetTy scrutTyFresh) `tcBind` \unifyResult ->
-             case unifyResult of
-               Nothing ->
-                 -- T1.6: absurd pattern. Emit a hard warn so strict mode halts.
-                 applySubst gadtRetTy `tcBind` \gRet ->
-                 applySubst scrutTy' `tcBind` \sTy ->
-                   tcHardWarn (OtherError
-                     ("unreachable pattern: constructor "
-                      ++ lamName conLam
-                      ++ " has return type "
-                      ++ showTy gRet
-                      ++ " which cannot equal scrutinee type "
-                      ++ showTy sTy))
-                   `tcBind` \_ -> tcPure []
-               Just _ ->
-                 tcMapM (\(paramName, tv) ->
-                   applySubst tv `tcBind` \resolved ->
-                     case resolved of
-                       Meta v' | tv == Meta v' -> tcPure Nothing
-                       ty ->
-                         let resolvedTy = Prelude.foldl (\t' (v, rigid) -> replaceMeta v rigid t') ty reverseMap
-                         in tcPure (Just (paramName, resolvedTy))
-                 ) paramMapping `tcBind` \results ->
-                   tcPure [(n, t) | Just (n, t) <- results]
+       applySubst scrutTy `tcBind` \scrutTy' ->
+         case matchGADTResult branchSet constructorResult scrutTy' of
+           Left _ ->
+             tcHardWarn (OtherError
+               ("unreachable pattern: constructor "
+                ++ lamName conLam
+                ++ " has return type "
+                ++ showTy constructorResult
+                ++ " which cannot equal scrutinee type "
+                ++ showTy scrutTy'))
+             `tcBind` \_ -> tcPure []
+           Right refinements -> tcPure refinements
+
+-- | Match a constructor result containing branch-local rigid indices against
+-- the scrutinee type. Constructor variables are solved from the scrutinee;
+-- lowercase scrutinee indices are refined by constructor structure.
+matchGADTResult :: Set.Set Name -> Expr -> Expr -> Either String [(Name, Expr)]
+matchGADTResult branchNames patternTy actualTy =
+  fmap (Map.toList . snd) (go Map.empty Map.empty patternTy actualTy)
+  where
+    go branchSubst refinements patternExpr actualExpr =
+      let pattern' = applyNamedSubst branchSubst (strip patternExpr)
+          actual' = strip actualExpr
+      in case pattern' of
+        Id branch | Set.member branch branchNames ->
+          case Map.lookup branch branchSubst of
+            Nothing -> Right (Map.insert branch actual' branchSubst, refinements)
+            Just prior | prior == actual' -> Right (branchSubst, refinements)
+            Just prior -> go branchSubst refinements prior actual'
+        Id rigid | isLowercaseTypeVar rigid && not (Set.member rigid branchNames) ->
+          refine rigid actual' branchSubst refinements
+        _ -> case actual' of
+          Id rigid | isLowercaseTypeVar rigid && not (Set.member rigid branchNames) ->
+            refine rigid pattern' branchSubst refinements
+          _ -> matchStructure branchSubst refinements pattern' actual'
+
+    refine rigid replacement branchSubst refinements =
+      case Map.lookup rigid refinements of
+        Nothing -> Right (branchSubst, Map.insert rigid replacement refinements)
+        Just prior | prior == replacement -> Right (branchSubst, refinements)
+        Just prior -> go branchSubst refinements prior replacement
+
+    matchStructure branchSubst refinements (App pf pas) (App af aas)
+      | Prelude.length pas == Prelude.length aas =
+          go branchSubst refinements pf af `bindEither` \(branchSubst', refinements') ->
+            foldPairs branchSubst' refinements' (Prelude.zip pas aas)
+    matchStructure branchSubst refinements
+      (ConTuple (ConsTag pn _) pas) (ConTuple (ConsTag an _) aas)
+      | pn == an && Prelude.length pas == Prelude.length aas =
+          foldPairs branchSubst refinements (Prelude.zip pas aas)
+    matchStructure branchSubst refinements (Id pn) (ConTuple (ConsTag an _) [])
+      | pn == an = Right (branchSubst, refinements)
+    matchStructure branchSubst refinements (ConTuple (ConsTag pn _) []) (Id an)
+      | pn == an = Right (branchSubst, refinements)
+    matchStructure branchSubst refinements pattern' actual'
+      | pattern' == actual' = Right (branchSubst, refinements)
+      | otherwise = Left "constructor and scrutinee indices differ"
+
+    foldPairs branchSubst refinements [] = Right (branchSubst, refinements)
+    foldPairs branchSubst refinements ((patternExpr, actualExpr):rest) =
+      go branchSubst refinements patternExpr actualExpr `bindEither`
+        \(branchSubst', refinements') -> foldPairs branchSubst' refinements' rest
+
+    applyNamedSubst substitutions expr = Map.foldlWithKey'
+      (\acc binder replacement -> substTyVar binder replacement acc) expr substitutions
+    strip (Typed expr _) = strip expr
+    strip (LevelConstrained _ expr) = strip expr
+    strip expr = expr
+    bindEither (Left err) _ = Left err
+    bindEither (Right value) next = next value
 
 -- | Convert a GADT return type expression, using fresh vars for type params.
 gadtExprToTy :: [(Name, Expr)] -> Expr -> TC Expr
@@ -1392,9 +1523,17 @@ gadtExprToTy _ e = normalizeTypeExpr e
 applyGADTRefinements :: [(Name, Expr)] -> TCEnv -> TCEnv
 applyGADTRefinements [] env = env
 applyGADTRefinements refinements env =
-  env { varTypes = Map.map applyRefs (varTypes env) }
+  env { varTypes = Prelude.foldl
+          (\types' branch -> Map.insert branch (U (LConst 0)) types')
+          (Map.map applyRefs (varTypes env)) branchRigids }
   where
     applyRefs ty = Prelude.foldl (\t (n, r) -> substTyVar n r t) ty refinements
+    branchRigids = nub
+      [ n
+      | (_, rhs) <- refinements
+      , n <- freeTermNames rhs
+      , "#$gadt_" `isPrefixOf` n
+      ]
 
 -- ============================================================================
 -- Type-Level Normalization
@@ -1423,6 +1562,9 @@ normalizeTy env = normalForm
           Pi mn a b -> Pi mn (normalForm a) (normalForm b)
           Sigma mn a b -> Sigma mn (normalForm a) (normalForm b)
           Telescope fields -> Telescope (Prelude.map (\(mn, fieldTy) -> (mn, normalForm fieldTy)) fields)
+          Exists binders payload -> Exists
+            (Prelude.map (\v -> v { typ = normalForm (typ v) }) binders)
+            (normalForm payload)
           RowExtend l t r -> RowExtend l (normalForm t) (normalForm r)
           EffType row t -> EffType (normalForm row) (normalForm t)
           SubtypeCoerce e fromTy toTy ->
@@ -1621,24 +1763,40 @@ lookupFromCompilerEnv name cenv =
       -- gets its own copy (standard Hindley-Milner polymorphism).
       instantiateFreeTypeVars cenv ty `tcBind` \ty' -> tcPure (Just ty')
     Nothing ->
-      case lookupLambda name cenv of
-        Just lam ->
-          inferLamType lam `tcBind` \ty ->
-            (if hasImplicit lam
-             then emitStructConstraint name lam
-             else tcPure ()) `tcBind` \_ ->
-              -- Emit effect constraint if this function is an effect operation
-              emitEffectConstraint name cenv `tcBind` \_ ->
-              -- Instantiate free type variables (standard HM polymorphism).
-              -- After instantiate strips Pi-bound type vars, remaining lowercase
-              -- Ids (like 'a', 'b' in structure method sigs) need fresh metas.
-              instantiate ty `tcBind` \ty' ->
-                instantiateFreeTypeVars cenv ty' `tcBind` \ty'' ->
-                  tcPure (Just ty'')
-        Nothing ->
-          case lookupType name cenv of
+      case lookupParameterizedTypeKind name cenv of
+        Just kind -> tcPure (Just kind)
+        Nothing -> case lookupLambda name cenv of
+          Just lam ->
+            inferLamType lam `tcBind` \ty ->
+              (if hasImplicit lam
+               then emitStructConstraint name lam
+               else tcPure ()) `tcBind` \_ ->
+                -- Emit effect constraint if this function is an effect operation
+                emitEffectConstraint name cenv `tcBind` \_ ->
+                -- Instantiate free type variables (standard HM polymorphism).
+                -- After instantiate strips Pi-bound type vars, remaining lowercase
+                -- Ids (like 'a', 'b' in structure method sigs) need fresh metas.
+                instantiate ty `tcBind` \ty' ->
+                  instantiateFreeTypeVars cenv ty' `tcBind` \ty'' ->
+                    tcPure (Just ty'')
+          Nothing -> case lookupType name cenv of
             Just _ -> tcPure (Just (U (LConst 0)))
             Nothing -> tcPure Nothing
+  where
+    lookupParameterizedTypeKind typeName env =
+      case lookupType typeName env of
+        Just decl ->
+          let declarationParams = case decl of
+                SumType lam -> params lam
+                Primitive lam -> params lam
+                ClassDecl lam _ -> params lam
+                OpaqueTy lam _ -> params lam
+                _ -> []
+          in case declarationParams of
+              [] -> Nothing
+              ps -> Just (Prelude.foldr (\v result -> Pi Nothing (typ v) result)
+                    (U (LConst 0)) ps)
+        Nothing -> Nothing
 
 -- | Emit an effect constraint if the function is a known effect operation.
 -- Looks up the function name in the effectOps reverse map.
@@ -1708,32 +1866,94 @@ inferUniverse expr =
 -- | Resolve field type from constructor definitions for parameterized types.
 -- Given a RecFieldAccess on a type like Pair(Int, Bool), looks up the constructor
 -- fields and substitutes type arguments to produce the concrete field type.
-resolveConstructorField :: Name -> Int -> Expr -> TC Expr
-resolveConstructorField fieldName idx eTy =
-  withCompilerEnv freshMeta (\cenv ->
+resolveConstructorField :: Name -> Int -> Expr -> Expr -> TC Expr
+resolveConstructorField fieldName idx base eTy =
+  resolveConstructorFieldInfo fieldName idx base eTy `tcBind` \(_, fieldTy) -> tcPure fieldTy
+
+resolveConstructorFieldInfo :: Name -> Int -> Expr -> Expr -> TC (Int, Expr)
+resolveConstructorFieldInfo fieldName idx base eTy =
+  withCompilerEnv fallback (\cenv ->
     let typeName = extractTypeName eTy
         typeArgs = extractTypeArgs eTy
     in case Map.lookup typeName (types cenv) of
       Just (SumType parentLam) ->
         let typeParams = Prelude.map Surface.name (params parentLam)
-            paramMapping = Prelude.zip typeParams typeArgs
         in case body parentLam of
           Constructors constrs ->
-            resolveFieldFromConstrs fieldName idx paramMapping constrs
-          _ -> freshMeta  -- non-sum type body, field access not applicable
-      _ -> freshMeta)  -- type not found in env
+            resolveFieldFromConstrs fieldName idx base typeName typeParams typeArgs constrs
+          _ -> fallback  -- non-sum type body, field access not applicable
+      _ -> fallback)  -- type not found in env
   where
+    fallback = freshMeta `tcBind` \fieldTy -> tcPure (idx, fieldTy)
     extractTypeArgs (App _ args) = args
     extractTypeArgs _ = []
 
--- | Search constructors for a field by name or index, then substitute type params.
-resolveFieldFromConstrs :: Name -> Int -> [(Name, Expr)] -> [Lambda] -> TC Expr
-resolveFieldFromConstrs fieldName idx paramMapping constrs =
-  case findField fieldName idx constrs of
-    Just fieldTy ->
-      let substituted = Prelude.foldl (\t (n, arg) -> substTyVar n arg t) fieldTy paramMapping
-      in normalizeTypeExpr substituted
-    Nothing -> freshMeta
+-- | Resolve a constructor field against the actual indexed result type. For a
+-- GADT branch this solves constructor-local indices first, so projecting the
+-- tail of `Vec(a, Succ(n))` yields `Vec(a, n)`.
+resolveFieldFromConstrs :: Name -> Int -> Expr -> Name -> [Name] -> [Expr] -> [Lambda] -> TC (Int, Expr)
+resolveFieldFromConstrs fieldName idx base typeName typeParams typeArgs constrs =
+  let actualResult = App (Id typeName) typeArgs
+      candidates = Maybe.mapMaybe (fieldCandidate actualResult) constrs
+  in tcMapM (\(fieldIndex, fields) ->
+       resolveTelescopeField "" fieldIndex base fields `tcBind` normalizeTypeExpr `tcBind` \fieldTy ->
+         tcPure (fieldIndex, fieldTy)) candidates
+       `tcBind` \normalized ->
+       case normalized of
+         [] -> freshMeta `tcBind` \fieldTy -> tcPure (idx, fieldTy)
+         first:rest
+           | Prelude.all (== first) rest -> tcPure first
+           | otherwise -> freshMeta `tcBind` \fieldTy -> tcPure (idx, fieldTy)
+  where
+    fieldCandidate actualResult constructor = do
+      fieldIndex <- selectFieldIndex constructor
+      mapping <- matchConstructorResult typeParams (lamType constructor) actualResult
+      let mappedFields =
+            [ (Just (name field), Prelude.foldl
+                (\fieldTy (binder, argument) -> substTyVar binder argument fieldTy)
+                (typ field) mapping)
+            | field <- params constructor
+            ]
+      pure (fieldIndex, mappedFields)
+
+    selectFieldIndex constructor
+      | fieldName /= "" =
+          case [i | (i, field) <- zip [0..] (params constructor), Surface.name field == fieldName] of
+            fieldIndex:_ -> Just fieldIndex
+            [] -> Nothing
+      | idx < Prelude.length (params constructor) = Just idx
+      | otherwise = Nothing
+
+matchConstructorResult :: [Name] -> Expr -> Expr -> Maybe [(Name, Expr)]
+matchConstructorResult variables patternTy actualTy =
+  fmap Map.toList (go Map.empty (strip patternTy) (strip actualTy))
+  where
+    variableSet = Set.fromList variables
+    go mapping (Id variable) actual
+      | Set.member variable variableSet =
+          case Map.lookup variable mapping of
+            Nothing -> Just (Map.insert variable actual mapping)
+            Just prior | prior == actual -> Just mapping
+            Just _ -> Nothing
+    go mapping (App patternHead patternArgs) (App actualHead actualArgs)
+      | Prelude.length patternArgs == Prelude.length actualArgs =
+          go mapping patternHead actualHead >>= \mapping' ->
+            foldPairs mapping' (Prelude.zip patternArgs actualArgs)
+    go mapping (ConTuple (ConsTag pn _) patternArgs) (ConTuple (ConsTag an _) actualArgs)
+      | pn == an && Prelude.length patternArgs == Prelude.length actualArgs =
+          foldPairs mapping (Prelude.zip patternArgs actualArgs)
+    go mapping (Id pn) (ConTuple (ConsTag an _) []) | pn == an = Just mapping
+    go mapping (ConTuple (ConsTag pn _) []) (Id an) | pn == an = Just mapping
+    go mapping patternExpr actualExpr
+      | patternExpr == actualExpr = Just mapping
+      | otherwise = Nothing
+
+    foldPairs mapping [] = Just mapping
+    foldPairs mapping ((patternExpr, actualExpr):rest) =
+      go mapping patternExpr actualExpr >>= \mapping' -> foldPairs mapping' rest
+    strip (Typed expr _) = strip expr
+    strip (LevelConstrained _ expr) = strip expr
+    strip expr = expr
 
 -- | Find a field type in constructors by name (if non-empty) or by index.
 findField :: Name -> Int -> [Lambda] -> Maybe Expr
@@ -1785,6 +2005,146 @@ resolveTelescopeFieldInfo fieldName requestedIndex base = go 0
     selects current mn
       | fieldName /= "" = mn == Just fieldName
       | otherwise = current == requestedIndex
+
+resolveRowFieldInfo :: Name -> Expr -> Maybe (Int, Expr)
+resolveRowFieldInfo requested = go 0
+  where
+    go index (RowExtend label fieldTy rest)
+      | requested == label = Just (index, fieldTy)
+      | otherwise = go (index + 1) rest
+    go _ _ = Nothing
+
+-- | Resolve a nominal existential declaration and instantiate any public type
+-- parameters. Hidden binders remain explicit until introduction/elimination.
+lookupExistentialType :: Environment -> Expr -> Maybe ([Var], Expr)
+lookupExistentialType cenv requestedTy = do
+  (typeName, typeArgs) <- typeHead requestedTy
+  SumType declaration <- Map.lookup typeName (types cenv)
+  Exists hidden payload <- pure (body declaration)
+  let publicParams = params declaration
+  if Prelude.length publicParams /= Prelude.length typeArgs
+    then Nothing
+    else
+      let publicSubst expr = Prelude.foldl
+            (\acc (param, arg) -> substTyVar (name param) arg acc)
+            expr
+            (Prelude.zip publicParams typeArgs)
+          hidden' = Prelude.map (\v -> v { typ = publicSubst (typ v) }) hidden
+      in Just (hidden', publicSubst payload)
+  where
+    typeHead (Id n) = Just (n, [])
+    typeHead (App (Id n) args) = Just (n, args)
+    typeHead (Typed ty _) = typeHead ty
+    typeHead (LevelConstrained _ ty) = typeHead ty
+    typeHead _ = Nothing
+
+resolveExistentialType :: Expr -> TC (Maybe ([Var], Expr))
+resolveExistentialType requestedTy =
+  withCompilerEnv (tcPure Nothing) (\cenv -> tcPure (lookupExistentialType cenv requestedTy))
+
+-- | Expand a nominal single-constructor product to its canonical ordered
+-- telescope. Public type arguments are substituted before dependent fields
+-- are checked left to right.
+lookupNominalProductFields :: Environment -> Expr -> Maybe [(Maybe Name, Expr)]
+lookupNominalProductFields cenv requestedTy = do
+  (typeName, typeArgs) <- typeHead requestedTy
+  SumType declaration <- Map.lookup typeName (types cenv)
+  Constructors [constructor] <- pure (body declaration)
+  let publicParams = params declaration
+  if Prelude.length publicParams /= Prelude.length typeArgs
+    then Nothing
+    else
+      let mapping = Prelude.zip (Prelude.map name publicParams) typeArgs
+          applyMapping expr = Prelude.foldl
+            (\acc (binder, argument) -> substTyVar binder argument acc)
+            expr mapping
+      in Just
+          [ (Just (name field), applyMapping (typ field))
+          | field <- params constructor
+          ]
+  where
+    typeHead (Id n) = Just (n, [])
+    typeHead (App (Id n) args) = Just (n, args)
+    typeHead (Typed ty _) = typeHead ty
+    typeHead (LevelConstrained _ ty) = typeHead ty
+    typeHead _ = Nothing
+
+resolveNominalProductFields :: Expr -> TC (Maybe [(Maybe Name, Expr)])
+resolveNominalProductFields requestedTy =
+  withCompilerEnv (tcPure Nothing) (\cenv -> tcPure (lookupNominalProductFields cenv requestedTy))
+
+-- | Create inference metavariables for hidden witnesses and substitute them
+-- through the payload type left-to-right. These witnesses are compile-time
+-- terms; the runtime package contains only the payload.
+instantiateExistentialPayload :: [Var] -> Expr -> TC (Expr, [Expr])
+instantiateExistentialPayload hidden payload = go [] hidden
+  where
+    applyMapping mapping expr = Prelude.foldl
+      (\acc (binder, witness) -> substTyVar binder witness acc) expr mapping
+    go mapping [] =
+      normalizeTypeExpr (applyMapping mapping payload) `tcBind` \payloadTy ->
+        tcPure (payloadTy, Prelude.map snd mapping)
+    go mapping (binder:rest) =
+      normalizeTypeExpr (applyMapping mapping (typ binder)) `tcBind` \kind ->
+        inferUniverse kind `tcBind` \_ ->
+          freshMeta `tcBind` \witness ->
+            go (mapping ++ [(name binder, witness)]) rest
+
+validateExistentialWitnesses :: [Expr] -> TC ()
+validateExistentialWitnesses witnesses =
+  tcMapM applySubst witnesses `tcBind` \resolved ->
+    let unresolved = Prelude.concatMap freeMetas resolved
+    in if Prelude.null unresolved
+       then tcPure ()
+       else tcWarnOrFail (OtherError
+         "ambiguous existential witness: payload does not determine every hidden type")
+
+checkExistentialIntroduction :: Expr -> [Var] -> Expr -> TC ()
+checkExistentialIntroduction expr hidden payload =
+  instantiateExistentialPayload hidden payload `tcBind` \(payloadTy, witnesses) ->
+    check expr payloadTy `tcBind` \_ -> validateExistentialWitnesses witnesses
+
+checkExistentialIntroductionElab :: Expr -> Expr -> [Var] -> Expr -> TC Expr
+checkExistentialIntroductionElab expr expectedTy hidden payload =
+  instantiateExistentialPayload hidden payload `tcBind` \(payloadTy, witnesses) ->
+    checkElab expr payloadTy `tcBind` \expr' ->
+      validateExistentialWitnesses witnesses `tcBind` \_ ->
+        tcMapM applySubst witnesses `tcBind` \resolvedWitnesses ->
+          tcPure (Typed (ExistentialPack resolvedWitnesses expr' expectedTy) expectedTy)
+
+-- | Skolemize a package for one lexical unpack scope. Multi-witness packages
+-- receive generated names after the source-visible first witness; all names
+-- participate in escape checking.
+prepareExistentialOpen :: Expr -> Name -> TC (Maybe (Expr, [(Name, Expr)], [Name]))
+prepareExistentialOpen packageTy sourceWitness =
+  resolveExistentialType packageTy `tcBind` \mInfo ->
+    case mInfo of
+      Nothing -> tcPure Nothing
+      Just ([], _) -> tcWarnOrFail (OtherError
+          "unpack requires a type with at least one hidden existential witness")
+        `tcBind` \_ -> tcPure Nothing
+      Just (hidden, payload) ->
+        tcGet `tcBind` \st ->
+          let generated = ["#$exists_" ++ show (nextMeta st + i) | i <- [1 .. Prelude.length hidden - 1]]
+              openNames = sourceWitness : generated
+              mapping = Prelude.zip (Prelude.map name hidden) (Prelude.map Id openNames)
+              applyMapping expr = Prelude.foldl
+                (\acc (binder, witness) -> substTyVar binder witness acc) expr mapping
+              kinds = Prelude.zipWith (\openName binder -> (openName, applyMapping (typ binder))) openNames hidden
+              payloadTy = applyMapping payload
+          in tcModify (\s -> s { nextMeta = nextMeta s + Prelude.length hidden }) `tcBind` \_ ->
+               normalizeTypeExpr payloadTy `tcBind` \payloadTy' ->
+                 tcPure (Just (payloadTy', kinds, openNames))
+
+checkExistentialEscape :: [Name] -> Expr -> TC Expr
+checkExistentialEscape skolems resultTy =
+  applySubst resultTy `tcBind` \resultTy' ->
+    let escaped = Set.toList (freeTermNamesSet resultTy' `Set.intersection` Set.fromList skolems)
+    in if Prelude.null escaped
+       then tcPure resultTy'
+       else tcWarnOrFail (OtherError
+          ("existential witness escapes unpack scope: " ++ intercalate ", " escaped))
+          `tcBind` \_ -> tcPure resultTy'
 
 -- | Synthesize/infer the type of an expression
 infer :: Expr -> TC Expr
@@ -1994,6 +2354,18 @@ infer (Telescope fields) = inferTelescopeUniverse fields (LConst 0)
               Just binder -> tcLocal (\env -> env { varTypes = Map.insert binder fieldTy' (varTypes env) }) next
               Nothing -> next
 
+-- Existential formation mirrors a telescope, except every binder is hidden
+-- from clients after the declaration boundary.
+infer (Exists binders payload) = inferExists binders (LConst 0)
+  where
+    inferExists [] level =
+      inferUniverse payload `tcBind` \payloadLevel -> tcPure (U (levelMax level payloadLevel))
+    inferExists (v:vs) level =
+      normalizeTypeExpr (typ v) `tcBind` \kind ->
+        inferUniverse kind `tcBind` \kindLevel ->
+          tcLocal (\env -> env { varTypes = Map.insert (name v) kind (varTypes env) })
+            (inferExists vs (levelMax level kindLevel))
+
 -- Binary Sigma remains an admissible mathematical view, but immediately
 -- delegates formation to the canonical two-field telescope.
 infer (Sigma mn a b) = infer (Telescope [(mn, a), (Nothing, b)])
@@ -2007,6 +2379,24 @@ infer (IfThenElse cond thenE elseE) =
 
 -- Let-in
 infer (LetIn binds bodyExpr) = inferLetBindsAndBody binds bodyExpr
+
+-- Existential elimination introduces a rigid witness and a payload binding for
+-- exactly the body scope, then rejects any result type that mentions it.
+infer (Unpack package witnessName payloadName bodyExpr) =
+  infer package `tcBind` \packageTy ->
+    prepareExistentialOpen packageTy witnessName `tcBind` \opened ->
+      case opened of
+        Nothing -> tcWarnOrFail (OtherError
+            ("cannot unpack non-existential type " ++ showTy packageTy))
+          `tcBind` \_ -> freshMeta
+        Just (payloadTy, witnessKinds, skolems) ->
+          let extend env = env { varTypes =
+                Map.insert payloadName payloadTy
+                  (Prelude.foldl (\m (n, kind) -> Map.insert n kind m)
+                    (varTypes env) witnessKinds) }
+          in tcLocal extend (infer bodyExpr) `tcBind` \resultTy ->
+               checkExistentialEscape skolems resultTy
+infer (ExistentialPack _ _ resultTy) = tcPure resultTy
 
 -- PropEq, Implies, Law
 infer (PropEq _ _) = tcPure (U (LConst 0))
@@ -2051,13 +2441,15 @@ infer (RecFieldAccess (fieldName, idx) e) =
           tcTry (resolveTelescopeField fieldName idx e fields) `tcBind` \result ->
             case result of
               Just ty -> tcPure ty
-              Nothing -> resolveConstructorField fieldName idx eTy'
+              Nothing -> resolveConstructorField fieldName idx e eTy'
         RowExtend _ _ _ ->
-          tcTry (rowExtract fieldName eTy') `tcBind` \result ->
-            case result of
-              Just (ty, _) -> tcPure ty
-              Nothing -> resolveConstructorField fieldName idx eTy'
-        _ -> resolveConstructorField fieldName idx eTy'
+          case resolveRowFieldInfo fieldName eTy' of
+            Just (_, ty) -> tcPure ty
+            Nothing -> tcTry (rowExtract fieldName eTy') `tcBind` \result ->
+              case result of
+                Just (ty, _) -> tcPure ty
+                Nothing -> resolveConstructorField fieldName idx e eTy'
+        _ -> resolveConstructorField fieldName idx e eTy'
 
 -- Array literal
 infer (ArrayLit []) = freshMeta `tcBind` \a -> tcPure (App (Id "Array") [a])
@@ -2110,21 +2502,23 @@ inferApp fTy [] = tcPure fTy
 -- not argTy — this matches OOP semantics where the function body sees only
 -- the declared parameter type, preserving 1:1 mapping to target platforms.
 inferApp (Pi (Just name) paramTy retTy) (arg:rest) =
-  infer arg `tcBind` \argTy ->
-    tcTry (tcWithContext "argument of dependent application" (definitionallyEqual argTy paramTy)) `tcBind` \unifyResult ->
-      let proceed acceptedTerm =
-            withCompilerEnv (tcPure (substTyVar name acceptedTerm retTy)) (\env ->
-              let retTy' = normalizeTy env (substTyVar name acceptedTerm retTy)
+  -- Dependent binders still require bidirectional argument checking. In
+  -- particular, a higher-rank lambda cannot synthesize its quantified type;
+  -- it must be checked against the Pi domain first.
+  tcTry (checkElab arg paramTy) `tcBind` \checkedResult ->
+    let stripAccepted (Typed e _) = stripAccepted e
+        stripAccepted e = e
+        proceed acceptedTerm =
+            withCompilerEnv (tcPure (substituteDependentTail (Just name) acceptedTerm retTy)) (\env ->
+              let retTy' = normalizeTy env (substituteDependentTail (Just name) acceptedTerm retTy)
               in tcPure retTy') `tcBind` \retTy'' ->
                 applySubst retTy'' `tcBind` \retTy''' ->
                    inferApp retTy''' rest
-      in case unifyResult of
-        Just _  -> proceed arg
-        Nothing ->
-          tcTry (subtype argTy paramTy) `tcBind` \subResult ->
-            case subResult of
-              Just _  -> proceed (SubtypeCoerce arg argTy paramTy)
-              Nothing -> tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed arg
+    in case checkedResult of
+      Just accepted -> proceed (stripAccepted accepted)
+      Nothing ->
+        infer arg `tcBind` \argTy ->
+          tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed arg
 -- Non-dependent arrow
 inferApp (Pi Nothing paramTy retTy) (arg:rest) =
   tcWithContext "argument of application" (check arg paramTy) `tcBind` \_ ->
@@ -2301,13 +2695,40 @@ typeHeadName _ = Nothing
 -- | Check that an expression has the expected type
 check :: Expr -> Expr -> TC ()
 
+-- Inline `match scrutinee | ...` is represented as an anonymous pattern-lambda
+-- application. Push the enclosing expected type through that representation so
+-- each GADT branch is checked under its own refinement instead of synthesizing
+-- incompatible sibling result types first.
+check (App (Function lam) [scrutinee]) expectedTy
+  | PatternMatches _ <- body lam =
+      checkMatchApplicationElab lam scrutinee expectedTy `tcBind` \_ -> tcPure ()
+
+-- Lambda checking is genuinely bidirectional. In particular, a lambda passed
+-- to a higher-rank parameter is checked under rigid quantified binders instead
+-- of first inventing unrelated metavariables.
+check (Function lam) expectedTy = checkLambdaAgainst lam expectedTy
+
+-- A checked package is already an existential introduction form. Rechecking
+-- an annotation must compare its abstract interface, not try to infer hidden
+-- witnesses from the package node as though it were the raw payload again.
+check (ExistentialPack _ _ resultTy) expectedTy =
+  definitionallyEqual resultTy expectedTy
+
 -- Telescope introduction is checked component-by-component so later field
 -- types can depend on the actual earlier component terms.
 check tuple@(NTuple fields) expectedTy =
   applySubst expectedTy `tcBind` \expectedTy' ->
     case expectedTy' of
       Telescope expectedFields -> checkTelescopeFields fields expectedFields
-      _ -> checkByInference tuple expectedTy'
+      row@(RowExtend _ _ _) ->
+        infer tuple `tcBind` \actualTy -> definitionallyEqual actualTy row
+      _ -> resolveNominalProductFields expectedTy' `tcBind` \mProduct ->
+        case mProduct of
+          Just expectedFields -> checkTelescopeFields fields expectedFields
+          Nothing -> resolveExistentialType expectedTy' `tcBind` \mExistential ->
+            case mExistential of
+              Just (hidden, payload) -> checkExistentialIntroduction tuple hidden payload
+              Nothing -> checkByInference tuple expectedTy'
 
 -- Pattern matches
 check (PatternMatches cases) expectedTy =
@@ -2338,7 +2759,19 @@ check expr expectedTy
       checkReflIndices lhs rhs
 
 -- Subsumption
-check expr expectedTy = checkByInference expr expectedTy
+check expr expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    resolveExistentialType expectedTy' `tcBind` \mExistential ->
+      case mExistential of
+        Just (hidden, payload) ->
+          -- An expression may already have the abstract package type (for
+          -- example, a function returning it). Only fall back to implicit
+          -- existential introduction when ordinary checking cannot accept it.
+          tcTry (checkByInference expr expectedTy') `tcBind` \accepted ->
+            case accepted of
+              Just _ -> tcPure ()
+              Nothing -> checkExistentialIntroduction expr hidden payload
+        Nothing -> checkByInference expr expectedTy'
 
 checkByInference :: Expr -> Expr -> TC ()
 checkByInference expr expectedTy =
@@ -2351,6 +2784,54 @@ checkByInference expr expectedTy =
             case subResult of
               Just _  -> tcPure ()
               Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy)
+
+checkLambdaAgainst :: Lambda -> Expr -> TC ()
+checkLambdaAgainst lam expectedTy =
+  checkLambdaElabAgainst lam expectedTy `tcBind` \_ -> tcPure ()
+
+checkLambdaElabAgainst :: Lambda -> Expr -> TC Expr
+checkLambdaElabAgainst lam expectedTy =
+  openExpectedForalls expectedTy `tcBind` \(valueTy, typeBindings) ->
+    let extendTypes env = env { varTypes = Prelude.foldl
+          (\m (n, kind) -> Map.insert n kind m) (varTypes env) typeBindings }
+    in tcLocal extendTypes (checkLambdaParams (params lam) valueTy) `tcBind`
+      \(typedParams, body', resultTy) ->
+        let lam' = lam { params = typedParams, body = body', lamType = resultTy }
+        in tcPure (Typed (Function lam') expectedTy)
+  where
+    checkLambdaParams [] resultTy =
+      checkElab (body lam) resultTy `tcBind` \body' -> tcPure ([], body', resultTy)
+    checkLambdaParams (v:vs) functionTy =
+      applySubst functionTy `tcBind` \functionTy' ->
+        case functionTy' of
+          Pi binder domain codomain ->
+            checkDeclaredParam v domain `tcBind` \_ ->
+              let codomain' = substituteDependentTail binder (Id (name v)) codomain
+                  extend env = env { varTypes = Map.insert (name v) domain (varTypes env) }
+                  typedParam = v { typ = domain }
+              in tcLocal extend (checkLambdaParams vs codomain') `tcBind`
+                   \(typedRest, body', resultTy) ->
+                     tcPure (typedParam : typedRest, body', resultTy)
+          _ -> tcWarnOrFail (ArityMismatch (Prelude.length (params lam))
+                 (Prelude.length (params lam) - Prelude.length (v:vs))) `tcBind` \_ ->
+                 freshMeta `tcBind` \resultTy -> tcPure (v:vs, body lam, resultTy)
+
+    checkDeclaredParam v domain
+      | typ v == UNDEFINED = tcPure ()
+      | otherwise = normalizeTypeExpr (typ v) `tcBind` \declared ->
+          definitionallyEqual declared domain
+
+openExpectedForalls :: Expr -> TC (Expr, [(Name, Expr)])
+openExpectedForalls = go []
+  where
+    go bindings (Pi (Just binder) kind bodyTy)
+      | isTypeLevelBinderType kind =
+          tcGet `tcBind` \st ->
+            let rigidName = "#$forall_" ++ show (nextMeta st)
+                bodyTy' = substTyVar binder (Id rigidName) bodyTy
+            in tcModify (\s -> s { nextMeta = nextMeta s + 1 }) `tcBind` \_ ->
+                 go (bindings ++ [(rigidName, kind)]) bodyTy'
+    go bindings ty = tcPure (ty, bindings)
 
 checkTelescopeFields :: [(Maybe Name, Expr)] -> [(Maybe Name, Expr)] -> TC ()
 checkTelescopeFields [] [] = tcPure ()
@@ -2372,11 +2853,18 @@ checkTelescopeLabel actual expected
       ++ maybe "an unnamed field" id expected ++ " but got " ++ maybe "an unnamed field" id actual)
 
 substituteTelescopeTail :: Maybe Name -> Expr -> [(Maybe Name, Expr)] -> [(Maybe Name, Expr)]
-substituteTelescopeTail Nothing _ rest = rest
-substituteTelescopeTail (Just binder) acceptedTerm rest =
-  case substTyVar binder acceptedTerm (Telescope rest) of
+substituteTelescopeTail binder acceptedTerm rest =
+  case substituteDependentTail binder acceptedTerm (Telescope rest) of
     Telescope rest' -> rest'
     _ -> rest
+
+-- | Open a dependent codomain or telescope tail with the accepted term. This
+-- is the checker-facing counterpart of the shared capture-avoiding binder
+-- implementation in 'substTyVar'.
+substituteDependentTail :: Maybe Name -> Expr -> Expr -> Expr
+substituteDependentTail Nothing _ tailExpr = tailExpr
+substituteDependentTail (Just binder) acceptedTerm tailExpr =
+  substTyVar binder acceptedTerm tailExpr
 
 -- ============================================================================
 -- Elaboration: TC produces Typed-wrapped AST
@@ -2502,6 +2990,25 @@ inferElab (IfThenElse cond thenE elseE) =
 -- Let-in
 inferElab (LetIn binds bodyExpr) = inferLetBindsElabAndBody binds bodyExpr
 
+inferElab (Unpack package witnessName payloadName bodyExpr) =
+  inferElab package `tcBind` \(package', packageTy) ->
+    prepareExistentialOpen packageTy witnessName `tcBind` \opened ->
+      case opened of
+        Nothing -> tcWarnOrFail (OtherError
+            ("cannot unpack non-existential type " ++ showTy packageTy))
+          `tcBind` \_ -> freshMeta `tcBind` \ty -> tcPure (package', ty)
+        Just (payloadTy, witnessKinds, skolems) ->
+          let extend env = env { varTypes =
+                Map.insert payloadName payloadTy
+                  (Prelude.foldl (\m (n, kind) -> Map.insert n kind m)
+                    (varTypes env) witnessKinds) }
+          in tcLocal extend (inferElab bodyExpr) `tcBind` \(body', resultTy) ->
+               checkExistentialEscape skolems resultTy `tcBind` \resultTy' ->
+                 tcPure (Typed (Unpack package' witnessName payloadName body') resultTy', resultTy')
+
+inferElab (ExistentialPack witnesses payload resultTy) =
+  tcPure (Typed (ExistentialPack witnesses payload resultTy) resultTy, resultTy)
+
 -- Field access
 inferElab (RecFieldAccess (fieldName, idx) e) =
   inferElab e `tcBind` \(e', eTy) ->
@@ -2511,13 +3018,15 @@ inferElab (RecFieldAccess (fieldName, idx) e) =
           tcTry (resolveTelescopeFieldInfo fieldName idx e fields) `tcBind` \result ->
             case result of
               Just fieldInfo -> tcPure fieldInfo
-              Nothing -> resolveConstructorField fieldName idx eTy' `tcBind` \ty -> tcPure (idx, ty)
+              Nothing -> resolveConstructorFieldInfo fieldName idx (stripAllTypedExpr e') eTy'
         RowExtend _ _ _ ->
-          tcTry (rowExtract fieldName eTy') `tcBind` \result ->
-            case result of
-              Just (ty, _) -> tcPure (idx, ty)
-              Nothing -> resolveConstructorField fieldName idx eTy' `tcBind` \ty -> tcPure (idx, ty)
-        _ -> resolveConstructorField fieldName idx eTy' `tcBind` \ty -> tcPure (idx, ty)) `tcBind` \(resolvedIndex, resTy) ->
+          case resolveRowFieldInfo fieldName eTy' of
+            Just fieldInfo -> tcPure fieldInfo
+            Nothing -> tcTry (rowExtract fieldName eTy') `tcBind` \result ->
+              case result of
+                Just (ty, _) -> tcPure (idx, ty)
+                Nothing -> resolveConstructorFieldInfo fieldName idx (stripAllTypedExpr e') eTy'
+        _ -> resolveConstructorFieldInfo fieldName idx (stripAllTypedExpr e') eTy') `tcBind` \(resolvedIndex, resTy) ->
         tcPure (Typed (RecFieldAccess (fieldName, resolvedIndex) e') resTy, resTy)
 
 -- Array literal
@@ -2605,6 +3114,7 @@ inferElab e@(Binding _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Pi _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Sigma _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Telescope _) = infer e `tcBind` \ty -> tcPure (e, ty)
+inferElab e@(Exists _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(RecordType _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(DeclBlock _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Action _) = infer e `tcBind` \ty -> tcPure (e, ty)
@@ -2615,13 +3125,35 @@ inferElab e = infer e `tcBind` \ty -> tcPure (e, ty)
 -- | Check an expression against an expected type and return the elaborated expression.
 checkElab :: Expr -> Expr -> TC Expr
 
+checkElab (App (Function lam) [scrutinee]) expectedTy
+  | PatternMatches _ <- body lam =
+      checkMatchApplicationElab lam scrutinee expectedTy
+
+checkElab (Function lam) expectedTy = checkLambdaElabAgainst lam expectedTy
+
+checkElab package@(ExistentialPack _ _ resultTy) expectedTy =
+  definitionallyEqual resultTy expectedTy `tcBind` \_ ->
+    tcPure (Typed package expectedTy)
+
 checkElab tuple@(NTuple fields) expectedTy =
   applySubst expectedTy `tcBind` \expectedTy' ->
     case expectedTy' of
       Telescope expectedFields ->
         checkTelescopeFieldsElab fields expectedFields `tcBind` \fields' ->
           tcPure (Typed (NTuple fields') expectedTy')
-      _ -> checkElabByInference tuple expectedTy'
+      row@(RowExtend _ _ _) ->
+        checkRowLiteralElab fields row `tcBind` \fields' ->
+          tcPure (Typed (NTuple fields') expectedTy')
+      _ -> resolveNominalProductFields expectedTy' `tcBind` \mProduct ->
+        case mProduct of
+          Just expectedFields ->
+            checkTelescopeFieldsElab fields expectedFields `tcBind` \fields' ->
+              tcPure (Typed (NTuple fields') expectedTy')
+          Nothing -> resolveExistentialType expectedTy' `tcBind` \mExistential ->
+            case mExistential of
+              Just (hidden, payload) ->
+                checkExistentialIntroductionElab tuple expectedTy' hidden payload
+              Nothing -> checkElabByInference tuple expectedTy'
 
 -- Pattern matches: check each case
 checkElab (PatternMatches cases) expectedTy =
@@ -2656,7 +3188,16 @@ checkElab refl expectedTy
         tcPure (Typed refl expectedTy)
 
 -- Subsumption fallback: infer then unify
-checkElab expr expectedTy = checkElabByInference expr expectedTy
+checkElab expr expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    resolveExistentialType expectedTy' `tcBind` \mExistential ->
+      case mExistential of
+        Just (hidden, payload) ->
+          tcTry (checkElabByInference expr expectedTy') `tcBind` \accepted ->
+            case accepted of
+              Just elaborated -> tcPure elaborated
+              Nothing -> checkExistentialIntroductionElab expr expectedTy' hidden payload
+        Nothing -> checkElabByInference expr expectedTy'
 
 checkElabByInference :: Expr -> Expr -> TC Expr
 checkElabByInference expr expectedTy =
@@ -2671,6 +3212,19 @@ checkElabByInference expr expectedTy =
               Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy) `tcBind` \_ ->
                 tcPure elab  -- keep untyped on error
 
+checkMatchApplicationElab :: Lambda -> Expr -> Expr -> TC Expr
+checkMatchApplicationElab lam scrutinee expectedTy =
+  inferElab scrutinee `tcBind` \(scrutinee', scrutineeTy) ->
+    case params lam of
+      [param] ->
+        let param' = param { typ = scrutineeTy }
+            lam' = lam { params = [param'], lamType = expectedTy }
+            functionTy = Pi Nothing scrutineeTy expectedTy
+        in checkLambdaElabAgainst lam' functionTy `tcBind` \function' ->
+             tcPure (Typed (App function' [scrutinee']) expectedTy)
+      ps -> tcWarnOrFail (ArityMismatch 1 (Prelude.length ps)) `tcBind` \_ ->
+        tcPure (Typed (App (Function lam) [scrutinee']) expectedTy)
+
 checkTelescopeFieldsElab :: [(Maybe Name, Expr)] -> [(Maybe Name, Expr)] -> TC [(Maybe Name, Expr)]
 checkTelescopeFieldsElab [] [] = tcPure []
 checkTelescopeFieldsElab actual expected
@@ -2680,10 +3234,48 @@ checkTelescopeFieldsElab actual expected
 checkTelescopeFieldsElab ((actualName, actualExpr):actualRest) ((expectedName, expectedTy):expectedRest) =
   checkTelescopeLabel actualName expectedName `tcBind` \_ ->
     checkElab actualExpr expectedTy `tcBind` \actualExpr' ->
-      let expectedRest' = substituteTelescopeTail expectedName actualExpr' expectedRest
+      let expectedRest' = substituteTelescopeTail expectedName
+            (stripElabAnnotation actualExpr') expectedRest
       in checkTelescopeFieldsElab actualRest expectedRest' `tcBind` \rest' ->
            tcPure ((actualName, actualExpr') : rest')
 checkTelescopeFieldsElab _ _ = tcPure []
+
+stripElabAnnotation :: Expr -> Expr
+stripElabAnnotation = stripAllTypedExpr
+
+-- Named row literals are reordered to the declaration's stable field order.
+-- Open-row extras follow the required prefix in their original source order.
+checkRowLiteralElab :: [(Maybe Name, Expr)] -> Expr -> TC [(Maybe Name, Expr)]
+checkRowLiteralElab actual expectedRow =
+  let required = knownRowFields expectedRow
+      requiredNames = Prelude.map fst required
+      actualNamed = [(label, expr) | (Just label, expr) <- actual]
+      duplicateNames = actualLabels \\ nub actualLabels
+      actualLabels = Prelude.map fst actualNamed
+      missing = Prelude.filter (`Prelude.notElem` actualLabels) requiredNames
+      extras = Prelude.filter (\(label, _) -> label `Prelude.notElem` requiredNames) actualNamed
+      isOpen = rowHasOpenTail expectedRow
+      reportProblems =
+        (if Prelude.null duplicateNames then tcPure ()
+         else tcWarnOrFail (OtherError ("duplicate row field(s): " ++ intercalate ", " duplicateNames))) `tcBind` \_ ->
+        (if Prelude.null missing then tcPure ()
+         else tcWarnOrFail (OtherError ("missing row field(s): " ++ intercalate ", " missing))) `tcBind` \_ ->
+        (if isOpen || Prelude.null extras then tcPure ()
+         else tcWarnOrFail (OtherError ("unknown row field(s): " ++ intercalate ", " (Prelude.map fst extras))))
+  in reportProblems `tcBind` \_ ->
+       tcMapM (\(label, fieldTy) ->
+          case Prelude.lookup label actualNamed of
+            Just expr -> checkElab expr fieldTy `tcBind` \expr' -> tcPure (Just label, expr')
+            Nothing -> tcPure (Just label, UNDEFINED)) required `tcBind` \required' ->
+         tcMapM (\(label, expr) ->
+           inferElab expr `tcBind` \(expr', _) -> tcPure (Just label, expr')) extras `tcBind` \extras' ->
+             tcPure (required' ++ extras')
+  where
+    knownRowFields (RowExtend label fieldTy rest) = (label, fieldTy) : knownRowFields rest
+    knownRowFields _ = []
+    rowHasOpenTail (RowExtend _ _ rest) = rowHasOpenTail rest
+    rowHasOpenTail RowEmpty = False
+    rowHasOpenTail _ = True
 
 -- | Apply a function type to arguments, producing elaborated output.
 -- Takes elaborated f, its type, and raw args.
@@ -2721,25 +3313,20 @@ inferAppElab f' fTy args =
     -- Dependent Pi: substitute the accepted elaborated term. Nominal
     -- subsumption is explicit, and that coercion term enters the codomain.
     goApp (Pi (Just pname) paramTy retTy) (arg:rest) acc =
-      inferElab arg `tcBind` \(arg', argTy) ->
-        tcTry (tcWithContext "argument of dependent application" (definitionallyEqual argTy paramTy)) `tcBind` \unifyResult ->
-          let rawArg = stripOuterType arg'
-              proceed acceptedArg acceptedTerm =
-                withCompilerEnv (tcPure (substTyVar pname acceptedTerm retTy)) (\env ->
-                  let retTy' = normalizeTy env (substTyVar pname acceptedTerm retTy)
+      tcTry (tcWithContext "argument of dependent application"
+        (checkElab arg paramTy)) `tcBind` \checkedResult ->
+        let proceed acceptedArg acceptedTerm =
+                withCompilerEnv (tcPure (substituteDependentTail (Just pname) acceptedTerm retTy)) (\env ->
+                  let retTy' = normalizeTy env (substituteDependentTail (Just pname) acceptedTerm retTy)
                   in tcPure retTy') `tcBind` \retTy'' ->
                     applySubst retTy'' `tcBind` \retTy''' ->
                       goApp retTy''' rest (acceptedArg:acc)
-          in case unifyResult of
-            Just _  -> proceed arg' rawArg
-            Nothing ->
-              tcTry (subtype argTy paramTy) `tcBind` \subResult ->
-                case subResult of
-                  Just _  ->
-                    let coercedTerm = SubtypeCoerce rawArg argTy paramTy
-                        coercedArg = Typed (SubtypeCoerce arg' argTy paramTy) paramTy
-                    in proceed coercedArg coercedTerm
-                  Nothing -> tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed arg' rawArg
+        in case checkedResult of
+          Just acceptedArg -> proceed acceptedArg (stripOuterType acceptedArg)
+          Nothing ->
+            inferElab arg `tcBind` \(arg', argTy) ->
+              tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ ->
+                proceed arg' (stripOuterType arg')
     -- Unknown function type: create fresh vars
     goApp (Meta v) remaining acc =
       tcMapM inferElab remaining `tcBind` \pairs ->
@@ -2950,6 +3537,15 @@ zonkExpr (LetIn binds bodyExpr) =
   tcMapM (\(v, e) -> zonkExpr e `tcBind` \e' -> tcPure (v, e')) binds `tcBind` \binds' ->
     zonkExpr bodyExpr `tcBind` \body' ->
       tcPure (LetIn binds' body')
+zonkExpr (Unpack package witness payload bodyExpr) =
+  zonkExpr package `tcBind` \package' ->
+    zonkExpr bodyExpr `tcBind` \body' ->
+      tcPure (Unpack package' witness payload body')
+zonkExpr (ExistentialPack witnesses payload resultTy) =
+  tcMapM zonk witnesses `tcBind` \witnesses' ->
+    zonkExpr payload `tcBind` \payload' ->
+      zonk resultTy `tcBind` \resultTy' ->
+        tcPure (ExistentialPack witnesses' payload' resultTy')
 zonkExpr (IfThenElse c t e) =
   zonkExpr c `tcBind` \c' ->
     zonkExpr t `tcBind` \t' ->
@@ -3076,6 +3672,44 @@ checkTopLevelElab (Instance structName mTag targs impls reqs) =
       _ -> tcPure []
     ) impls `tcBind` \results ->
       tcPure (Prelude.concat results)
+
+checkTopLevelElab classDecl@(ClassDecl classLam cinfo) =
+  checkTopLevel classDecl `tcBind` \_ ->
+    let className = lamName classLam
+        methods = case body classLam of
+          DeclBlock exs -> [lam | Function lam <- exs]
+          _ -> []
+        isStatic methodName =
+          Prelude.lookup methodName (classMethodMods cinfo) == Just MStatic
+        implementationName methodName
+          | isStatic methodName = staticMethodImplementationName className methodName
+          | otherwise = methodImplementationName className methodName
+        methodEnv env = env { varTypes =
+          case classParent cinfo of
+            Just (parentName, _) -> Map.insert "super" (Id parentName)
+                (Map.insert "self" (Id className) (varTypes env))
+            Nothing -> Map.insert "self" (Id className) (varTypes env) }
+        elaborateMethod methodLam = tcLocal methodEnv $
+          inferLambdaElab methodLam `tcBind` \(elabExpr, _) ->
+            resolveConstraints `tcBind` \_ ->
+              case elabExpr of
+                Function elabLam ->
+                  generalizeLambdaMetas elabLam `tcBind` \genLam ->
+                    zonkExpr (body genLam) `tcBind` \zonkedBody ->
+                      tcMapM (\v -> zonk (typ v) `tcBind` \t ->
+                          tcPure (v { typ = t })) (params genLam) `tcBind` \zonkedParams ->
+                        zonk (lamType genLam) `tcBind` \zonkedRetTy ->
+                          let compilerName = implementationName (lamName methodLam)
+                              finalLam = genLam
+                                { lamName = compilerName
+                                , body = zonkedBody
+                                , params = zonkedParams
+                                , lamType = zonkedRetTy
+                                }
+                          in tcPure (compilerName, finalLam)
+                _ -> tcFail (OtherError $ "class method '" ++ lamName methodLam
+                    ++ "' did not elaborate to a function")
+    in tcMapM elaborateMethod methods
 
 -- For non-function top-level exprs, delegate to existing checkTopLevel
 checkTopLevelElab expr = checkTopLevel expr `tcBind` \_ -> tcPure []
@@ -3359,6 +3993,10 @@ resolveMetasInExpr subst = resolveDeep
         }
     resolveDeep (LetIn binds bodyExpr) =
         LetIn (Prelude.map (\(v, e) -> (v { typ = resolveType (typ v) }, resolveDeep e)) binds) (resolveDeep bodyExpr)
+    resolveDeep (Unpack package witness payload bodyExpr) =
+        Unpack (resolveDeep package) witness payload (resolveDeep bodyExpr)
+    resolveDeep (ExistentialPack witnesses payload resultTy) =
+        ExistentialPack (Prelude.map resolveType witnesses) (resolveDeep payload) (resolveType resultTy)
     resolveDeep (App f args) = App (resolveDeep f) (Prelude.map resolveDeep args)
     resolveDeep (CaseOf cv ex si) =
         CaseOf (Prelude.map (\v -> v { typ = resolveType (typ v), val = resolveDeep (val v) }) cv)
@@ -3402,6 +4040,88 @@ toStageRBinder v =
   let origin = rootOrigin SourceInteractive
       bid = mkSemanticId BinderIdentity Nothing SourceInteractive (name v) 0
   in ElabBinder bid (name v) (typ v) (binderInfoFromVar v) origin
+
+toStageRField :: Int -> Maybe Name -> Expr -> ElabExpr -> ElabField
+toStageRField index label fieldTy valueR =
+  let fieldName = maybe ("__field_" ++ show index) id label
+      origin = rootOrigin SourceInteractive
+      fieldId = mkSemanticId BinderIdentity Nothing SourceInteractive fieldName index
+      binder = ElabBinder fieldId fieldName fieldTy
+        (binderInfoFromVar (Var fieldName fieldTy UNDEFINED)) origin
+  in ElabField binder valueR
+
+toStageRArg :: Environment -> HashMap Name SemanticWitness -> Int -> Expr -> ElabArg
+toStageRArg env wmap index arg =
+  let argTy = case arg of
+        Typed _ ty -> ty
+        _ -> UNDEFINED
+      argName = "__arg_" ++ show index
+      field = toStageRField index (Just argName) argTy (toStageRExpr env wmap arg)
+  in ElabArg (elabFieldValue field) (elabFieldBinder field)
+
+toStageRArgs :: Environment -> HashMap Name SemanticWitness -> [Expr]
+             -> ([ElabArg], TelescopeLayout)
+toStageRArgs env wmap args =
+  let elaborated = [toStageRArg env wmap i arg | (i, arg) <- zip [0..] args]
+  in (elaborated, mkTelescopeLayout (Prelude.map elabArgBinder elaborated))
+
+tupleFieldTypes :: Environment -> Expr -> [(Maybe Name, Expr)]
+tupleFieldTypes _ (Telescope fields) = fields
+tupleFieldTypes env (RowExtend label fieldTy rest) =
+  (Just label, fieldTy) : tupleFieldTypes env rest
+tupleFieldTypes env (Typed ty _) = tupleFieldTypes env ty
+tupleFieldTypes env (LevelConstrained _ ty) = tupleFieldTypes env ty
+tupleFieldTypes env nominalTy = Maybe.fromMaybe [] (lookupNominalProductFields env nominalTy)
+
+toStageRTuple :: Environment -> HashMap Name SemanticWitness
+              -> [(Maybe Name, Expr)] -> Expr -> ElabExpr
+toStageRTuple env wmap fields tupleTy =
+  let expected = tupleFieldTypes env tupleTy
+      fieldAt index sourceLabel value =
+        let (label, fieldTy) = case drop index expected of
+              ((expectedLabel, expectedTy):_) ->
+                (case sourceLabel of Nothing -> expectedLabel; _ -> sourceLabel, expectedTy)
+              [] -> (sourceLabel, case value of Typed _ ty -> ty; _ -> UNDEFINED)
+        in toStageRField index label fieldTy (toStageRExpr env wmap value)
+      elaborated = [fieldAt i label value | (i, (label, value)) <- zip [0..] fields]
+  in ETuple elaborated (mkTelescopeLayout (Prelude.map elabFieldBinder elaborated)) tupleTy
+
+toStageRConstructor :: Environment -> HashMap Name SemanticWitness
+                    -> ConsTag -> [Expr] -> Expr -> ElabExpr
+toStageRConstructor env wmap tag args resultTy =
+  let constructorName = case tag of ConsTag n _ -> n
+      declaredParams = case lookupConstructor constructorName env of
+        Just (constructor, _) -> params constructor
+        Nothing -> []
+      fieldAt index arg =
+        let declared = case drop index declaredParams of
+              (v:_) -> v
+              [] -> Var ("__field_" ++ show index)
+                    (case arg of Typed _ ty -> ty; _ -> UNDEFINED) UNDEFINED
+        in toStageRField index (Just (name declared)) (typ declared)
+             (toStageRExpr env wmap arg)
+      elaborated = [fieldAt i arg | (i, arg) <- zip [0..] args]
+  in EConstructor tag elaborated
+       (mkTelescopeLayout (Prelude.map elabFieldBinder elaborated)) resultTy
+
+existentialStageBinders :: Environment -> Expr -> [ElabBinder]
+existentialStageBinders env existentialTy =
+  case lookupExistentialType env existentialTy of
+    Just (hidden, _) -> Prelude.map toStageRBinder hidden
+    Nothing -> []
+
+payloadStageBinders :: Expr -> ElabExpr -> [ElabBinder]
+payloadStageBinders payloadTy payloadR =
+  case payloadR of
+    EAnn inner _ -> payloadStageBinders payloadTy inner
+    ETuple fields _ _ -> Prelude.map elabFieldBinder fields
+    _ -> [elabFieldBinder (toStageRField 0 (Just "__payload") payloadTy payloadR)]
+
+existentialPayloadType :: Environment -> Expr -> Expr
+existentialPayloadType env existentialTy =
+  case lookupExistentialType env existentialTy of
+    Just (_, payloadTy) -> payloadTy
+    Nothing -> UNDEFINED
 
 -- | Enrich a SemanticCall obligation's type args by resolving type variables
 -- against concrete argument types and the known return type.
@@ -3456,7 +4176,7 @@ toStageRExpr env wmap expr = case expr of
       -- arg types and the known return type.
       App f args ->
         let headR = toStageRExpr env wmap f
-            argRs = Prelude.map (\a -> ElabArg (toStageRExpr env wmap a) defaultExplicitBinderInfo) args
+            (argRs, argLayout) = toStageRArgs env wmap args
             -- A witness selected for another call to the same method is not
             -- valid evidence here. Keep call-site intent and resolve semantic
             -- obligations from this call's argument and return types.
@@ -3465,18 +4185,20 @@ toStageRExpr env wmap expr = case expr of
             callKind = enrichCallKindTypeArgs env callKind0 args ty
             callOrigin = rootOrigin SourceInteractive
             callId = mkSemanticId CallSiteIdentity Nothing SourceInteractive (show expr) 0
-        in ECall callId callOrigin callKind headR argRs ty  -- ty instead of UNDEFINED
+        in ECall callId callOrigin callKind headR argRs argLayout ty
       RecFieldAccess fa base -> EAnn (EProject fa (toStageRExpr env wmap base) ty) ty
       SubtypeCoerce e fromTy toTy ->
         EAnn (ECoerce (toStageRExpr env wmap e) fromTy toTy) ty
       IfThenElse c t f -> EAnn (EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) ty) ty
       CaseOf pats bodyExpr _ -> EAnn (ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] ty) ty
       ExpandedCase checks bodyExpr _ -> EAnn (ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] ty) ty
+      NTuple fields -> EAnn (toStageRTuple env wmap fields ty) ty
+      ConTuple tag args -> EAnn (toStageRConstructor env wmap tag args ty) ty
       _ -> EAnn (toStageRExpr env wmap e) ty
   Id n -> EGlobal (globalRef n)
   Lit (LList es) -> EList (Prelude.map (toStageRExpr env wmap) es)
   Lit (LVec es) -> EVector (Prelude.map (toStageRExpr env wmap) es)
-  Lit (LNTuple fields) -> ETuple (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) fields) UNDEFINED
+  Lit (LNTuple fields) -> toStageRTuple env wmap fields UNDEFINED
   Lit l -> ELit l
   Binding v -> EBinding v (toStageRExpr env wmap (val v))
   Function lam ->
@@ -3489,14 +4211,31 @@ toStageRExpr env wmap expr = case expr of
     in EAction binders bodyR (lamType lam)
   LetIn binds bodyExpr ->
     ELet [ (toStageRBinder v, toStageRExpr env wmap rhs) | (v, rhs) <- binds ] (toStageRExpr env wmap bodyExpr)
+  ExistentialPack witnesses payload resultTy ->
+    let hidden = existentialStageBinders env resultTy
+        payloadR = toStageRExpr env wmap payload
+        payloadBinders = payloadStageBinders (existentialPayloadType env resultTy) payloadR
+        layout = mkTelescopeLayout (hidden ++ payloadBinders)
+    in EExistentialPack witnesses hidden payloadR layout resultTy
+  Unpack package witnessName payloadName bodyExpr ->
+    let packageTy = case package of Typed _ ty -> ty; _ -> UNDEFINED
+        hidden0 = existentialStageBinders env packageTy
+        hidden = case hidden0 of
+          [] -> []
+          first:rest -> first { elabBinderName = witnessName } : rest
+        payloadBinder = elabFieldBinder (toStageRField 0 (Just payloadName)
+          (existentialPayloadType env packageTy) (EMarker UndefinedMarker))
+        layout = mkTelescopeLayout (hidden ++ [payloadBinder])
+    in EExistentialUnpack hidden payloadBinder
+         (toStageRExpr env wmap package) (toStageRExpr env wmap bodyExpr) layout UNDEFINED
   App f args ->
     let headR = toStageRExpr env wmap f
-        argRs = Prelude.map (\a -> ElabArg (toStageRExpr env wmap a) defaultExplicitBinderInfo) args
+        (argRs, argLayout) = toStageRArgs env wmap args
         retTy = UNDEFINED
         callKind = callKindForExpr env Nothing f args UNDEFINED
         callOrigin = rootOrigin SourceInteractive
         callId = mkSemanticId CallSiteIdentity Nothing SourceInteractive (show expr) 0
-    in ECall callId callOrigin callKind headR argRs retTy
+    in ECall callId callOrigin callKind headR argRs argLayout retTy
   RecFieldAccess fa e -> EProject fa (toStageRExpr env wmap e) UNDEFINED
   CaseOf pats bodyExpr _ -> ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] UNDEFINED
   ExpandedCase checks bodyExpr _ -> ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] UNDEFINED
@@ -3509,8 +4248,8 @@ toStageRExpr env wmap expr = case expr of
   IfThenElse c t f -> EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) UNDEFINED
   PatternGuard check e -> EPatternGuard check (toStageRExpr env wmap e)
   ArrayLit es -> EArray (Prelude.map (toStageRExpr env wmap) es) UNDEFINED
-  NTuple fields -> ETuple (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) fields) UNDEFINED
-  ConTuple tag es -> EConstructor tag (Prelude.map (toStageRExpr env wmap) es) UNDEFINED
+  NTuple fields -> toStageRTuple env wmap fields UNDEFINED
+  ConTuple tag es -> toStageRConstructor env wmap tag es UNDEFINED
   Statements es -> ESequence (Prelude.map (toStageRExpr env wmap) es)
   UnaryOp op e -> EUnary op (toStageRExpr env wmap e) UNDEFINED
   BinaryOp op l r -> EBinary op (toStageRExpr env wmap l) (toStageRExpr env wmap r) UNDEFINED
@@ -3531,10 +4270,10 @@ toStageRExpr env wmap expr = case expr of
   TargetSwitch branches ->
     ETargetSwitch (Prelude.map (\(target, e) -> (target, toStageRExpr env wmap e)) branches) UNDEFINED
   OverrideApp f overrides args ->
-    EOverrideCall (toStageRExpr env wmap f)
-      (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) overrides)
-      (Prelude.map (\e -> ElabArg (toStageRExpr env wmap e) defaultExplicitBinderInfo) args)
-      UNDEFINED
+    let (argRs, argLayout) = toStageRArgs env wmap args
+    in EOverrideCall (toStageRExpr env wmap f)
+         (Prelude.map (\(mn, e) -> (mn, toStageRExpr env wmap e)) overrides)
+         argRs argLayout UNDEFINED
   ERROR msg -> EError msg
   UNDEFINED -> EMarker UndefinedMarker
   Intrinsic -> EMarker IntrinsicMarker
@@ -3620,16 +4359,37 @@ scopeStageR owner origin initialLocals = go initialLocals []
           (go locals (child (child path i) (Prelude.length (elabAltChecks alt))) (elabAltBody alt))
         | (i, alt) <- zip [0..] alts] ty
       EPatternGuard check e -> EPatternGuard check (go locals (child path 0) e)
-      ECall _ _ kind f args ty -> ECall (at path CallSiteIdentity "call") origin kind
-          (go locals (child path 0) f)
-          [a { elabArgExpr = go locals (child path (i + 1)) (elabArgExpr a) }
-            | (i, a) <- zip [0..] args] ty
+      ECall _ _ kind f args _ ty ->
+        let args' = scopeArgs locals (child path 1) args
+        in ECall (at path CallSiteIdentity "call") origin kind
+             (go locals (child path 0) f) args'
+             (mkTelescopeLayout (Prelude.map elabArgBinder args')) ty
       EArray es ty -> EArray (goList locals path es) ty
       EList es -> EList (goList locals path es)
       EVector es -> EVector (goList locals path es)
-      ETuple fields ty -> ETuple
-          [(mn, go locals (child path i) e) | (i, (mn, e)) <- zip [0..] fields] ty
-      EConstructor tag es ty -> EConstructor tag (goList locals path es) ty
+      ETuple fields _ ty ->
+        let fields' = scopeFields locals path fields
+        in ETuple fields' (mkTelescopeLayout (Prelude.map elabFieldBinder fields')) ty
+      EConstructor tag fields _ ty ->
+        let fields' = scopeFields locals path fields
+        in EConstructor tag fields' (mkTelescopeLayout (Prelude.map elabFieldBinder fields')) ty
+      EExistentialPack witnesses hidden payload _ ty ->
+        let (hidden', hiddenLocals) = scopedBinders locals path hidden
+            payload' = go hiddenLocals (child path (Prelude.length hidden)) payload
+            payloadBinders = payloadStageBinders UNDEFINED payload'
+        in EExistentialPack witnesses hidden' payload'
+             (mkTelescopeLayout (hidden' ++ payloadBinders)) ty
+      EExistentialUnpack hidden payloadBinder package bodyExpr _ ty ->
+        let package' = go locals (child path 0) package
+            (hidden', hiddenLocals) = scopedBinders locals (child path 1) hidden
+            (payloadBinders, bodyLocals) = scopedBinders hiddenLocals
+                (child path (Prelude.length hidden + 1)) [payloadBinder]
+            payloadBinder' = case payloadBinders of
+              [binder] -> binder
+              _ -> payloadBinder
+            body' = go bodyLocals (child path (Prelude.length hidden + 2)) bodyExpr
+        in EExistentialUnpack hidden' payloadBinder' package' body'
+             (mkTelescopeLayout (hidden' ++ [payloadBinder'])) ty
       ESequence es -> ESequence (goList locals path es)
       EBinding v e -> EBinding v (go locals (child path 0) e)
       EUnary op e ty -> EUnary op (go locals (child path 0) e) ty
@@ -3645,11 +4405,12 @@ scopeStageR owner origin initialLocals = go initialLocals []
           [goStmt locals (child path i) stmt | (i, stmt) <- zip [0..] stmts] ty
       ETargetSwitch branches ty -> ETargetSwitch
           [(target, go locals (child path i) e) | (i, (target, e)) <- zip [0..] branches] ty
-      EOverrideCall f overrides args ty -> EOverrideCall
-          (go locals (child path 0) f)
-          [(mn, go locals (child path (i + 1)) e) | (i, (mn, e)) <- zip [0..] overrides]
-          [a { elabArgExpr = go locals (child path (i + Prelude.length overrides + 1)) (elabArgExpr a) }
-            | (i, a) <- zip [0..] args] ty
+      EOverrideCall f overrides args _ ty ->
+        let args' = scopeArgs locals (child path (Prelude.length overrides + 1)) args
+        in EOverrideCall
+             (go locals (child path 0) f)
+             [(mn, go locals (child path (i + 1)) e) | (i, (mn, e)) <- zip [0..] overrides]
+             args' (mkTelescopeLayout (Prelude.map elabArgBinder args')) ty
       EError msg -> EError msg
       EDeclaration e -> EDeclaration e
       EMarker marker -> EMarker marker
@@ -3657,6 +4418,23 @@ scopeStageR owner origin initialLocals = go initialLocals []
     goList locals path es = [go locals (child path i) e | (i, e) <- zip [0..] es]
     goFields locals path fields =
       [(n, go locals (child path i) e) | (i, (n, e)) <- zip [0..] fields]
+    scopeFields locals path fields =
+      [ let binder = elabFieldBinder field
+            bid = at (child path i) BinderIdentity (elabBinderName binder)
+            binder' = binder { elabBinderId = bid, elabBinderOrigin = childOrigin origin owner }
+        in ElabField binder' (go locals (child path i) (elabFieldValue field))
+      | (i, field) <- zip [0..] fields
+      ]
+    scopeArgs locals path args =
+      [ let binder = elabArgBinder arg
+            bid = at (child path i) BinderIdentity (elabBinderName binder)
+            binder' = binder { elabBinderId = bid, elabBinderOrigin = childOrigin origin owner }
+        in arg
+          { elabArgExpr = go locals (child path i) (elabArgExpr arg)
+          , elabArgBinder = binder'
+          }
+      | (i, arg) <- zip [0..] args
+      ]
     goStmt locals path (EActionBind n e) = EActionBind n (go locals path e)
     goStmt locals path (EActionLet n e) = EActionLet n (go locals path e)
     goStmt locals path (EActionExpr e) = EActionExpr (go locals path e)
@@ -3935,6 +4713,7 @@ checkTopLevel (SumType lam) =
             tcTry (normalizeTypeExpr tp) `tcBind` \_ -> tcPure ()
           ) (params cLam)
         ) constrs
+      existential@(Exists _ _) -> infer existential `tcBind` \_ -> tcPure ()
       _ -> tcPure ()
 
 checkTopLevel (Structure lam _si) =
@@ -4168,10 +4947,19 @@ mkTCLogPayload si err =
 -- Phase 4: uses zonkRemaining to show resolved types instead of raw metas.
 showTCError :: TCError -> String
 showTCError (Mismatch t1 t2) =
-    let hint = mismatchHint t1 t2
+    let expectedText = showTyZonked t1
+        actualText = showTyZonked t2
+        hiddenDifference
+          | expectedText == actualText && t1 /= t2 =
+              "\n    Compiler detail: the displayed types have different internal forms: "
+                ++ take 240 (show t1) ++ " versus " ++ take 240 (show t2)
+          | otherwise = ""
+        hint = mismatchHint t1 t2
     in case hint of
-      "" -> "[TC] Type mismatch: expected " ++ showTyZonked t1 ++ " but got " ++ showTyZonked t2
-      _  -> "[TC] Type mismatch: expected " ++ showTyZonked t1 ++ " but got " ++ showTyZonked t2
+      "" -> "[TC] Type mismatch: expected " ++ expectedText ++ " but got " ++ actualText
+              ++ hiddenDifference
+      _  -> "[TC] Type mismatch: expected " ++ expectedText ++ " but got " ++ actualText
+             ++ hiddenDifference
              ++ "\n    " ++ hint
 showTCError (OccursCheck v t) = "[TC] Infinite type: ?" ++ show v ++ " occurs in " ++ showTyZonked t
     ++ "\n    Hint: This usually means a recursive type needs an explicit annotation"
@@ -4249,6 +5037,11 @@ showTy (Pi Nothing a b) = showTyArg a ++ " -> " ++ showTy b
 showTy (Pi (Just n) a b) = "(" ++ n ++ ":" ++ showTy a ++ ") -> " ++ showTy b
 showTy (Sigma Nothing a b) = "(" ++ showTy a ++ ", " ++ showTy b ++ ")"
 showTy (Sigma (Just n) a b) = "(" ++ n ++ ":" ++ showTy a ++ " * " ++ showTy b ++ ")"
+showTy (Exists binders payload) = "exists "
+  ++ concatMap (\v -> "(" ++ name v ++ ":" ++ showTy (typ v) ++ ")") binders
+  ++ ". " ++ showTy payload
+showTy (RecFieldAccess (fieldName, index) base) =
+  showTy base ++ "." ++ if fieldName == "" then show index else fieldName
 showTy (Telescope []) = "{}"
 showTy (Telescope [(Nothing, fieldTy)]) = "{" ++ showTy fieldTy ++ "}"
 showTy (Telescope [(Just n, fieldTy)]) = "{" ++ n ++ ":" ++ showTy fieldTy ++ "}"
@@ -4299,6 +5092,16 @@ showExprBrief = go 3
     go d (Pi (Just n) a b) = "(" ++ n ++ ":" ++ go (d-1) a ++ ") -> " ++ go (d-1) b
     go d (Sigma Nothing a b) = go (d-1) a ++ " * " ++ go (d-1) b
     go d (Sigma (Just n) a b) = "(" ++ n ++ ":" ++ go (d-1) a ++ ") * " ++ go (d-1) b
+    go d (Exists binders payload) = "exists "
+      ++ concatMap (\v -> "(" ++ name v ++ ":" ++ go (d-1) (typ v) ++ ")") binders
+      ++ ". " ++ go (d-1) payload
+    go d (RecFieldAccess (fieldName, index) base) =
+      go (d-1) base ++ "." ++ if fieldName == "" then show index else fieldName
+    go d (Unpack package witness payload bodyExpr) =
+      "unpack " ++ go (d-1) package ++ " as (" ++ witness ++ ", " ++ payload
+      ++ ") in " ++ go (d-1) bodyExpr
+    go d (ExistentialPack _ payload resultTy) =
+      "pack " ++ go (d-1) payload ++ " : " ++ go (d-1) resultTy
     go _ (Telescope []) = "{}"
     go d (Telescope [(Nothing, fieldTy)]) = "{" ++ go (d-1) fieldTy ++ "}"
     go d (Telescope [(Just n, fieldTy)]) = "{" ++ n ++ ":" ++ go (d-1) fieldTy ++ "}"

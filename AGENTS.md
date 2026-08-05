@@ -16,7 +16,8 @@ library abstractions, targets, editor support, or public website copy, read
 2. `doc/LanguageDesign.md` owns core semantics.
 3. `doc/TargetDesign.md` owns compilation/execution targets and placement.
 4. Focused documents refine those contracts without overriding them.
-5. `doc/ImplementationPlan.md` alone owns current status and phase ordering.
+5. `doc/ImplementationPlan.md` alone owns current status, reference-target and
+   acceptance-gate policy, and phase ordering.
 
 Compiler diagnostics, events, source provenance, output formats, and pass
 registration are governed by `doc/DiagnosticDesign.md`. Every new compiler pass
@@ -57,9 +58,19 @@ Once in the REPL: `:load <file>`, `:list types`, `:list functions`, `:env`, `:al
 
 ## Testing
 
+### Reference target policy
+
+LLVM native is the sole reference implementation and the only execution target
+used by routine acceptance, correctness, AWFY, and performance gates. Front-end
+checks remain authoritative for parsing, typing, elaboration, diagnostics, and
+negative programs. The bytecode VM is retained as legacy/debugging code only:
+do not run bytecode conformance, parity, AWFY, or benchmark workloads unless the
+user explicitly requests bytecode work. Passing bytecode tests is not evidence
+that a language feature is complete.
+
 ### Primary surface-language acceptance gate
 ```bash
-./tests/run_conformance.sh              # Full front end + bytecode + LLVM gate
+./tests/run_conformance.sh              # Full front end + LLVM native gate
 ./tests/run_conformance.sh --require-complete  # Fail while any specified gap remains
 ```
 
@@ -72,7 +83,7 @@ diagnostic, and backend report to
 
 ### Unit tests (Haskell hspec)
 ```bash
-stack test                     # TC, parser, pipeline, bytecode, and LLVM tests
+stack test                     # Compiler unit suite; native remains the reference target
 ```
 
 ### Compiler diagnostics acceptance
@@ -91,7 +102,8 @@ Haskell unit tests do not substitute for source-language acceptance tests.
   features, edge cases, and higher-order/dependent use where relevant.
 - Put phase-local runnable programs in `tests/programs/` and comprehensive
   catalog programs in `tests/conformance/programs/`; give each a `run_all` and
-  execute it through every backend that claims support.
+  execute it through LLVM native. Add other target rows only after that target
+  is explicitly promoted to reference status.
 - Put catalog invalid programs in `tests/conformance/negative/` (or reusable
   compiler negatives in `tests/programs/neg/`) and assert rejection for the
   intended reason and stage.
@@ -104,33 +116,29 @@ Haskell unit tests do not substitute for source-language acceptance tests.
   independent cases per family. Keep phase counts in
   `tests/run_phase_programs.sh` and suite-level policy in `tests/manifest.json`.
 - A phase or surface feature is not complete until these source programs pass
-  the real parser, checker, elaborator, lowering pipeline, and supported targets.
+  the real parser, checker, elaborator, lowering pipeline, and LLVM native.
 
-### Multi-backend correctness test
+### Native correctness test
 ```bash
-./tests/run_backends.sh        # Runs BCTest_Core.tl on both backends
-                                # Current status is tracked in doc/ImplementationPlan.md
+./tests/run_native.sh          # Runs BCTest_Core.tl through LLVM native
 ```
 Tests 27 sections: arithmetic, floats, comparison, conditionals, let, pattern matching, Maybe, recursion, lists, HOF/closures, show, strings, chars, bitwise, abs/signum, enum, named fields, nested patterns, Either, Pair, Nat, Ordering, combinators, morphisms, float comparison, trees, NonEmpty.
 
 ### AWFY benchmarks (Are We Fast Yet)
 ```bash
-./tests/run_awfy.sh            # Runs 9 AWFY benchmarks on both backends
-                                # Self-timed via clockNanos, excludes startup
+./tests/run_awfy.sh            # Runs 9 AWFY benchmarks on LLVM native
+                                # LLVM native only; self-timed, excludes compilation
 ```
 Benchmarks: Sieve, Queens, Bounce, Permute, Storage, Towers, List, Mandelbrot, NBody.
 
 ### Custom performance benchmarks
 ```bash
-./tests/bench_backends.sh [N]  # N iterations (default 3), startup-subtracted
+./tests/bench_native.sh [N]    # LLVM native; N iterations (default 3), startup-subtracted
 ```
 Benchmarks: arithmetic loops, fibonacci, list ops, closures, tree traversal, Nat recursion, string ops.
 
 ### Individual test programs
 ```bash
-# Bytecode:
-printf ':load tests/programs/P20_Classes.tl\n:bc run main\n:quit\n' | stack exec tulam --
-
 # Native:
 printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | stack exec tulam --
 /tmp/tulam_native
@@ -150,11 +158,11 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 | `tests/programs/gaps/` | Well-typed programs documenting known implementation gaps |
 | `tests/awfy/AWFY_*.tl` | Are-We-Fast-Yet benchmark ports |
 | `tests/benchmarks/B01-B05_*.tl` | Micro-benchmarks |
-| `tests/run_backends.sh` | Multi-backend correctness runner |
+| `tests/run_native.sh` | LLVM native reference correctness runner |
 | `tests/run_conformance.sh` | Primary non-fail-fast surface-language acceptance gate |
-| `tests/run_phase_programs.sh` | Phase 0-2 source conformance on all supported backends |
-| `tests/run_awfy.sh` | AWFY benchmark comparison runner |
-| `tests/bench_backends.sh` | Custom perf benchmark runner |
+| `tests/run_phase_programs.sh` | Phase source conformance on LLVM native |
+| `tests/run_awfy.sh` | LLVM native AWFY correctness/performance runner |
+| `tests/bench_native.sh` | LLVM native custom performance runner |
 
 ## Architecture
 

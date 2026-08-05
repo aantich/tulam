@@ -467,7 +467,8 @@ The effect suite must cover:
 8. default and lexical handler precedence;
 9. action desugaring and evaluation order;
 10. target-specific handler equivalence;
-11. bytecode/native behavioral parity;
+11. LLVM native behavioral conformance, plus equivalence for any future
+    promoted reference target;
 12. interaction with exceptions, laziness, classes, target fallback, async, and
     STM.
 

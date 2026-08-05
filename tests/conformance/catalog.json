@@ -147,8 +147,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 12, "llvm": 12},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 12},
       "features": ["lexical.comments", "lexical.identifiers", "lexical.separators", "types.application", "types.sum-product", "data.empty-enum", "data.sum-fields", "data.construction", "functions.named", "functions.lambda", "functions.application", "control.let", "control.if", "control.match", "actions.expression", "static.strict", "static.bidirectional", "static.coverage"]
     },
     {
@@ -157,9 +157,19 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 15, "llvm": 15},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 15},
       "features": ["types.records", "data.implicit-constructor", "data.tuples-records", "functions.requires", "functions.value", "control.annotation", "evidence.instances", "classes.declaration", "classes.objects", "classes.inheritance", "actions.declaration", "static.bidirectional"]
+    },
+    {
+      "id": "class-method-semantic-dispatch",
+      "file": "tests/programs/P40B_Phase1_ClassMethodDispatch.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["classes.declaration", "classes.objects", "evidence.instances", "static.strict"]
     },
     {
       "id": "pi-universes",
@@ -167,9 +177,19 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 8, "llvm": 8},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
       "features": ["types.universes", "types.application", "types.pi", "types.forall", "types.precedence", "functions.implicit", "static.conversion"]
+    },
+    {
+      "id": "first-class-type-constructor",
+      "file": "tests/programs/P41B_Phase2_FirstClassTypeConstructor.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.universes", "types.application", "types.pi", "functions.application", "static.bidirectional"]
     },
     {
       "id": "equality-subtyping",
@@ -177,8 +197,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 8, "llvm": 8},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
       "features": ["classes.subtyping-casts", "classes.objects", "static.conversion", "static.subtyping", "laws.semantics"]
     },
     {
@@ -187,8 +207,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 8, "llvm": 8},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
       "features": ["types.sum-product", "types.sigma", "data.tuples-records", "data.update-projection", "functions.application", "static.bidirectional"]
     },
     {
@@ -197,9 +217,39 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 8, "llvm": 8},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
       "features": ["types.sigma", "sigma.introduction", "data.dependent-fields", "data.tuples-records", "data.update-projection", "static.bidirectional", "static.conversion"]
+    },
+    {
+      "id": "existential-packages",
+      "file": "tests/programs/P45_Phase3_ExistentialPackages.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["types.exists", "sigma.introduction", "sigma.elimination", "data.tuples-records", "functions.lambda", "functions.application", "static.bidirectional"]
+    },
+    {
+      "id": "gadt-refinement",
+      "file": "tests/programs/P46_Phase3_GADTRefinement.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["data.gadt", "data.dependent-fields", "data.construction", "data.update-projection", "control.match", "static.bidirectional", "static.coverage"]
+    },
+    {
+      "id": "equality-index-refinement",
+      "file": "tests/programs/P47_Phase3_EqualityRefinement.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 4},
+      "features": ["types.pi", "data.gadt", "control.match", "static.bidirectional", "static.conversion", "laws.semantics"]
     },
     {
       "id": "lexical-all-literals",
@@ -216,10 +266,10 @@
       "file": "tests/conformance/programs/C02_DataRecords.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["data.empty-enum", "data.sum-fields", "data.implicit-constructor", "data.spread", "data.dependent-fields", "data.gadt", "data.construction", "data.update-projection", "control.match", "static.coverage"],
-      "knownGap": {"phase": 3, "issue": "Dependent telescope and GADT refinement completion", "observedStage": "parse", "observedPattern": "unexpected.*\\*"}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["data.empty-enum", "data.sum-fields", "data.implicit-constructor", "data.spread", "data.dependent-fields", "data.gadt", "data.construction", "data.update-projection", "control.match", "static.coverage"]
     },
     {
       "id": "functions-control",
@@ -227,8 +277,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 10, "llvm": 10},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 10},
       "features": ["functions.named", "functions.implicit", "functions.requires", "functions.lambda", "functions.application", "functions.fixity", "control.let", "control.if", "control.match", "control.annotation"],
       "knownGap": {"phase": 4, "issue": "Constraint evidence completion", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
     },
@@ -238,8 +288,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 5, "llvm": 5},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
       "features": ["evidence.structure", "evidence.algebra-trait", "evidence.morphism-bridge", "evidence.extends-requires", "evidence.instances", "laws.syntax", "laws.semantics"],
       "knownGap": {"phase": 4, "issue": "Explicit evidence, coherence, and law status", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
     },
@@ -249,8 +299,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 6, "llvm": 6},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 6},
       "features": ["data.deriving", "evidence.derive-block", "primitives.repr", "primitives.invariant", "primitives.cast", "laws.semantics"],
       "knownGap": {"phase": 4, "issue": "Coherent repr evidence and validated laws", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
     },
@@ -260,8 +310,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 5, "llvm": 5},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
       "features": ["types.effects", "effects.declaration", "effects.handlers", "actions.declaration", "actions.expression"],
       "knownGap": {"phase": 5, "issue": "Unified effect-row and deep-handler semantics", "observedStage": "type", "observedPattern": "type error\\(s\\).*C06_EffectsActions"}
     },
@@ -271,8 +321,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 2, "llvm": 2},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
       "features": ["modules.header", "modules.import", "static.strict"]
     },
     {
@@ -281,20 +331,20 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 5, "llvm": 5},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
       "features": ["classes.declaration", "classes.objects", "classes.inheritance", "classes.abstract-sealed", "classes.implements", "classes.subtyping-casts", "evidence.instances"],
       "knownGap": {"phase": 11, "issue": "Complete class modifiers, evidence, and target mapping", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
     },
     {
       "id": "sigma-existentials",
-      "file": "tests/conformance/future/F01_SigmaExistentials.tl",
+      "file": "tests/conformance/programs/F01_SigmaExistentials.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["types.exists", "sigma.introduction", "sigma.elimination", "data.tuples-records"],
-      "knownGap": {"phase": 3, "issue": "Proper existential introduction, unpacking, escape checks, and layout", "observedStage": "type", "observedPattern": "expected F01Showable"}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.exists", "sigma.introduction", "sigma.elimination", "data.tuples-records"]
     },
     {
       "id": "explicit-laziness",
@@ -332,8 +382,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 1, "llvm": 1},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["evidence.structure", "evidence.algebra-trait", "evidence.instances", "evidence.first-class", "types.records"],
       "knownGap": {"phase": 4, "issue": "First-class evidence representation and higher-order resolution", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
     },
@@ -369,13 +419,13 @@
     },
     {
       "id": "quantifier-spellings",
-      "file": "tests/conformance/future/F09_UnicodeQuantifiers.tl",
+      "file": "tests/conformance/programs/F09_UnicodeQuantifiers.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["types.forall", "types.exists", "types.pi", "types.sigma", "lexical.keywords"],
-      "knownGap": {"phase": 3, "issue": "Complete first-class quantified and existential values", "observedStage": "type", "observedPattern": "expected forall"}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["types.forall", "types.exists", "types.pi", "types.sigma", "lexical.keywords"]
     },
     {
       "id": "reject-bad-refl",
@@ -464,11 +514,10 @@
       "id": "reject-existential-escape",
       "file": "tests/conformance/negative/N04_ExistentialEscape.tl",
       "expectation": "reject",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["frontend"],
       "diagnosticPattern": "witness.*escape|escape.*witness|skolem.*escape|escape.*scope",
-      "features": ["sigma.elimination", "sigma.escape-rejection", "static.strict"],
-      "knownGap": {"phase": 3, "issue": "Reject witnesses escaping unpack scope", "observedStage": "type", "observedPattern": "unresolved type metavariable.*escaped type checker"}
+      "features": ["sigma.elimination", "sigma.escape-rejection", "static.strict"]
     },
     {
       "id": "reject-lazy-autoforce",
@@ -532,8 +581,8 @@
       "file": "tests/conformance/programs/C09_ModuleFilters.tl",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 1, "llvm": 1},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["modules.import-filter", "modules.open"]
     },
     {
@@ -576,6 +625,24 @@
       "knownGap": {"phase": 5, "issue": "Reject unhandled operations from pure function contracts", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
+      "id": "reject-ambiguous-existential-witness",
+      "file": "tests/conformance/negative/N14_AmbiguousExistentialWitness.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "ambiguous existential witness|payload does not determine every hidden type",
+      "features": ["types.exists", "sigma.introduction", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "reject-gadt-index-mismatch",
+      "file": "tests/conformance/negative/N15_GADTIndexMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "expected N15Vec\\(Int,Z\\).*got N15Vec\\(Int,Succ\\(Z\\)\\)|Type mismatch",
+      "features": ["data.gadt", "data.construction", "static.bidirectional", "static.strict"]
+    },
+    {
       "id": "top-level-value",
       "file": "tests/conformance/future/F12_TopLevelValue.tl",
       "entry": "run_all",
@@ -601,8 +668,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 1, "llvm": 1},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["types.sigma", "sigma.introduction", "data.tuples-records"]
     },
     {
@@ -631,29 +698,29 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 1, "llvm": 1},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["modules.private", "modules.opaque", "modules.header"]
     },
     {
       "id": "open-structural-records",
-      "file": "tests/conformance/future/F18_OpenRecords.tl",
+      "file": "tests/conformance/programs/F18_OpenRecords.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["types.records", "data.tuples-records", "data.update-projection"],
-      "knownGap": {"phase": 3, "issue": "Canonical named open-row syntax and row elaboration", "observedStage": "parse", "observedPattern": "unexpected.*\\."}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.records", "data.tuples-records", "data.update-projection"]
     },
     {
       "id": "tuple-patterns",
-      "file": "tests/conformance/future/F19_TuplePatterns.tl",
+      "file": "tests/conformance/programs/F19_TuplePatterns.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["data.tuples-records", "control.match", "static.coverage"],
-      "knownGap": {"phase": 3, "issue": "Parse and check tuple patterns", "observedStage": "parse", "observedPattern": "unexpected.*\\{"}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["data.tuples-records", "control.match", "static.coverage"]
     },
     {
       "id": "scoped-resume",
@@ -667,23 +734,23 @@
     },
     {
       "id": "telescope-projection-in-type",
-      "file": "tests/conformance/future/F21_TelescopeProjectionInType.tl",
+      "file": "tests/conformance/programs/F21_TelescopeProjectionInType.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["types.pi", "types.sigma", "data.dependent-fields", "data.update-projection", "static.bidirectional"],
-      "knownGap": {"phase": 3, "issue": "Parse value projection terms inside dependent type expressions", "observedStage": "parse", "observedPattern": "unexpected.*\\."}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.pi", "types.sigma", "data.dependent-fields", "data.update-projection", "static.bidirectional"]
     },
     {
       "id": "positional-tuple-projection",
-      "file": "tests/conformance/future/F22_PositionalTupleProjection.tl",
+      "file": "tests/conformance/programs/F22_PositionalTupleProjection.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["types.sum-product", "data.tuples-records", "data.update-projection", "static.bidirectional"],
-      "knownGap": {"phase": 3, "issue": "Parse zero-based numeric projection for anonymous tuple fields", "observedStage": "parse", "observedPattern": "unexpected reserved operator.*\\."}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.sum-product", "data.tuples-records", "data.update-projection", "static.bidirectional"]
     },
     {
       "id": "dependent-literal-expected-type",
@@ -691,8 +758,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
-      "targets": ["bytecode", "llvm"],
-      "assertions": {"bytecode": 1, "llvm": 1},
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["types.sigma", "sigma.introduction", "data.dependent-fields", "data.tuples-records", "static.bidirectional"]
     }
   ]

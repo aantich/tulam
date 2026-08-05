@@ -13,42 +13,49 @@ must be replaced before dependent products are considered sound.
 
 ## 2. Surface AST
 
-The compatibility surface has binary `Sigma`, tuple/record values, annotations,
-and `unpack` syntax. Canonicalization must produce an explicit telescope and
-must distinguish parsed existential abstraction until skolemization/escape
-checking has occurred.
-
-Recommended parsed nodes are conceptually:
+The implemented Surface representation contains these relevant nodes:
 
 ```haskell
-TelescopeType [Binder]
-ExistsType [Binder] Expr
-Unpack Expr [Binder] Pattern Expr
+Telescope [(Maybe Name, Expr)]
+Sigma (Maybe Name) Expr Expr
+Exists [Var] Expr
+Unpack Expr Name Name Expr
+ExistentialPack [Expr] Expr Expr
 ```
 
-Binary Sigma syntax canonicalizes to a two-field `TelescopeType`. An
-implementation must not recursively encode larger products as Sigma, and must
-not desugar `unpack` to an ordinary `let` before checking.
+`Telescope` is the canonical n-ary product. `Sigma` is retained as the explicit
+two-field mathematical/source form and never used to recursively encode a
+larger compiler-generated product. `Exists` and `Unpack` survive parsing until
+witness inference, skolemization, and escape checking. `ExistentialPack` is
+checker-generated after all hidden witnesses have been solved; it has no direct
+surface syntax.
 
 Tuple and record construction need no special existential syntax. Expected type
 drives introduction.
 
 ## 3. Unified Binders
 
-Replace bare `Maybe Name` dependency metadata in elaborated core with the common
-binder record from [CoreDesign.md](CoreDesign.md): domain, visibility, relevance,
-multiplicity, and source. Pi parameter telescopes and product telescopes use the
-same binder representation.
+Surface syntax keeps optional names because it precedes identity assignment.
+Stage-R uses `ElabBinder` for lambda parameters, call arguments, product fields,
+constructor fields, and existential payload fields. It carries a stable semantic
+ID, name, domain, visibility/relevance/multiplicity metadata, and origin.
+`ElabField` and `ElabArg` both refer to that common binder representation.
 
 ## 4. Capture-Avoiding Term Substitution
 
-Introduce one tested substitution API over typed expressions:
+The checker currently centralizes capture-avoiding dependent substitution in:
 
 ```haskell
-substTerm :: BinderId -> ElabExpr -> ElabExpr -> ElabExpr
+substTyVar :: Name -> Expr -> Expr -> Expr
 ```
 
-Requirements:
+Despite the historical name, the replacement is an arbitrary accepted term,
+not merely a type. Pi codomains and telescope tails call the same scoped-binder
+implementation; it alpha-renames conflicting binders before substitution.
+Stage-R assigns stable semantic IDs after checking so later passes do not redo
+name-based binding decisions.
+
+The continuing requirements are:
 
 1. stable binder IDs after name resolution;
 2. alpha-renaming under conflicting binders;
@@ -56,10 +63,11 @@ Requirements:
 4. substitution in types, effects, rows, evidence, and shape terms;
 5. no substitution through a shadowing binder;
 6. source spans preserved or marked generated;
-7. free-variable and skolem-scope utilities use binder IDs.
+7. free-variable and skolem-scope utilities agree with Stage-R binder identity.
 
-Type-variable substitution remains a specialization of this mechanism, not the
-implementation used for value-dependent application.
+Type-variable substitution is the restricted case where the accepted
+replacement happens to be a type term. It must not be a separate implementation
+from value-dependent Pi/telescope substitution.
 
 ## 5. Type Representation
 
@@ -196,26 +204,39 @@ It does not redo type-dependent constructor lookup from names.
 
 ## 14. Erasure and Layout
 
-Introduce a layout result:
+Stage-R implements one semantic erasure map:
 
 ```haskell
-data TelescopeLayout = TelescopeLayout
-  { typedFields  :: [TypedField]
-  , retained     :: [RetainedField]
-  , runtimeIndex :: Map FieldId Int
+data TelescopeSlot = TelescopeSlot
+  { telescopeFieldId      :: SemanticId
+  , telescopeTypedIndex   :: Int
+  , telescopeRuntimeIndex :: Maybe Int
   }
+
+newtype TelescopeLayout = TelescopeLayout
+  { telescopeSlots :: [TelescopeSlot] }
 ```
 
-Relevance analysis marks type, level, proof, and compile-time evidence fields.
-Layout computes alignment/boxing later per target but retains one semantic field
-map. Bytecode, LLVM, transfer, repr, pattern matching, and debug metadata consume
-that map.
+`Nothing` at `telescopeRuntimeIndex` means that the typed field is erased.
+`mkTelescopeLayout` assigns dense runtime indices exactly once from binder
+relevance. Calls, tuples, constructors, overrides, existential packs, and
+existential unpacks carry this map. Target-specific alignment, boxing, transfer,
+repr, and debug metadata must consume or refine this semantic map rather than
+repeating relevance heuristics.
 
 ## 15. CLM and Stage-R
 
-Stage-R must represent the n-ary telescope and dependent
-construction/elimination until checking and erasure are complete. Runtime CLM
-uses an explicit flat tuple/product node or an equivalently typed flat payload;
+Stage-R represents n-ary construction and elimination explicitly:
+
+```haskell
+ETuple [ElabField] TelescopeLayout Expr
+EConstructor ConsTag [ElabField] TelescopeLayout Expr
+ECall ... [ElabArg] TelescopeLayout Expr
+EExistentialPack [Expr] [ElabBinder] ElabExpr TelescopeLayout Expr
+EExistentialUnpack [ElabBinder] ElabBinder ElabExpr ElabExpr TelescopeLayout Expr
+```
+
+Runtime CLM receives a flat retained payload after this typed layout decision;
 an untyped synthetic constructor tag alone is insufficient layout metadata.
 
 Required call/elaboration information includes:
@@ -227,7 +248,13 @@ Required call/elaboration information includes:
 - explicit structure evidence retained in packages;
 - target/transfer boundaries for existential packages.
 
-Reachable Sigma operations cannot remain `ESurface`.
+Reachable Sigma operations cannot remain an opaque Surface fallback. Stage-R is
+structurally closed and validates every executable body. The current direct-call
+path uses a checked Stage-R-to-Surface-shaped compatibility adapter because CLM
+still consumes the established input shape; it preserves the full typed argument
+telescope so Surface-to-CLM performs physical erasure exactly once. Direct
+Stage-R-to-CLM lowering is architectural cleanup owned by the implementation
+plan, not missing Sigma semantics.
 
 ## 16. Backend Lowering
 
@@ -303,9 +330,16 @@ witness-specific `Transfer` evidence.
 - effects and lazy closures with hidden types;
 - `SomeTarget` discovery package.
 
+The Phase 3 executable baseline is `P43` through `P47`, plus promoted
+conformance programs for existentials, open rows, tuple patterns, and
+projections. `N04`, `N14`, and `N15` pin escape, ambiguity, and index-mismatch
+rejection. Evidence-, effect-, lazy-, and target-bearing packages remain tests
+for their owning later phases; the telescope foundation does not claim those
+features early.
+
 ### Backend tests
 
-- bytecode/native parity for retained and erased witnesses;
+- LLVM native layout checks for retained and erased witnesses;
 - exported ABI layout;
 - repr/transfer of dependent packages;
 - debug field names after erasure;

@@ -1,4 +1,4 @@
-/// Normative future-valid syntax: anonymous tuple fields use numeric projection.
+/// Anonymous tuple fields use zero-based numeric projection.
 
 function f22_third(tuple:Int * Int * Int) : Int = tuple.2;
 

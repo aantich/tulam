@@ -434,8 +434,9 @@ them to instructions, calls, or generated source.
 ### 12.4 Validation
 
 Constant folding and compile-time intrinsic evaluation use the same semantic
-contract as runtime. Backend differential tests compare interpreter, bytecode,
-native, and future providers over edge cases, not only typical values.
+contract as runtime. Tests compare compile-time evaluation with LLVM native over
+edge cases, not only typical values. Add provider differential rows only when a
+provider is explicitly promoted to reference status.
 
 ## 13. Diagnostics
 

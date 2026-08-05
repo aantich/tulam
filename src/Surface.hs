@@ -311,6 +311,15 @@ data Expr =
     -- subsequent field type. Compiler-generated nested pair encodings are
     -- forbidden; explicit nesting is represented by a nested Telescope field.
   | Sigma (Maybe Name) Expr Expr -- Dependent pair type: (x:A) * B(x)
+  | Exists [Var] Expr
+    -- Existential abstraction. Binders scope left-to-right over subsequent
+    -- binder domains and the payload type; they are hidden from clients.
+  | Unpack Expr Name Name Expr
+    -- Scoped existential elimination: package, witness name, payload name,
+    -- body. This must survive parsing so the checker can reject escapes.
+  | ExistentialPack [Expr] Expr Expr
+    -- Checker-generated existential introduction: solved hidden witnesses,
+    -- elaborated payload, and the abstract result type. Never parsed directly.
   | Implicit Expr -- current solution for implicit parameter functions
   -- that result e.g. from structure (typeclass) expansions -
   -- only used in the TYPE place!!!
@@ -482,6 +491,15 @@ traverseExpr _ RowEmpty = RowEmpty
 traverseExpr f (RowExtend n t r) = RowExtend n (f $ traverseExpr f t) (f $ traverseExpr f r)
 traverseExpr f (Telescope fields) = Telescope (map (\(mn,e) -> (mn, f $ traverseExpr f e)) fields)
 traverseExpr f (Sigma mn e1 e2) = Sigma mn (f $ traverseExpr f e1) (f $ traverseExpr f e2)
+traverseExpr f (Exists binders payload) =
+    Exists (map (\v -> v { typ = f $ traverseExpr f (typ v) }) binders)
+           (f $ traverseExpr f payload)
+traverseExpr f (Unpack package witness payload body) =
+    Unpack (f $ traverseExpr f package) witness payload (f $ traverseExpr f body)
+traverseExpr f (ExistentialPack witnesses payload resultTy) =
+    ExistentialPack (map (f . traverseExpr f) witnesses)
+                    (f $ traverseExpr f payload)
+                    (f $ traverseExpr f resultTy)
 traverseExpr f (Instance nm mTag targs impls reqs) = Instance nm mTag (map (f . traverseExpr f) targs) (map (f . traverseExpr f) impls) (map (f . traverseExpr f) reqs)
 traverseExpr f (NamedRef e tag) = NamedRef (f $ traverseExpr f e) tag
 traverseExpr f (IfThenElse c t e) = IfThenElse (f $ traverseExpr f c) (f $ traverseExpr f t) (f $ traverseExpr f e)
@@ -589,6 +607,20 @@ hasImplicit lam = case params lam of
 isImplicitVar :: Var -> Bool
 isImplicitVar (Var _ (Implicit _) _) = True
 isImplicitVar _ = False
+
+-- A binder whose domain is itself a universe or a kind is compile-time data.
+-- Explicitness controls call syntax; it does not force a type constructor or
+-- type witness to occupy a runtime argument slot.
+isTypeLevelBinderType :: Expr -> Bool
+isTypeLevelBinderType (U _) = True
+isTypeLevelBinderType (Pi _ _ codomain) = isTypeLevelBinderType codomain
+isTypeLevelBinderType (LevelConstrained _ ty) = isTypeLevelBinderType ty
+isTypeLevelBinderType (Implicit ty) = isTypeLevelBinderType ty
+isTypeLevelBinderType (Typed _ ty) = isTypeLevelBinderType ty
+isTypeLevelBinderType _ = False
+
+isRuntimeVar :: Var -> Bool
+isRuntimeVar v = not (isImplicitVar v) && not (isTypeLevelBinderType (typ v))
 
 -- getting "default" case from inside any function that has cases:
 getDefaultCase :: Lambda -> Expr
@@ -742,6 +774,13 @@ instance PrettyPrint Expr where
   ppr (Telescope fields) = showListPlainSep pprTelescopeField " * " fields
   ppr (Sigma Nothing a b) = ppr a ++ " * " ++ ppr b
   ppr (Sigma (Just n) a b) = "(" ++ n ++ ":" ++ ppr a ++ ") * " ++ ppr b
+  ppr (Exists binders payload) = "exists "
+    ++ concatMap (\v -> "(" ++ name v ++ ":" ++ ppr (typ v) ++ ")") binders
+    ++ ". " ++ ppr payload
+  ppr (Unpack package witness payload body) = "unpack " ++ ppr package
+    ++ " as (" ++ witness ++ ", " ++ payload ++ ") in " ++ ppr body
+  ppr (ExistentialPack _ payload resultTy) =
+    "<pack " ++ ppr payload ++ " : " ++ ppr resultTy ++ ">"
   ppr e = show e
   -- λ
 

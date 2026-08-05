@@ -1,4 +1,4 @@
-/// Normative future-valid syntax: value projections are terms in dependent types.
+/// Value projections are terms in dependent types.
 
 function f21_packet(number:Nat) : (n:Nat) * (proof:PropEq(Nat, n, n)) =
     {n=number, proof=Refl};

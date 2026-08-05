@@ -6,7 +6,7 @@ import GHC.Generics (Generic)
 import Data.Binary (Binary)
 
 import Surface (Name, Expr, Lambda, Literal, PatternCheck, ConsTag, Var)
-import ElabMetadata (BinderInfo, SemanticId, ElabOrigin)
+import ElabMetadata (BinderInfo(..), Relevance(..), SemanticId, ElabOrigin)
 import ElabObligation (SemanticObligation, SemanticWitness)
 
 data ElabBinder = ElabBinder
@@ -19,6 +19,53 @@ data ElabBinder = ElabBinder
 
 instance Binary ElabBinder
 
+-- | One field of an n-ary dependent product. Products and lambda parameter
+-- lists deliberately share 'ElabBinder': labels are binder names, field types
+-- are binder domains, and relevance/multiplicity have exactly one meaning.
+data ElabField = ElabField
+  { elabFieldBinder :: ElabBinder
+  , elabFieldValue :: ElabExpr
+  } deriving (Show, Eq, Generic)
+
+instance Binary ElabField
+
+-- | The sole semantic erasure map from typed telescope positions to retained
+-- runtime slots. Backends consume this map; they do not repeat relevance
+-- heuristics. A missing runtime index means that the typed field is erased.
+data TelescopeSlot = TelescopeSlot
+  { telescopeFieldId :: SemanticId
+  , telescopeTypedIndex :: Int
+  , telescopeRuntimeIndex :: Maybe Int
+  } deriving (Show, Eq, Generic)
+
+instance Binary TelescopeSlot
+
+newtype TelescopeLayout = TelescopeLayout
+  { telescopeSlots :: [TelescopeSlot]
+  } deriving (Show, Eq, Generic)
+
+instance Binary TelescopeLayout
+
+mkTelescopeLayout :: [ElabBinder] -> TelescopeLayout
+mkTelescopeLayout binders = TelescopeLayout (go 0 0 binders)
+  where
+    go _ _ [] = []
+    go typedIndex runtimeIndex (binder:rest) =
+      let retained = binderRelevance (elabBinderInfo binder) == Runtime
+          slot = TelescopeSlot
+            (elabBinderId binder)
+            typedIndex
+            (if retained then Just runtimeIndex else Nothing)
+          nextRuntime = if retained then runtimeIndex + 1 else runtimeIndex
+      in slot : go (typedIndex + 1) nextRuntime rest
+
+retainedElabFields :: [ElabField] -> TelescopeLayout -> [ElabField]
+retainedElabFields fields (TelescopeLayout slots) =
+  [ field
+  | (field, slot) <- zip fields slots
+  , telescopeRuntimeIndex slot /= Nothing
+  ]
+
 data ElabRef = ElabRef
   { elabRefId :: SemanticId
   , elabRefName :: Name
@@ -29,10 +76,20 @@ instance Binary ElabRef
 
 data ElabArg = ElabArg
   { elabArgExpr :: ElabExpr
-  , elabArgInfo :: BinderInfo
+  , elabArgBinder :: ElabBinder
   } deriving (Show, Eq, Generic)
 
 instance Binary ElabArg
+
+elabArgInfo :: ElabArg -> BinderInfo
+elabArgInfo = elabBinderInfo . elabArgBinder
+
+retainedElabArgs :: [ElabArg] -> TelescopeLayout -> [ElabArg]
+retainedElabArgs args (TelescopeLayout slots) =
+  [ arg
+  | (arg, slot) <- zip args slots
+  , telescopeRuntimeIndex slot /= Nothing
+  ]
 
 data ElabCallKind
   = DirectCall
@@ -82,12 +139,14 @@ data ElabExpr
   | EIf ElabExpr ElabExpr ElabExpr Expr
   | ECase [ElabAlt] Expr
   | EPatternGuard PatternCheck ElabExpr
-  | ECall SemanticId ElabOrigin ElabCallKind ElabExpr [ElabArg] Expr
+  | ECall SemanticId ElabOrigin ElabCallKind ElabExpr [ElabArg] TelescopeLayout Expr
   | EArray [ElabExpr] Expr
   | EList [ElabExpr]
   | EVector [ElabExpr]
-  | ETuple [(Maybe Name, ElabExpr)] Expr
-  | EConstructor ConsTag [ElabExpr] Expr
+  | ETuple [ElabField] TelescopeLayout Expr
+  | EConstructor ConsTag [ElabField] TelescopeLayout Expr
+  | EExistentialPack [Expr] [ElabBinder] ElabExpr TelescopeLayout Expr
+  | EExistentialUnpack [ElabBinder] ElabBinder ElabExpr ElabExpr TelescopeLayout Expr
   | ESequence [ElabExpr]
   | EBinding Var ElabExpr
   | EUnary Name ElabExpr Expr
@@ -100,7 +159,7 @@ data ElabExpr
   | EHandleWith ElabExpr ElabExpr Expr
   | EActionBlock [ElabActionStmt] Expr
   | ETargetSwitch [(Name, ElabExpr)] Expr
-  | EOverrideCall ElabExpr [(Maybe Name, ElabExpr)] [ElabArg] Expr
+  | EOverrideCall ElabExpr [(Maybe Name, ElabExpr)] [ElabArg] TelescopeLayout Expr
   | EError String
   | EDeclaration Expr
   | EMarker ElabMarker
@@ -123,12 +182,14 @@ validateStageRExpr = go
     go (EIf c t f _) = go c ++ go t ++ go f
     go (ECase alts _) = concatMap goAlt alts
     go (EPatternGuard _ e) = go e
-    go (ECall _ _ _ f args _) = go f ++ concatMap (go . elabArgExpr) args
+    go (ECall _ _ _ f args _ _) = go f ++ concatMap (go . elabArgExpr) args
     go (EArray es _) = concatMap go es
     go (EList es) = concatMap go es
     go (EVector es) = concatMap go es
-    go (ETuple fields _) = concatMap (go . snd) fields
-    go (EConstructor _ es _) = concatMap go es
+    go (ETuple fields _ _) = concatMap (go . elabFieldValue) fields
+    go (EConstructor _ fields _ _) = concatMap (go . elabFieldValue) fields
+    go (EExistentialPack _ _ payload _ _) = go payload
+    go (EExistentialUnpack _ _ package body _ _) = go package ++ go body
     go (ESequence es) = concatMap go es
     go (EBinding _ e) = go e
     go (EUnary _ e _) = go e
@@ -141,7 +202,7 @@ validateStageRExpr = go
     go (EHandleWith e h _) = go e ++ go h
     go (EActionBlock stmts _) = concatMap goStmt stmts
     go (ETargetSwitch branches _) = concatMap (go . snd) branches
-    go (EOverrideCall f overrides args _) =
+    go (EOverrideCall f overrides args _ _) =
       go f ++ concatMap (go . snd) overrides ++ concatMap (go . elabArgExpr) args
     go _ = []
 

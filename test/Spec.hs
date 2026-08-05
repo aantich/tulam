@@ -30,7 +30,9 @@ import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
 import LLVMSpec (llvmTests)
 import BytecodeSpec (bytecodeTests)
 import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName, rewriteClassCalls)
-import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabRef(..), ElabCallKind(..), validateStageRExpr)
+import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabField(..),
+                 ElabRef(..), ElabCallKind(..), TelescopeLayout(..),
+                 TelescopeSlot(..), retainedElabArgs, validateStageRExpr)
 import ElabMetadata (defaultExplicitBinderInfo, defaultImplicitBinderInfo,
                      binderMultiplicity, Multiplicity(..))
 import ElabObligation (SemanticWitness(..), witnessSemanticId)
@@ -382,6 +384,11 @@ main = do
                 it "converts capitalized id to Id" $ do
                     let Right (ty, _) = runTC (normalizeTypeExpr (Id "MyType")) env0 st0
                     ty `shouldBe` Id "MyType"
+
+                it "strips expression annotations from dependent type terms" $ do
+                    let Right (ty, _) = runTC
+                            (normalizeTypeExpr (Typed (Id "n") (Id "Nat"))) env0 st0
+                    ty `shouldBe` Id "n"
 
             describe "Unification" $ do
                 it "unifies identical concrete types" $ do
@@ -1117,8 +1124,53 @@ main = do
 
             describe "T1.5 Stage-R invariants" $ do
                 it "accepts closed executable expressions" $ do
-                    validateStageRExpr (ETuple [(Just "x", ELit (LInt 1))] (Id "Point"))
-                        `shouldBe` []
+                    let lam = mkLambda "tuple" []
+                                (NTuple [(Just "x", Lit (LInt 1))])
+                                (Telescope [(Just "x", Id "Int")])
+                    case toStageRLambda initialEnvironment Map.empty ("tuple", lam) of
+                        Just (_, rlam) -> validateStageRExpr (elabLamBody rlam) `shouldBe` []
+                        Nothing -> expectationFailure "Expected Stage-R tuple"
+
+                it "maps typed telescope fields to stable retained runtime slots" $ do
+                    let tupleTy = Telescope
+                            [ (Just "elementType", U (LConst 0))
+                            , (Just "value", Id "Int")
+                            , (Just "next", Id "Int")
+                            ]
+                        lam = mkLambda "layout" []
+                            (Typed (NTuple
+                              [ (Just "elementType", Id "Int")
+                              , (Just "value", Lit (LInt 7))
+                              , (Just "next", Lit (LInt 8))
+                              ]) tupleTy)
+                            tupleTy
+                    case toStageRLambda initialEnvironment Map.empty ("layout", lam) of
+                        Just (_, rlam) -> case elabLamBody rlam of
+                            EAnn (ETuple _ (TelescopeLayout slots) _) _ ->
+                                Prelude.map telescopeRuntimeIndex slots
+                                  `shouldBe` [Nothing, Just 0, Just 1]
+                            other -> expectationFailure $ "Unexpected telescope layout: " ++ show other
+                        Nothing -> expectationFailure "Expected Stage-R tuple layout"
+
+                it "uses the same slot map for erased call arguments" $ do
+                    let constructorKind = Pi Nothing (U (LConst 0)) (U (LConst 0))
+                        call = Typed (App (Id "applyType")
+                                  [ Typed (Id "Maybe") constructorKind
+                                  , Typed (Lit (LInt 7)) (Id "Int")
+                                  ]) (Id "Int")
+                        lam = mkLambda "callLayout" [] call (Id "Int")
+                        assertLayout args (TelescopeLayout slots) = do
+                            Prelude.map telescopeRuntimeIndex slots
+                              `shouldBe` [Nothing, Just 0]
+                            Prelude.length
+                              (retainedElabArgs args (TelescopeLayout slots))
+                              `shouldBe` 1
+                    case toStageRLambda initialEnvironment Map.empty ("callLayout", lam) of
+                        Just (_, rlam) -> case elabLamBody rlam of
+                            ECall _ _ _ _ args layout _ -> assertLayout args layout
+                            EAnn (ECall _ _ _ _ args layout _) _ -> assertLayout args layout
+                            other -> expectationFailure $ "Unexpected call layout: " ++ show other
+                        Nothing -> expectationFailure "Expected Stage-R call layout"
 
                 it "rejects declarations in executable bodies" $ do
                     validateStageRExpr (EDeclaration (ModuleDecl ["Bad"]))
@@ -1142,8 +1194,8 @@ main = do
                                 (NTuple [(Nothing, Id "Int"), (Nothing, Id "Int")])
                     case toStageRLambda initialEnvironment Map.empty ("calls", lam) of
                         Just (_, rlam) -> case elabLamBody rlam of
-                            ETuple [(Nothing, ECall first _ _ _ _ _),
-                                    (Nothing, ECall second _ _ _ _ _)] _ ->
+                            ETuple [ElabField _ (ECall first _ _ _ _ _ _),
+                                    ElabField _ (ECall second _ _ _ _ _ _)] _ _ ->
                                 first `shouldNotBe` second
                             other -> expectationFailure $ "Unexpected Stage-R body: " ++ show other
                         Nothing -> expectationFailure "Expected Stage-R lambda"
@@ -1158,8 +1210,8 @@ main = do
                             calls (NTuple [(Nothing, Id "String"), (Nothing, Id "String")])
                     case toStageRLambda initialEnvironment Map.empty ("methodCalls", lam) of
                         Just (_, rlam) -> case elabLamBody rlam of
-                            ETuple [(Nothing, ECall _ _ (MethodCall "speak") _ _ _),
-                                    (Nothing, ECall _ _ (SuperCall "speak") _ _ _)] _ -> pure ()
+                            ETuple [ElabField _ (ECall _ _ (MethodCall "speak") _ _ _ _),
+                                    ElabField _ (ECall _ _ (SuperCall "speak") _ _ _ _)] _ _ -> pure ()
                             other -> expectationFailure $ "Unexpected Stage-R calls: " ++ show other
                         Nothing -> expectationFailure "Expected Stage-R lambda"
 
@@ -3078,6 +3130,18 @@ main = do
                     (App (Id "Pair") [Id "y", Id "y$0"])
                 freeTermNames result `shouldSatisfy` elem "y"
 
+            it "uses the same capture-avoiding rule for telescope tails" $ do
+                let ty = Telescope
+                           [ (Just "y", Id "Nat")
+                           , (Just "value", App (Id "Pair") [Id "x", Id "y"])
+                           ]
+                    result = substTyVar "x" (Id "y") ty
+                result `shouldBe` Telescope
+                    [ (Just "y$0", Id "Nat")
+                    , (Just "value", App (Id "Pair") [Id "y", Id "y$0"])
+                    ]
+                freeTermNames result `shouldSatisfy` elem "y"
+
             it "substitutes the value argument into a dependent Pi result" $ do
                 let fnTy = Pi (Just "n") (Id "Nat")
                              (App (Id "Vec") [Id "Int", Id "n"])
@@ -3389,6 +3453,22 @@ main = do
                 warnings <- runAndGetWarnings s terminationCheckPass
                 -- The function IS self-recursive (references "f" in body)
                 -- n is a structural subterm of x (extracted from Succ pattern)
+                warnings `shouldBe` []
+
+            it "recognizes decreasing recursion through an inline match" $ do
+                -- `match x | ...` desugars to an immediately applied anonymous
+                -- matcher. Structural provenance must cross that lambda boundary.
+                let zCase = CaseOf [Var "__m" UNDEFINED (ConTuple (ConsTag "Z" 0) [])]
+                              (Id "Z") SourceInteractive
+                    succCase = CaseOf [Var "__m" UNDEFINED (App (Id "Succ") [Id "n"])]
+                                 (App (Id "f") [Id "n"]) SourceInteractive
+                    matcher = Function (mkLambda "" [Var "__m" (Id "Nat") UNDEFINED]
+                                  (PatternMatches [zCase, succCase]) (Id "Nat"))
+                    matchBody = App matcher [Id "x"]
+                    lam = mkLambda "f" [Var "x" (Id "Nat") UNDEFINED] matchBody (Id "Nat")
+                    env = initialEnvironment { topLambdas = Map.fromList [("f", lam)] }
+                    s = (mkStateWithEnv env) { parsedModule = [(Function lam, SourceInteractive)] }
+                warnings <- runAndGetWarnings s terminationCheckPass
                 warnings `shouldBe` []
 
             it "warns on non-decreasing recursion" $ do
@@ -3904,7 +3984,7 @@ main = do
                     other -> expectationFailure $ "Expected Function, got: " ++ show other
 
             it "H5: parses exists (a:Type). body" $ do
-                res <- parseTestString "type Showable = exists (a:Type). val:a * show:a -> String;"
+                res <- parseTestString "type Showable = exists (a:Type). { val:a, show:a -> String };"
                 case res of
                     Right [SumType lam] -> do
                         -- The body of the type should contain Exists
@@ -3920,7 +4000,7 @@ main = do
                     other -> expectationFailure $ "Expected SumType with ∃, got: " ++ show other
 
             it "H7: parses multi-variable exists" $ do
-                res <- parseTestString "type BiHid = exists (a:Type)(b:Type). f:a -> b * val:a;"
+                res <- parseTestString "type BiHid = exists (a:Type)(b:Type). { f:a -> b, val:a };"
                 case res of
                     Right [SumType lam] -> do
                         lamName lam `shouldBe` "BiHid"
@@ -4004,6 +4084,24 @@ main = do
                 case res of
                     Right _ -> return ()  -- just check parsing succeeds
                     Left err -> expectationFailure $ "Parse failed: " ++ show err
+
+        describe "Telescope projection syntax" $ do
+
+            it "J2: parses named projections in dependent result types" $ do
+                res <- parseTestString
+                    "function proof(packet:(n:Nat) * PropEq(Nat,n,n)) : PropEq(Nat,packet.n,packet.n) = Refl;"
+                case res of
+                    Right [Function lam] ->
+                        lamType lam `shouldBe` App (Id "PropEq")
+                            [ Id "Nat"
+                            , RecFieldAccess ("n", -1) (Id "packet")
+                            , RecFieldAccess ("n", -1) (Id "packet")
+                            ]
+                    other -> expectationFailure $ "Expected dependent projection type, got: " ++ show other
+
+            it "J3: parses zero-based numeric projections" $ do
+                res <- runFresh $ parseExpr (T.pack "tuple.2")
+                res `shouldBe` Right (RecFieldAccess ("", 2) (Id "tuple"))
 
         -- ==================================================================
         -- New syntax: type composition with + (flat variant inlining)

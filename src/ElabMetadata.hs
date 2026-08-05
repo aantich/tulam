@@ -126,7 +126,8 @@ binderInfoFromVar :: Var -> BinderInfo
 binderInfoFromVar (Var n ty _) =
   case ty of
     S.Implicit inner -> classify n inner Implicit Erased
-    _              -> classify n ty Explicit Runtime
+    _ | S.isTypeLevelBinderType ty -> classify n ty Explicit Erased
+      | otherwise -> classify n ty Explicit Runtime
   where
     classify :: Name -> Expr -> Visibility -> Relevance -> BinderInfo
     classify nm innerTy vis rel

@@ -336,5 +336,5 @@ phases in `ImplementationPlan.md`:
 - law-status changes invalidate dependent optimizations;
 - target ABI/provider changes rebuild only affected artifacts;
 - corrupted or malicious artifacts fail closed;
-- bytecode/native behavior is identical before and after cache reuse;
+- LLVM native behavior is identical before and after cache reuse;
 - concurrent builds produce byte-identical canonical artifacts.

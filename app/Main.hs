@@ -1389,7 +1389,9 @@ runBatchBackend options execute state = case driverBackend options of
       "Use `tulam run` for bytecode or `tulam build --backend native`."
     "native" -> do
       let config = defaultNativeConfig
-            { ncOutputPath = maybe (ncOutputPath defaultNativeConfig) id (driverOutput options) }
+            { ncOutputPath = maybe (ncOutputPath defaultNativeConfig) id (driverOutput options)
+            , ncEntryPoint = Just (driverEntry options)
+            }
       result <- liftIO $ compileNative (currentEnvironment state) state config [driverEntry options]
       case result of
         CompileError problem -> backendFailure stageLLVM "TLC-LLVM-0001" "native compilation failed" problem

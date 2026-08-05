@@ -109,7 +109,7 @@ compileToBytecodeDiagnostic env state funcNames =
                                 "Check that the entry function exists and has concrete types."
                             else do
                                 -- Step 2: Convert plan functions to CLM
-                                let classPlan = buildClassDispatchPlan env
+                                let classPlan = buildClassDispatchPlan "bytecode" env
                                 let clmFuncs = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable
                                 let clmInsts = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilableInsts
                                 let allCLM = Map.unions [clmFuncs, clmInsts, cdpFunctions classPlan]

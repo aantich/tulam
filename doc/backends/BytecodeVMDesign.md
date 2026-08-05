@@ -4,12 +4,17 @@ This document defines bytecode backend mechanics. It does not define surface
 syntax or project phase ordering; those are owned by `../LanguageReference.md`
 and `../ImplementationPlan.md`. The milestones below are backend-local.
 
+**Status:** bytecode is a legacy/debug backend, not a reference implementation.
+It is excluded from routine conformance, correctness, AWFY, and performance
+gates. Work in this document is run only when bytecode maintenance is explicitly
+requested; LLVM native owns current executable acceptance.
+
 ## Overview
 
 The tulam bytecode VM replaces the tree-walking CLM interpreter with a
 register-based bytecode machine that compiles runtime core expressions to a flat
-instruction stream. It is intended to provide backend parity; current gaps and
-verified test status are tracked in `../ImplementationPlan.md`.
+instruction stream. Current gaps and non-gating status are tracked in
+`../ImplementationPlan.md`.
 
 ## Architecture
 
@@ -314,7 +319,7 @@ Cached in `.tulam-cache/bc1/` alongside existing `.tli` caches.
 - Reject unresolved dispatch at backend entry
 - Effect handlers, mutable refs, IO intrinsics
 - String operations, class method dispatch
-- Test: every configured bytecode conformance and differential test passes
+- Test when explicitly maintaining bytecode: focused bytecode tests pass
 
 ### Phase 4: REPL Integration & Debug
 - `:s backend bytecode` command

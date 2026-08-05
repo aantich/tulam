@@ -188,6 +188,15 @@ expandCase lam cs@(CaseOf recs ex si) = do
                             t xs expr' (Prelude.concat[cases,cs,cases'])
                             -- t (i+1) xs expr' (Prelude.concat[cases,cases'])
 
+                -- Canonical tuple patterns have no constructor tag. Their
+                -- fields bind directly to stable positional projections.
+                NTuple tupleFields -> do
+                    let patterns = Prelude.map snd tupleFields
+                    (cases', expr', errs') <-
+                        caseTransformApp2 0 False env (Id nm) "<tuple>" patterns expr [] []
+                    mapM_ (\er -> logError (mkLogPayload si (er ++ ppr v ++ "\n"))) errs'
+                    t xs expr' (Prelude.concat [cases, cases'])
+
                 -- case nm of literal value
                 (Lit lit) -> do
                     let checkCase = ExprLiteralCheck lit (Id nm)
@@ -306,6 +315,13 @@ caseTransformApp2 i isTop env boundVarExpr name ((App (Id cons) exs):xs) expr ca
                 (cases',expr', errs') <- caseTransformApp2 0 False env newBoundVarExpr cons exs expr [] []
                 -- once we got results of the next level of recursion in ' vars, continue our current recursion:
                 caseTransformApp2 (i+1) isTop env boundVarExpr name xs expr' (Prelude.concat[cases,cs,cases']) (Prelude.concat[errs',errs])
+-- Nested tuple pattern: recurse into the projected tuple without a tag check.
+caseTransformApp2 i isTop env boundVarExpr name ((NTuple fields):xs) expr cases errs = do
+    let tupleBase = if isTop then boundVarExpr else mkTupleFieldAccessExpr i boundVarExpr
+    (nestedCases, expr', nestedErrs) <-
+        caseTransformApp2 0 False env tupleBase "<tuple>" (Prelude.map snd fields) expr [] []
+    caseTransformApp2 (i+1) isTop env boundVarExpr name xs expr'
+      (Prelude.concat [cases, nestedCases]) (Prelude.concat [nestedErrs, errs])
 -- literal pattern inside constructor application
 caseTransformApp2 i isTop env boundVarExpr name ((Lit lit):xs) expr cases errs = do
     let bv = if isTop then boundVarExpr else mkTupleFieldAccessExpr i boundVarExpr
@@ -633,18 +649,33 @@ lookupPreOptBody fn (_:rest) = lookupPreOptBody fn rest
 collectSubterms :: Expr -> Set.Set Name -> Set.Set Name
 collectSubterms (PatternMatches cases) paramNames =
     Set.unions (Prelude.map (`collectSubtermsCase` paramNames) cases)
-collectSubterms _ _ = Set.empty
+-- Inline `match value | ...` is represented as an immediately applied
+-- anonymous matcher. Carry structural provenance from each accepted argument
+-- to the corresponding generated lambda parameter.
+collectSubterms (App (Function lam) args) paramNames =
+    let aliases = Set.fromList
+            [ name param
+            | (param, Id argumentName) <- Prelude.zip (params lam) args
+            , argumentName `Set.member` paramNames
+            ]
+        nested = collectSubterms (body lam) aliases
+        argumentSubterms = Set.unions (Prelude.map (`collectSubterms` paramNames) args)
+    in nested `Set.union` argumentSubterms
+collectSubterms expr paramNames =
+    Set.unions (Prelude.map (`collectSubterms` paramNames) (conversionChildren expr))
 
 collectSubtermsCase :: Expr -> Set.Set Name -> Set.Set Name
 -- CaseOf: patterns bind subterms when matching constructors
 collectSubtermsCase (CaseOf pats bodyExpr _) paramNames =
-    let -- Variables bound by constructor patterns whose matched value is a parameter
-        newSubterms = Set.fromList [name v | v <- pats,
-                                    isConstructorPattern (val v),
-                                    matchesParam (val v) paramNames]
-        -- Also, variables bound inside constructor applications
-        innerSubterms = Set.fromList (concatMap extractInnerBindings pats)
-    in Set.union newSubterms innerSubterms
+    let matchedPatterns =
+            [ v
+            | v <- pats
+            , name v `Set.member` paramNames
+            , isConstructorPattern (val v)
+            ]
+        innerSubterms = Set.fromList (Prelude.concatMap extractInnerBindings matchedPatterns)
+        bodySubterms = collectSubterms bodyExpr (paramNames `Set.union` innerSubterms)
+    in innerSubterms `Set.union` bodySubterms
 -- ExpandedCase: the expanded form after pass 2
 collectSubtermsCase (ExpandedCase _ bodyExpr _) paramNames =
     collectSubterms bodyExpr paramNames
@@ -655,10 +686,6 @@ isConstructorPattern :: Expr -> Bool
 isConstructorPattern (App (Id n) _) = isUpperName n
 isConstructorPattern (ConTuple _ _) = True
 isConstructorPattern _ = False
-
--- | Check if a pattern matches (destructures) a parameter
-matchesParam :: Expr -> Set.Set Name -> Bool
-matchesParam _ _ = True  -- conservative: any constructor pattern creates subterms
 
 -- | Extract variable names bound inside constructor pattern applications
 extractInnerBindings :: Var -> [Name]

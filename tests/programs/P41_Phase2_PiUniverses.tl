@@ -21,13 +21,16 @@ function p41_capture_safe(
     f:(x:Nat) -> PropEq(Nat, x, x)
 ) : PropEq(Nat, x, x) = f(x);
 
-function p41_keep_constructor(f:Type1, item:f(Int)) : f(Int) = item;
+function p41_keep_constructor(f:Type -> Type, item:f(Int)) : f(Int) = item;
 
 function p41_from_maybe(item:Maybe(Int)) : Int = match item
     | Nothing -> 0
     | Just(x) -> x;
 
 function p41_test_maybe() : Int = p41_from_maybe(Just(17));
+
+function p41_test_first_class_constructor() : Int =
+    p41_from_maybe(p41_keep_constructor(Maybe, Just(19)));
 
 function p41_apply_arrow(f:Int -> Int, argument:Int) : Int = f(argument);
 
@@ -61,6 +64,7 @@ function run_all() : Unit = action {
     p41_assert_int("dependent accepted term", p41_proof_score(p41_apply_dependent(p41_refl_at, Succ(Z))), 1);
     p41_assert_int("capture-safe substitution", p41_proof_score(p41_capture_safe(Succ(Succ(Z)), p41_refl_at)), 1);
     p41_assert_int("higher-universe declaration", p41_test_maybe(), 17);
+    p41_assert_int("first-class type constructor", p41_test_first_class_constructor(), 19);
     p41_assert_int("non-dependent Pi", p41_apply_arrow(fn(x) = x + 1, 9), 10);
     p41_assert_int("right-associated Pi", p41_apply_nested(fn(x, y) = x * y, 6, 7), 42);
     p41_assert_int("transparent normalization", p41_nat_to_int(p41_transparent_succ(Z)), 1);

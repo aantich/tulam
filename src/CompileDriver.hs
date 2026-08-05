@@ -448,8 +448,10 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
     go (EArray es _) = concatMap go es
     go (EList es) = concatMap go es
     go (EVector es) = concatMap go es
-    go (ETuple fields _) = concatMap (go . snd) fields
-    go (EConstructor _ es _) = concatMap go es
+    go (ETuple fields _ _) = concatMap (go . elabFieldValue) fields
+    go (EConstructor _ fields _ _) = concatMap (go . elabFieldValue) fields
+    go (EExistentialPack _ _ payload _ _) = go payload
+    go (EExistentialUnpack _ _ package bodyExpr _ _) = go package ++ go bodyExpr
     go (ESequence es) = concatMap go es
     go (EBinding _ e) = go e
     go (EUnary _ e _) = go e
@@ -462,12 +464,12 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
     go (EHandleWith e handler _) = go e ++ go handler
     go (EActionBlock stmts _) = concatMap goActionStmt stmts
     go (ETargetSwitch branches _) = concatMap (go . snd) branches
-    go (EOverrideCall f overrides args _) =
+    go (EOverrideCall f overrides args _ _) =
         go f ++ concatMap (go . snd) overrides ++ concatMap (go . elabArgExpr) args
     go (EError _) = []
     go (EDeclaration _) = []
     go (EMarker _) = []
-    go (ECall _ _ kind headExpr args _) =
+    go (ECall _ _ kind headExpr args _ _) =
         let self = case kind of
                 SemanticCall obl -> [oblMethod obl]
                 MethodCall _ -> []

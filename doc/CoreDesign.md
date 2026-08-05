@@ -212,6 +212,10 @@ availability are never evaluated during conversion.
 Identity/equality is an indexed inductive family with a reflexivity constructor.
 `Refl` checks only when both endpoints are definitionally equal after expected
 type propagation. Laws do not receive reflexivity automatically.
+Matching `Refl` unifies its repeated constructor index with both scrutinee
+endpoints and records the resulting equality as a branch-local refinement. This
+supports symmetry, transitivity, transport, and dependent index rewriting while
+preserving concrete mismatch rejection.
 
 ### 7.3 Normalization boundary
 

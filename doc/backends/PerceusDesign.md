@@ -62,7 +62,7 @@ also used in production by Koka and Lean4).
 
 ### 1.3 Success Criteria
 
-1. Every configured `BCTest_Core` assertion passes on native and bytecode.
+1. Every configured `BCTest_Core` assertion passes on LLVM native.
 2. All configured AWFY benchmarks finish without OOM at their stress setting.
 3. Peak RSS for `AWFY_List` ≤ 10 MB (currently grows unbounded).
 4. Reverse of a 10M-element `List` completes without arena expansion beyond
@@ -858,7 +858,7 @@ allocs, reuses, frees) at exit. Checked assertions:
 
 ### 10.3 Regression: BCTest_Core
 
-Every assertion configured in `BCTest_Core` must pass on native and bytecode.
+Every assertion configured in `BCTest_Core` must pass on LLVM native.
 The exact count is owned by the executable test file, not frozen in this design.
 
 ### 10.4 AWFY

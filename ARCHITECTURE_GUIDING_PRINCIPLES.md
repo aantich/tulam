@@ -487,7 +487,8 @@ Latest validated finding:
 
 - A targeted TC-side change in `TypeCheck.inferAppElab` was implemented so semantic-implicit callees emit structure constraints at application sites, rather than only when names are looked up through `infer`.
 - This was directionally correct but **not sufficient** to fix `BCTest_Core`.
-- After the change, the compiler still builds and tests, but `tests/run_backends.sh tests/programs/BCTest_Core.tl` still reports:
+- At the time of this historical finding, the old multi-backend runner still
+  reported:
   - bytecode runtime failures (`1+2 -> <non-int>`, `10-3 -> 42`, then pattern-match failure)
   - native lowering failure due to unresolved `!=` in `==Int`
 - Conclusion: the remaining bottleneck is deeper than shallow typed preservation or ad-hoc call-site constraint emission.

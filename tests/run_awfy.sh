@@ -1,8 +1,8 @@
 #!/bin/bash
-# AWFY Benchmark Suite: Bytecode VM vs Native LLVM
+# AWFY Benchmark Suite: Native LLVM reference backend
 #
-# Runs all Are-We-Fast-Yet benchmarks on both backends and produces
-# a comparison table. Each benchmark has its own self-timing via clockNanos.
+# Runs all Are-We-Fast-Yet benchmarks on the native reference backend.
+# Each benchmark has its own self-timing via clockNanos.
 #
 # Usage: ./tests/run_awfy.sh
 
@@ -17,8 +17,6 @@ RUN_TIMEOUT="${RUN_TIMEOUT:-120}"
 
 BOLD='\033[1m'
 RED='\033[0;31m'
-GREEN='\033[0;32m'
-CYAN='\033[0;36m'
 NC='\033[0m'
 
 # AWFY benchmarks. Override for focused diagnosis without weakening the
@@ -47,26 +45,15 @@ run_with_timeout() {
     fi
 }
 
-echo -e "${BOLD}=== AWFY Benchmark Suite: Bytecode VM vs Native LLVM ===${NC}"
+echo -e "${BOLD}=== AWFY Benchmark Suite: Native LLVM Reference ===${NC}"
 echo ""
 
 # --- Header ---
-printf "${BOLD}%-14s %14s %14s %10s${NC}\n" "Benchmark" "Bytecode VM" "Native LLVM" "Speedup"
-printf "%-14s %14s %14s %10s\n" "──────────────" "──────────────" "──────────────" "──────────"
+printf "${BOLD}%-14s %14s${NC}\n" "Benchmark" "Native LLVM"
+printf "%-14s %14s\n" "──────────────" "──────────────"
 
 for bench in $BENCHMARKS; do
     file="tests/awfy/AWFY_${bench}.tl"
-
-    # --- Bytecode ---
-    set +e
-    BC_OUT=$(printf ':load %s\n:bc run main\n:quit\n' "$file" | run_with_timeout "$RUN_TIMEOUT" stack exec tulam -- 2>&1)
-    bc_status=$?
-    set -e
-    bc_avg=$(echo "$BC_OUT" | sed -n 's/.*average: \([0-9][0-9]*\)us.*/\1/p' | head -1)
-    [ -z "$bc_avg" ] && bc_avg=0
-    if [ "$bc_status" -ne 0 ] || [ "$bc_avg" -le 0 ] || echo "$BC_OUT" | grep -q 'ERROR: verification failed'; then
-        failures=$((failures + 1))
-    fi
 
     # --- Native ---
     set +e
@@ -102,46 +89,30 @@ for bench in $BENCHMARKS; do
         fi
     }
 
-    if [ "$bc_avg" -gt 0 ]; then
-        bc_str=$(format_us "$bc_avg")
-    else
-        bc_str="FAILED"
-    fi
     if [ "$nat_avg" -gt 0 ]; then
         nat_str=$(format_us "$nat_avg")
     else
         nat_str="FAILED"
     fi
 
-    # --- Speedup ---
-    if [ "$nat_avg" -gt 0 ]; then
-        speedup=$(awk "BEGIN { printf \"%.0fx\", $bc_avg / $nat_avg }")
-        color="$GREEN"
-    else
-        speedup="--"
-        color="$RED"
-    fi
-
-    printf "%-14s %14s %14s ${color}%10s${NC}\n" "$bench" "$bc_str" "$nat_str" "$speedup"
+    printf "%-14s %14s\n" "$bench" "$nat_str"
     if [ -n "$RESULTS_FILE" ]; then
         status="pass"
-        if [ "$bc_status" -ne 0 ] || [ "$bc_avg" -le 0 ] \
-           || [ "$nat_compile_status" -ne 0 ] || [ "$nat_run_status" -ne 0 ] \
+        if [ "$nat_compile_status" -ne 0 ] || [ "$nat_run_status" -ne 0 ] \
            || [ "$nat_avg" -le 0 ] \
-           || echo "$BC_OUT" | grep -q 'ERROR: verification failed' \
            || echo "$NAT_OUT" | grep -q 'ERROR: verification failed'; then
             status="fail"
         fi
-        printf '{"suite":"awfy","benchmark":"%s","bytecodeUs":%s,"nativeUs":%s,"status":"%s"}\n' \
-            "$bench" "$bc_avg" "$nat_avg" "$status" >> "$RESULTS_FILE"
+        printf '{"suite":"awfy","benchmark":"%s","backend":"native","nativeUs":%s,"status":"%s"}\n' \
+            "$bench" "$nat_avg" "$status" >> "$RESULTS_FILE"
     fi
 done
 
 echo ""
 echo -e "${BOLD}Times are per-iteration averages${NC}, self-measured via clockNanos()."
-echo "Both backends exclude startup/loading overhead."
+echo "Native timings exclude compiler startup and loading overhead."
 
 if [ "$failures" -ne 0 ]; then
-    echo -e "${RED}AWFY failed: ${failures} backend row(s) were invalid.${NC}"
+    echo -e "${RED}AWFY failed: ${failures} native benchmark(s) were invalid.${NC}"
     exit 1
 fi

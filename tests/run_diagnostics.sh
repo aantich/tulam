@@ -66,8 +66,8 @@ expect_failure "type diagnostic" "TLC-TYPE-0001" \
   check tests/diagnostics/D02_TypeMismatch.tl --color never
 expect_failure "safety diagnostic" "TLC-SAFE-0001" \
   check tests/diagnostics/D04_SafetyCoverage.tl --color never
-expect_failure "backend entry diagnostic" "TLC-BC-0001" \
-  run tests/diagnostics/D03_EntryArity.tl --entry needsArgument --color never
+expect_failure "native target entry diagnostic" "TLC-TARGET-0002" \
+  build tests/diagnostics/D03_EntryArity.tl --entry missing --backend native --color never
 
 NO_COLOR=1 TERM=dumb stack exec tulam -- check tests/diagnostics/D01_ParseError.tl --nostdlib \
   >"$TMP/out" 2>"$TMP/err" || true

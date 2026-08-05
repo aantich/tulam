@@ -42,69 +42,53 @@ Snapshot taken on 2026-08-04 from the current worktree.
 
 ### 2.2 Known semantic gaps
 
-- Stage-R is closed and mandatory for compiled functions, but its lowering
-  currently produces the established Surface-shaped input expected by CLM.
-  Replacing that compatibility adapter with direct Stage-R -> CLM lowering is
+- Stage-R is closed and mandatory for compiled functions, but direct calls
+  currently pass through a checked Surface-shaped compatibility adapter before
+  CLM lowering. Replacing that adapter with direct Stage-R -> CLM lowering is
   architectural cleanup; it is not a semantic fallback and cannot admit an
   unelaborated expression.
-- Dependent Pi application uses capture-avoiding substitution of the accepted
-  term, and nominal subsumption preserves an explicit coercion in the dependent
-  result. Definitional conversion is demand-driven and may unfold only
-  declarations admitted by termination-based transparency metadata. Universe
-  levels are generalized and instantiated, with symbolic equality, successor,
-  maximum, cumulativity, contradiction, and positive-cycle solving.
-- Sigma parsing and internal nodes exist, but complete dependent introduction,
-  elimination, witness scope, erasure, and runtime layout do not.
-- Runtime tuple values are flat, but the checker still folds positional tuple
-  types into nested binary `Sigma` and closed named values into row chains. This
-  violates the tuple-lambda invariant and is the first Phase 3 blocker.
-- Stable binder, declaration, call, obligation, and witness identities now
-  exist. First-class evidence values, coherence, and higher-order evidence are
-  Phase 4 work.
-- Laws do not yet have a sound status/evidence model.
+- Stable binder, declaration, call, obligation, and witness identities exist,
+  but first-class evidence values, coherence, explicit evidence selection, and
+  higher-order evidence remain Phase 4 work.
+- Laws do not yet have the normative proposition-status and optimizer-trust
+  model. Repr mappings are not yet justified and selected through coherent
+  `Iso`/`Embed` evidence per target profile.
 - Effects have useful rows and handlers, but not the normative deep-handler,
   scoped-resumption, and qualifier semantics.
 - Explicit `Lazy(a)`/`~expr` call-by-need is not implemented end to end.
 - Removed `execute` and call-site `on` forms are rejected. The parser still
   contains transitional target-switch machinery, while declaration placement,
   module defaults, refinement checks, and the target plan graph are incomplete.
-- Repr mappings are not yet justified and selected through explicit Iso/Embed
-  evidence per target profile.
-- Dynamic class dispatch and lexical `super` pass bytecode/LLVM parity; general
-  effect handlers remain incomplete.
-- Class methods that directly perform algebra/structure dispatch can still
-  reach the generated CLM method path without a resolved semantic call. The
-  minimal reproducer is
-  `tests/programs/gaps/gap_phase1_dispatch_inside_class_method.tl`.
-- Higher-kinded declarations are checked, but passing a constructor such as
-  `Maybe` as a first-class argument to runtime-reachable code is not yet lowered
-  end to end. The minimal reproducer is
-  `tests/programs/gaps/gap_phase2_first_class_type_constructor.tl`.
-- General elimination of `PropEq(a, x, y)` by matching `Refl` does not yet
-  refine arbitrary indices. This is part of Phase 3 dependent/GADT matching;
-  reflexive elimination and checked `Refl` introduction are supported.
-- Structured concurrency, channels, actors, and STM are designs rather than
-  implemented language facilities.
+- Runtime/backend parity beyond the LLVM reference subset remains incomplete,
+  especially for general effect handlers and future target providers.
+- Structured concurrency, channels, actors, STM, and separate package/artifact
+  infrastructure remain designs rather than implemented language facilities.
 
 ### 2.3 Test status
 
+LLVM native is the sole reference implementation. Routine positive execution,
+correctness, AWFY, and performance gates run native only; front-end rows remain
+authoritative for syntax, typing, elaboration, diagnostics, and rejection. The
+bytecode VM is legacy/debugging code and is not a release gate, performance
+baseline, or feature-completeness criterion unless explicitly reinstated.
+
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 26 PASS, 39 expected XFAIL, 0 FAIL/XPASS across 65 target rows | primary acceptance inventory: 100 surface features, 52 programs, front end + bytecode + LLVM |
-| `stack test` | 599/599 passing | includes source-level negative rejection, closed Stage-R, dependent substitution, controlled conversion, universe solving, coercions, backend boundaries, diagnostic registry enforcement, and detailed successful-event rendering |
+| `tests/run_conformance.sh` | 38 PASS, 26 expected XFAIL, 0 FAIL/XPASS across 64 rows | primary acceptance inventory: 100 surface features, 64 programs, front end + LLVM native |
+| `stack test` | 620/620 passing | includes source-level negative rejection, closed Stage-R, dependent substitution, controlled conversion, universe solving, coercions, telescope layout, existential/GADT checking, backend boundaries, diagnostic registry enforcement, and detailed successful-event rendering |
 | `tests/run_diagnostics.sh` | 20/20 passing | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, and explanations |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | four focused Phase 0-2 tulam programs; 43/43 assertions on bytecode and 43/43 on LLVM |
-| `tests/run_backends.sh` | passing | 120/120 assertions on bytecode and 120/120 on LLVM |
-| `tests/run_classes.sh` | passing | 13/13 assertions on bytecode and 13/13 on LLVM, including checked downcast success/failure cases |
-| `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive timings on both backends |
-| `tests/bench_backends.sh 3` | passing | all seven workloads match exact expected results on both backends and emit JSONL records |
+| `tests/run_phase_programs.sh` | passing | eleven focused Phase 0-3 tulam programs; 79/79 assertions on LLVM native |
+| `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
+| `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
+| `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive native timings |
+| `tests/bench_native.sh 3` | passing | all seven workloads match exact expected results on LLVM native and emit JSONL records |
 
 The executable suite contract is recorded in `tests/manifest.json`. The
 surface-language gate is non-fail-fast and records every observation in
 `tests/conformance/results/latest.json`. Its default mode accepts only named,
 stage-pinned `XFAIL` gaps; `--require-complete` also fails while any gap remains.
-Backend, AWFY, and custom benchmark runners fail on missing output,
+Native correctness, AWFY, and custom benchmark runners fail on missing output,
 compilation/runtime failure, invalid counts, verification failure, timeout, or
 zero timing.
 
@@ -147,12 +131,12 @@ and `tests/manifest.json`.
 
 ### 3.2 Intermission: complete surface acceptance baseline
 
-Before Phase 3 proceeds, the Language Reference has an executable inventory of
-100 feature IDs across 18 families and 52 Tulam programs. The full run produces
-65 target-specific rows: 26 currently satisfy the normative expectation and 39
-are named gaps owned by Phases 3 through 13. No expected failure weakens the
-normative rule: valid future programs still expect execution, and removed or
-invalid forms still expect rejection.
+The Language Reference has an executable inventory of 100 feature IDs across 18
+families and 64 Tulam programs. The full run produces 64 rows: 38 currently
+satisfy the normative expectation and 26 are named gaps owned by Phases 4
+through 13. No expected failure weakens the normative rule: valid future
+programs still expect execution, and removed or invalid forms still expect
+rejection.
 
 The default gate answers whether the compiler regressed relative to this
 baseline. The `--require-complete` gate answers whether the entire specified
@@ -220,14 +204,14 @@ and hardened runners are the executable baseline contract.
 
 ### Goals
 
-- return unit and multi-backend correctness suites to green;
+- return unit and native-reference correctness suites to green;
 - separate genuine regressions from newly asserted conformance failures;
 - make test output reproducible and machine-readable;
 - remove inaccurate status claims from executable docs and scripts.
 
 ### Work
 
-1. Fix the bytecode pattern-match regression in `BCTest_Core.tl` execution.
+1. Fix native-reference regressions in `BCTest_Core.tl` execution.
 2. Fix LLVM emission that uses `null` where an integer/word value is required.
 3. Add a compact test manifest containing suite name, expected count, timeout,
    supported backend, and required external tools.
@@ -235,7 +219,7 @@ and hardened runners are the executable baseline contract.
    split it from the otherwise green unit suite until Phase 1 closes it.
 5. Make test scripts fail on compilation failure, zero discovered assertions,
    missing timing output, or a failed benchmark row.
-6. Run and record unit, backend, class, AWFY, and custom benchmark baselines.
+6. Run and record unit, native, class, AWFY, and custom native baselines.
 7. Add deterministic seeds, adequate timing resolution/warmup, correctness
    checks, and machine-readable benchmark records.
 
@@ -250,16 +234,17 @@ and hardened runners are the executable baseline contract.
 
 ## 6. Phase 1: Closed Typed Elaboration
 
-**Status: core implementation complete; acceptance reopened (2026-08-04).**
-`ESurface` has been removed, all supported
+**Status: complete (2026-08-04).** `ESurface` has been removed, all supported
 expression families have explicit Stage-R nodes, compiled functions require
-valid Stage-R, and both backends reject unresolved dispatch before lowering.
+valid Stage-R, and LLVM native rejects unresolved dispatch before lowering.
 Calls carry deterministic IDs, origins, and explicit direct, semantic, method,
 super, handler, intrinsic, or evidence intent. The standard library has zero
-Stage-R invariant violations and zero residual metavariables. The focused
-`P40_Phase1_ClosedElaboration.tl` program passes both backends; the class-method
-semantic-dispatch gap listed in Section 2.2 must close before the phase returns
-to fully complete status.
+Stage-R invariant violations and zero residual metavariables. Semantic dispatch
+inside class methods follows the same resolved call path as top-level code.
+`P40_Phase1_ClosedElaboration.tl` and
+`P40B_Phase1_ClassMethodDispatch.tl` pass LLVM native. Direct Stage-R -> CLM
+lowering remains architectural cleanup tracked for early Phase 4, not a reopened
+Phase 1 semantic gap.
 
 ### Goals
 
@@ -287,18 +272,17 @@ to fully complete status.
 - no unresolved `CLMIAP` reaches a backend;
 - no residual metavariable reaches specialization;
 - all calls have stable semantic IDs and explicit intent;
-- current bytecode and LLVM correctness behavior remains unchanged.
-- `P40_Phase1_ClosedElaboration.tl` passes on both backends and every supported
+- current LLVM native correctness behavior remains unchanged.
+- `P40_Phase1_ClosedElaboration.tl` passes on LLVM native and every promoted
   new call family has a focused source program.
 
 ## 7. Phase 2: Proper Pi, Universes, Equality, and Subtyping
 
-**Status: core implementation complete; acceptance reopened (2026-08-04).**
-Pi application substitutes accepted terms
+**Status: complete (2026-08-04).** Pi application substitutes accepted terms
 capture-safely; binder metadata tracks explicitness, relevance, and
 multiplicity; conversion and nominal subtyping are separate relations; and
 nominal subsumption elaborates explicit coercions. Checked `downcast` lowers
-portably to class-tag/`Maybe` cases and passes both backends.
+portably to class-tag/`Maybe` cases and passes LLVM native.
 
 Definitional equality now uses demand-driven normalization with controlled
 unfolding. A declaration is conversion-transparent only when its checked body
@@ -308,9 +292,11 @@ levels generalize and instantiate through schemes, and the residual solver
 handles equality, directed bounds, successor inversion, canonical maxima,
 self-maximum equations, contradictions, and positive successor cycles. The
 conversion audit and negative subtype/conversion regressions satisfy the core
-gate. `P41_Phase2_PiUniverses.tl` and
-`P42_Phase2_EqualitySubtyping.tl` pass both backends, while first-class runtime
-application of higher-kinded constructors remains the tracked reopening item.
+gate. Runtime-reachable first-class type constructors preserve their type-level
+argument while erasing it exactly once at the Surface -> CLM boundary.
+`P41_Phase2_PiUniverses.tl`,
+`P41B_Phase2_FirstClassTypeConstructor.tl`, and
+`P42_Phase2_EqualitySubtyping.tl` pass LLVM native.
 
 ### Goals
 
@@ -339,24 +325,28 @@ application of higher-kinded constructors remains the tracked reopening item.
 - universe inconsistency is rejected with actionable diagnostics;
 - subtype acceptance creates an inspectable coercion node;
 - no type checker path uses subtype success as definitional equality.
-- Phase 2 positive source programs pass on every supported backend, and the
+- Phase 2 positive source programs pass on LLVM native, and the
   bad-`Refl`, opaque-unfolding, subtype-as-equality, and universe-downcast
   programs are rejected in strict mode.
 
 ## 8. Phase 3: Proper Sigma and Dependent Data
 
-**Status: in progress (2026-08-04).** Parsing, normalized product types, tuple
-inference/checking, dependent left-to-right substitution, CLM, bytecode, and
-LLVM now preserve one explicit n-ary telescope/tuple. The VM has a distinct
-flat tuple heap value and both concrete backends reject, rather than truncate,
-the current 255-retained-field target limit.
+**Status: complete (2026-08-04).** Product types, tuple and record values,
+constructor payloads, calls, and existential packages preserve one explicit
+n-ary telescope through checking and Stage-R. Pi and product checking share
+left-to-right dependent substitution, stable binder identities, and one
+typed-to-runtime slot model. LLVM rejects, rather than truncates, the current
+255-retained-field target limit.
 
-Open foundation gaps are numeric positional projection syntax, projection terms
-inside dependent type syntax, unified Pi/product binder metadata, typed-to-
-runtime erasure maps, and use of the same telescope machinery for every
-constructor/class/evidence payload. Canonical label reordering between
-structural rows and ordered telescopes also remains incomplete. Proper
-existential scope and GADT refinement remain later Phase 3 work.
+Named and numeric projection, projection terms in dependent types, open
+structural rows, tuple patterns, dependent construction, and canonical
+left-to-right field substitution pass the reference pipeline. Existential
+introduction infers hidden witnesses, rejects ambiguity, elaborates explicit
+pack/unpack nodes, and enforces witness non-escape. Pattern checking performs
+branch-local GADT and `PropEq` index refinement while retaining concrete
+mismatch rejection. The telescope layout foundation is established for later
+evidence, class-provider, and target-discovery payloads; those later features do
+not become implemented merely by sharing the representation.
 
 ### Goals
 
@@ -384,19 +374,27 @@ existential scope and GADT refinement remain later Phase 3 work.
 - no pass-boundary invariant contains a compiler-generated nested pair encoding;
 - existential witnesses cannot escape scope;
 - erased witnesses affect typing but not runtime layout;
-- bytecode and LLVM agree on retained telescope representation;
+- LLVM native preserves retained telescope representation and stable slots;
 - GADT and dependent-record tests pass in strict mode.
 
 ### Current executable evidence
 
 - `P43_Phase3_TelescopeValues.tl` exercises anonymous, labelled, nested, and
-  composed three-field values on bytecode and LLVM;
+  composed three-field values on LLVM native;
 - `P44_Phase3_DependentTelescopes.tl` exercises dependent construction,
-  projection, extension, and higher-order composition on both backends;
-- passing conformance programs exercise both helper-mediated and direct
-  expected-type dependent telescope introduction on bytecode and LLVM;
-- conformance future cases pin positional projection and projection-in-type
-  parsing until those normative forms are implemented.
+  projection, extension, and higher-order composition on LLVM native;
+- `P45_Phase3_ExistentialPackages.tl` exercises witness inference, packaging,
+  unpacking, higher-order use, and native layout;
+- `P46_Phase3_GADTRefinement.tl` exercises indexed constructors, dependent
+  records, and branch-local result refinement;
+- `P47_Phase3_EqualityRefinement.tl` exercises equality symmetry,
+  transitivity, higher-kinded transport, and arbitrary index rewriting;
+- `N04`, `N14`, and `N15` reject escaping or ambiguous existential witnesses
+  and concrete GADT index mismatch; the Phase 2 bad-`Refl` negative continues
+  to reject definitionally distinct values;
+- the promoted `F01`, `F09`, `F18`, `F19`, `F21`, and `F22` programs cover
+  existential/quantifier spellings, open records, tuple patterns, and
+  projection syntax through LLVM native.
 
 ## 9. Phase 4: Evidence, Coherence, Laws, and Repr
 
@@ -465,7 +463,7 @@ existential scope and GADT refinement remain later Phase 3 work.
 
 ### Goals
 
-- make bytecode and LLVM reliable hosts for the complete semantic core;
+- make LLVM native a reliable host for the complete semantic core;
 - establish memory safety before laziness, remote execution, and concurrency.
 
 ### Work
@@ -473,7 +471,7 @@ existential scope and GADT refinement remain later Phase 3 work.
 1. Complete general capturing closures and a stable closure calling convention.
 2. Complete class construction, field access, dynamic calls, super calls, and
    target-independent fallback dispatch in LLVM.
-3. Implement the Phase 5 handler strategies in both backends.
+3. Implement the Phase 5 handler strategies in LLVM native.
 4. Introduce ownership/provenance analysis before any last-use deallocation.
 5. Implement tested RC/drop/reuse or another selected production memory model.
 6. Define foreign ownership, pinning, finalization, and callback lifetimes.
@@ -483,7 +481,7 @@ existential scope and GADT refinement remain later Phase 3 work.
 
 ### Acceptance gate
 
-- the full semantic conformance suite passes on bytecode and LLVM;
+- the full semantic conformance suite passes on LLVM native;
 - long-running allocation tests have bounded memory;
 - closure, class, effect, error, and cleanup behavior is equivalent;
 - sanitizers/provenance tests show no use-after-free or double-free;
@@ -515,7 +513,7 @@ existential scope and GADT refinement remain later Phase 3 work.
 - black holes are diagnosed;
 - infinite productive structures work;
 - strict programs pay no mandatory thunk allocation cost;
-- bytecode and LLVM pass identical lazy/effect interaction tests.
+- LLVM native passes the complete lazy/effect interaction tests.
 
 ## 13. Phase 8: Abstract Target Surface and Static Planning
 
@@ -543,7 +541,8 @@ existential scope and GADT refinement remain later Phase 3 work.
 7. Check every target variant as a refinement of a canonical declaration.
 8. Infer capability, effect, representation, ABI, and transfer requirements.
 9. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
-10. Model current bytecode and LLVM outputs as initial target providers.
+10. Model LLVM native as the initial target provider, followed by the local
+    process/container provider used to prove provider independence.
 
 ### Acceptance gate
 
@@ -554,8 +553,8 @@ existential scope and GADT refinement remain later Phase 3 work.
   before project code is loaded with structured diagnostics;
 - legacy target-switch and call-site placement syntax is rejected;
 - variant contract mismatches fail before code generation;
-- one canonical function can produce bytecode and LLVM target variants through
-  the same planning API;
+- one canonical function can produce LLVM native and local isolated-process
+  variants through the same planning API;
 - plan dumps explain selection, requirements, and rejected alternatives.
 
 ## 14. Phase 9: Dynamic Targets, Transfer, and Fallback
@@ -604,7 +603,7 @@ existential scope and GADT refinement remain later Phase 3 work.
 4. Add target variants for matrix, vector, transform, statistics, and collection
    primitives while preserving canonical contracts.
 5. Introduce an accelerator target provider only after the abstract contracts
-   work for bytecode, LLVM, and process/container targets.
+   work for LLVM native and process/container targets.
 6. Implement kernel legality checks, fusion, buffer residence, transfer planning,
    asynchronous launch, and compatible general-target fallback.
 7. Gate reassociation/vectorization on numeric semantics and validated laws;
@@ -696,7 +695,7 @@ existential scope and GADT refinement remain later Phase 3 work.
    contracts, target requirements, and law status.
 2. Separate semantic interface hashes from target artifact hashes.
 3. Implement incremental and parallel module compilation.
-4. Serialize bytecode, native objects, target plan fragments, and debug maps.
+4. Serialize native objects, target plan fragments, and debug maps.
 5. Extend the Phase 8 manifest boundary with external content-addressed package
    resolution, complete lockfiles, publication/store tooling, and reproducible
    transitive dependency acquisition.
@@ -770,7 +769,8 @@ These run through all phases and do not get deferred to a cleanup phase.
 - unit and property tests for local algorithms;
 - negative tests for static rejection;
 - elaborated/core-shape tests for pass invariants;
-- bytecode/native/target differential tests;
+- LLVM native target conformance; add differential tests only for explicitly
+  promoted reference targets;
 - fuzzing for parser, substitution, unification, and serialization;
 - benchmark gates with correctness checks and recorded environments.
 
@@ -783,25 +783,24 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 20. Immediate Next Work
 
-Phase 0 is complete. Phases 1 and 2 have green focused programs but were
-reopened by the broader source-conformance pass. The highest-value sequence is:
+Phases 0 through 3 are complete. The highest-value sequence is now:
 
-1. establish the canonical n-ary telescope and reject compiler-generated pair
-   chains at typed pass boundaries;
-2. route semantic dispatch inside class methods through the same closed Stage-R
-   and specialization path as top-level functions;
-3. finish erasure/specialization for first-class higher-kinded constructor
-   arguments, then promote both gap fixtures into passing conformance programs;
-4. complete Sigma introduction, elimination, existential escape checks, and
-   retained-versus-erased witness representation;
-5. use telescopes consistently for dependent constructors, records, evidence,
-   and target discovery;
-6. replace the Stage-R-to-Surface compatibility adapter with direct Stage-R to
-   CLM lowering, preserving the closed Stage-R boundary established in Phase 1;
-7. then move evidence, algebra laws, effects, laziness, and target policies onto
-   that dependent core in the order specified by Phases 4 through 9.
+1. start Phase 4 by replacing the checked Stage-R-to-Surface compatibility
+   adapter with direct Stage-R -> CLM lowering, preserving stable call IDs,
+   explicit intent, telescope layouts, and the closed Stage-R invariant;
+2. elaborate `requires` constraints and instances to explicit typed evidence
+   binders/values, including evidence in fields, returns, higher-order
+   functions, and existential packages;
+3. define and enforce coherence, ambiguity, overlap, import priority, explicit
+   named evidence, and specialization rules before extending instance search;
+4. implement honest law proposition/status evidence and optimizer trust policy,
+   with source programs that distinguish declared, tested, validated, trusted,
+   and eventually proven laws;
+5. move `repr` selection onto coherent `Iso`/`Embed` evidence and target-profile
+   defaults, then proceed to effects, backend parity, laziness, and target
+   planning in the established phase order.
 
 The complete surface-language conformance catalog is the main acceptance gate
 for each later phase. The Phase 0 manifest, Phase 1 invariant checker, focused
-phase programs, backend differential suites, and benchmarks remain supporting
+phase programs, native reference suites, and benchmarks remain supporting
 gates.

@@ -1,8 +1,8 @@
 #!/bin/bash
-# Benchmark: Native (LLVM) vs Bytecode VM
+# Benchmark: Native LLVM reference backend
 #
-# Runs each benchmark N iterations and reports average wall-clock times.
-# Usage: ./tests/bench_backends.sh [iterations]
+# Runs each benchmark N iterations and reports average wall-clock time.
+# Usage: ./tests/bench_native.sh [iterations]
 
 set -euo pipefail
 
@@ -20,9 +20,7 @@ RESULTS_FILE="${TULAM_RESULTS_FILE:-}"
 
 BOLD='\033[1m'
 RED='\033[0;31m'
-GREEN='\033[0;32m'
 CYAN='\033[0;36m'
-YELLOW='\033[0;33m'
 NC='\033[0m'
 
 # --- Benchmarks: each is (name, file, entry_function) ---
@@ -38,7 +36,7 @@ cleanup() {
 }
 trap cleanup EXIT
 cat > "$BENCH_FILE" << 'TULAM_EOF'
-/// Performance benchmarks for native vs bytecode comparison.
+/// Performance benchmarks for the native reference backend.
 /// Each benchmark runs a tight loop to get measurable time.
 
 /// --- Arithmetic: sum 1..N ---
@@ -140,7 +138,7 @@ function run_bench_strings()    : Unit = action { let { r = bench_strings() } in
 function run_bench() : Unit = action { putStrLn("bench"); };
 TULAM_EOF
 
-echo -e "${BOLD}=== tulam Backend Performance Benchmark ===${NC}"
+echo -e "${BOLD}=== tulam Native Performance Benchmark ===${NC}"
 echo -e "Iterations: ${CYAN}$ITERS${NC}"
 echo ""
 
@@ -152,16 +150,6 @@ time_ms() {
     end=$(python3 -c 'import time; print(int(time.monotonic_ns()))')
     echo $(( (end - start) / 1000000 ))
 }
-
-# --- Measure bytecode startup baseline (load + quit, no computation) ---
-echo -ne "Measuring bytecode startup baseline... "
-BC_BASE_TOTAL=0
-for i in $(seq 1 3); do
-    ms=$(time_ms "printf ':load %s\n:quit\n' '$BENCH_FILE' | $TULAM")
-    BC_BASE_TOTAL=$((BC_BASE_TOTAL + ms))
-done
-BC_BASELINE=$((BC_BASE_TOTAL / 3))
-echo -e "${CYAN}${BC_BASELINE} ms${NC}"
 
 # --- Measure native startup baseline ---
 # Compile a no-op entry for baseline
@@ -181,7 +169,7 @@ NAT_BASELINE=$((NAT_BASE_TOTAL / 3))
 echo -e "${CYAN}${NAT_BASELINE} ms${NC}"
 echo ""
 
-BENCHMARKS="${BACKEND_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings}"
+BENCHMARKS="${NATIVE_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings}"
 
 expected_result() {
     case "$1" in
@@ -195,8 +183,8 @@ expected_result() {
     esac
 }
 
-printf "${BOLD}%-16s %14s %14s %10s${NC}\n" "Benchmark" "Bytecode VM" "Native LLVM" "Speedup"
-printf "%-16s %14s %14s %10s\n" "────────────────" "──────────────" "──────────────" "──────────"
+printf "${BOLD}%-16s %14s${NC}\n" "Benchmark" "Native LLVM"
+printf "%-16s %14s\n" "────────────────" "──────────────"
 
 for bench in $BENCHMARKS; do
     entry="run_bench_${bench}"
@@ -210,32 +198,14 @@ for bench in $BENCHMARKS; do
     fi
 
     expected=$(expected_result "$bench")
-    BC_CHECK=$(printf ':load %s\n:bc run %s\n:quit\n' "$BENCH_FILE" "$entry" | $TULAM 2>&1)
     NAT_CHECK=$($NATIVE_BIN 2>&1)
-    BC_ACTUAL=$(echo "$BC_CHECK" | sed $'s/\x1b\[[0-9;]*m//g' \
-        | grep -Eo -- '-?[0-9]+[[:space:]]*$' | tail -1 | tr -d '[:space:]' || true)
     NAT_ACTUAL=$(echo "$NAT_CHECK" | sed $'s/\x1b\[[0-9;]*m//g' \
         | grep -Eo -- '-?[0-9]+[[:space:]]*$' | tail -1 | tr -d '[:space:]' || true)
-    if [ "$BC_ACTUAL" != "$expected" ]; then
-        echo -e "${RED}Bytecode correctness check failed for ${bench}; expected ${expected}, got ${BC_ACTUAL:-<none>}.${NC}" >&2
-        echo "$BC_CHECK" >&2
-        exit 1
-    fi
     if [ "$NAT_ACTUAL" != "$expected" ]; then
         echo -e "${RED}Native correctness check failed for ${bench}; expected ${expected}, got ${NAT_ACTUAL:-<none>}.${NC}" >&2
         echo "$NAT_CHECK" >&2
         exit 1
     fi
-
-    # Bytecode timing (subtract baseline)
-    bc_total=0
-    for i in $(seq 1 "$ITERS"); do
-        ms=$(time_ms "printf ':load %s\n:bc run %s\n:quit\n' '$BENCH_FILE' '$entry' | $TULAM")
-        adjusted=$((ms - BC_BASELINE))
-        [ "$adjusted" -lt 1 ] && adjusted=1
-        bc_total=$((bc_total + adjusted))
-    done
-    bc_avg=$((bc_total / ITERS))
 
     # Native timing (subtract baseline)
     nat_total=0
@@ -256,28 +226,14 @@ for bench in $BENCHMARKS; do
             echo "${ms} ms"
         fi
     }
-    bc_str=$(format_time "$bc_avg")
     nat_str=$(format_time "$nat_avg")
 
-    # Speedup
-    if [ "$nat_avg" -gt 0 ]; then
-        speedup=$(awk "BEGIN { printf \"%.1fx\", $bc_avg / $nat_avg }")
-    else
-        speedup="--"
-    fi
-
-    if [ "$nat_avg" -lt "$bc_avg" ]; then
-        color="$GREEN"
-    else
-        color="$RED"
-    fi
-
-    printf "%-16s %14s %14s ${color}%10s${NC}\n" "$bench" "$bc_str" "$nat_str" "$speedup"
+    printf "%-16s %14s\n" "$bench" "$nat_str"
     if [ -n "$RESULTS_FILE" ]; then
-        printf '{"suite":"backend-microbenchmarks","benchmark":"%s","iterations":%s,"bytecodeMs":%s,"nativeMs":%s,"expected":"%s","status":"pass"}\n' \
-            "$bench" "$ITERS" "$bc_avg" "$nat_avg" "$expected" >> "$RESULTS_FILE"
+        printf '{"suite":"native-microbenchmarks","benchmark":"%s","backend":"native","iterations":%s,"nativeMs":%s,"expected":"%s","status":"pass"}\n' \
+            "$bench" "$ITERS" "$nat_avg" "$expected" >> "$RESULTS_FILE"
     fi
 done
 
 echo ""
-echo -e "Baselines subtracted: bytecode=${BC_BASELINE}ms (startup+load), native=${NAT_BASELINE}ms (process start)"
+echo -e "Native process-start baseline subtracted: ${NAT_BASELINE}ms"

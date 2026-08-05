@@ -147,7 +147,7 @@ Each normative construct needs:
 3. positive typing cases;
 4. negative typing and scope cases;
 5. core-shape assertions for elaboration invariants;
-6. bytecode/native differential behavior where supported;
+6. LLVM native execution behavior for every positive program;
 7. target-variant equivalence tests where target overlays exist;
 8. diagnostic snapshots for ambiguous or invalid programs.
 

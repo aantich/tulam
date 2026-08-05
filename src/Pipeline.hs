@@ -260,6 +260,14 @@ processBinding (Action lam, si) env = pure $ addLambda (lamName lam) lam env
 
 -- now extracting constructors from SumTypes, body is guaranteed to be
 -- a list of Lambdas under Constructors constructor
+processBinding (tp@(SumType lam@(Lambda typName typArgs (Exists _ _) _ _ _)), _si) env = do
+    let typeLevelLam = if Prelude.null typArgs
+            then Nothing
+            else
+                let retBody = App (Id typName) (Prelude.map (\v -> Id (name v)) typArgs)
+                in Just $ (mkLambda typName typArgs retBody (U (LConst 0))) { lamSrcInfo = lamSrcInfo lam }
+        env1 = addNamedSumType tp env
+    pure $ maybe env1 (\tll -> addLambda typName tll env1) typeLevelLam
 processBinding ( tp@(SumType lam@(Lambda typName typArgs (Constructors cons) typTyp _ _)), si) env = do
     -- resolve any spread fields (..Name) in constructor params
     let cons' = Prelude.map (resolveSpreadFields env) cons
@@ -1415,7 +1423,8 @@ wrapClmBody clm _ = clm
 
 varToCLMVar e scope v = (name v, exprToCLM' e scope (val v))
 
-varsToCLMVars e scope vs = Prelude.map (varToCLMVar e scope) vs
+varsToCLMVars e scope vs = Prelude.map (varToCLMVar e scope)
+    (Prelude.filter isRuntimeVar vs)
 
 patternCheckToCLM :: Environment -> Set.HashSet Name -> Expr -> CLMPatternCheck
 patternCheckToCLM e scope (PatternGuard (PCheckTag ct) ex) = CLMCheckTag ct (exprToCLM' e scope ex)
@@ -1459,7 +1468,7 @@ warnShadow _ _ = id
 -- | Collect param names and emit shadowing warnings.
 scopeFromParams :: Environment -> Name -> [Var] -> Set.HashSet Name
 scopeFromParams env ctx ps =
-    let names = [name v | v <- ps, not (isImplicitVar v)]
+    let names = [name v | v <- ps, isRuntimeVar v]
         addName acc n = case checkShadowing env n of
             Just _  -> warnShadow ctx n (Set.insert n acc)
             Nothing -> Set.insert n acc
@@ -1473,6 +1482,24 @@ exprToCLM' :: Environment -> Set.HashSet Name -> Expr -> CLMExpr
 exprToCLM' _ _ UNDEFINED = CLMEMPTY
 exprToCLM' env scope (Binding v) = CLMBIND (name v) (exprToCLM' env scope $ val v)
 exprToCLM' env scope (Statements exs) = CLMPROG (Prelude.map (exprToCLM' env scope) exs)
+-- Let nodes may be introduced by typed elaboration after surface desugaring
+-- (notably checked existential elimination). Lower them directly as nested
+-- lambda applications so lexical scope and sequential binding are preserved.
+exprToCLM' env scope (LetIn binds bodyExpr) = lowerLet scope binds
+  where
+    lowerLet currentScope [] = exprToCLM' env currentScope bodyExpr
+    lowerLet currentScope ((v, rhs):rest) =
+      let rhsClm = exprToCLM' env currentScope rhs
+          nextScope = Set.insert (name v) currentScope
+          bodyClm = lowerLet nextScope rest
+          binder = (name v, exprToCLM' env currentScope (typ v))
+      in CLMAPP (CLMLAM (CLMLam [binder] bodyClm)) [rhsClm]
+exprToCLM' env scope (ExistentialPack _ payload _) = exprToCLM' env scope payload
+exprToCLM' env scope (Unpack package _witness payloadName bodyExpr) =
+    let packageClm = exprToCLM' env scope package
+        bodyScope = Set.insert payloadName scope
+        bodyClm = exprToCLM' env bodyScope bodyExpr
+    in CLMAPP (CLMLAM (CLMLam [(payloadName, CLMEMPTY)] bodyClm)) [packageClm]
 -- Elaboration annotates both callees and receivers. Canonicalize the callee
 -- before recognizing constructors, methods, and super calls; otherwise a
 -- method is mistaken for a function-valued field and invoked as a closure.
@@ -1572,26 +1599,33 @@ exprToCLM' env scope e@(App callee exs)
         let newArgs = Prelude.map (exprToCLM' env scope) exs
         in CLMAPP (CLMID nm) newArgs
     | Just nm <- namedCallee callee =
-        let newArgs = Prelude.map (exprToCLM' env scope) exs
+        let mfun = lookupLambda nm env
             mcons = lookupConstructor nm env
         in  case mcons of
                 Just (cons, i) ->
-                      if (Prelude.length (params cons) /= (Prelude.length newArgs) )
+                      let newArgs = Prelude.map (exprToCLM' env scope) exs
+                      in if (Prelude.length (params cons) /= (Prelude.length newArgs) )
                       then CLMERR ("[CLM] wrong number of arguments in constructor application: " ++ show e) SourceInteractive
                       else CLMCON (ConsTag nm i) newArgs
                 Nothing ->
-                    let mfun = lookupLambda nm env
-                    in  case mfun of
+                    case mfun of
                             Just fun ->
+                                let explicitParams = Prelude.filter (not . isImplicitVar) (params fun)
+                                    paired = Prelude.zip explicitParams exs
+                                    retained = [arg | (param, arg) <- paired, isRuntimeVar param]
+                                    extras = Prelude.drop (Prelude.length explicitParams) exs
+                                    runtimeParams = Prelude.filter isRuntimeVar (params fun)
+                                    newArgs = Prelude.map (exprToCLM' env scope) (retained ++ extras)
+                                in
                                 if (hasImplicit fun)
                                 then CLMIAP (CLMID nm) newArgs
                                 else
-                                    if (Prelude.length (params fun) > (Prelude.length newArgs) )
+                                    if (Prelude.length runtimeParams > (Prelude.length newArgs) )
                                     then CLMPAP (CLMID nm) newArgs
-                                    else if (Prelude.length (params fun) == (Prelude.length newArgs) )
+                                    else if (Prelude.length runtimeParams == (Prelude.length newArgs) )
                                         then CLMAPP (CLMID nm) newArgs
                                         else CLMERR ("[CLM] function is given more arguments than it can handle: " ++ show e) SourceInteractive
-                            Nothing -> CLMAPP (CLMID nm) newArgs
+                            Nothing -> CLMAPP (CLMID nm) (Prelude.map (exprToCLM' env scope) exs)
   where
     namedCallee (Id n) = Just n
     namedCallee (Typed inner _) = namedCallee inner
