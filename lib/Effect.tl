@@ -42,9 +42,9 @@ handler StdConsole : Console = default {
 };
 
 handler SilentConsole : Console = {
-    function readLine() = "";
-    function putStrLn(s) = Unit;
-    function putStr(s) = Unit
+    function readLine() = resume("");
+    function putStrLn(s) = resume(Unit);
+    function putStr(s) = resume(Unit)
 };
 
 // ============================================================================

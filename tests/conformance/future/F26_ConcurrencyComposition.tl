@@ -16,12 +16,12 @@ function f26_scoped() : Int = withScope(fn(scope) =
     } in received + await(spawn(scope, fn() = parFold(Cons(1, Cons(1, Nil)), 0,
         fn(left, right) = left + right))));
 
-function f26_assert(name:String, condition:Bool) : Unit = action {
+function f26_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f26_assert("concurrency composition", f26_scoped() == 42);
 };

@@ -6,14 +6,14 @@
 # results in a formatted comparison table.
 #
 # Usage:
-#   ./benchmarks/awfy/run_benchmarks.sh [--backends=cpp,hs,js,ghci,bc,native] [--iters=N]
+#   ./benchmarks/awfy/run_benchmarks.sh [--backends=cpp,hs,js,native] [--iters=N]
 #
 # Backends:
 #   cpp     — C++ reference implementation
 #   hs      — Haskell (GHC -O2 compiled) reference implementation
 #   js      — JavaScript (Node.js) reference implementation
-#   ghci    — Haskell (runghc interpreted) reference implementation
-#   bc      — tulam bytecode VM
+#   ghci    — Haskell (runghc interpreted), available only when requested
+#   bc      — legacy tulam bytecode VM, available only when requested
 #   native  — tulam LLVM native compilation
 #
 # Adding new backends:
@@ -34,7 +34,7 @@ CPP_HARNESS="${TMPDIR:-/tmp}/tulam_awfy_cpp_harness.$$"
 ITERS=10
 
 BENCHMARKS=(List Queens Permute Sieve Towers NBody Bounce Storage Mandelbrot)
-DEFAULT_BACKENDS="cpp,hs,js,ghci,bc,native"
+DEFAULT_BACKENDS="cpp,hs,js,native"
 
 # Inner iterations for JS/C++ reference implementations.
 # For most benchmarks: 1 (match tulam's single-call-per-measurement).
@@ -67,12 +67,21 @@ for arg in "$@"; do
     --backends=*) BACKENDS="${arg#*=}" ;;
     --iters=*)    ITERS="${arg#*=}" ;;
     --help)
-      echo "Usage: $0 [--backends=cpp,hs,js,ghci,bc,native] [--iters=N]"
+      echo "Usage: $0 [--backends=cpp,hs,js,native] [--iters=N]"
+      echo "Legacy ghci and bc runners are available only when named explicitly."
       exit 0 ;;
   esac
 done
 
 IFS=',' read -ra BACKEND_LIST <<< "$BACKENDS"
+
+for backend in "${BACKEND_LIST[@]}"; do
+  if [ "$backend" = "native" ] || [ "$backend" = "bc" ]; then
+    source "$PROJECT_ROOT/tests/test_common.sh"
+    resolve_tulam_compiler "$PROJECT_ROOT"
+    break
+  fi
+done
 
 # =============================================================================
 # Backend runners
@@ -89,7 +98,14 @@ run_cpp() {
     return
   fi
   local output
-  output=$("$harness" "$bench" "$iters" "$inner" 2>&1)
+  if ! output=$("$harness" "$bench" "$iters" "$inner" 2>&1); then
+    echo "ERR"
+    return
+  fi
+  if echo "$output" | grep -Eqi 'ERROR:|verification failed|incorrect result|benchmark failed'; then
+    echo "ERR"
+    return
+  fi
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
@@ -108,7 +124,14 @@ run_js() {
   fi
   local output
   local inner=$(get_inner_iters "$bench")
-  output=$(cd "$REF_JS" && node harness.js "$bench" "$iters" "$inner" 2>&1)
+  if ! output=$(cd "$REF_JS" && node harness.js "$bench" "$iters" "$inner" 2>&1); then
+    echo "ERR"
+    return
+  fi
+  if echo "$output" | grep -Eqi 'ERROR:|verification failed|incorrect result|benchmark failed'; then
+    echo "ERR"
+    return
+  fi
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
@@ -141,7 +164,14 @@ run_hs() {
     fi
   fi
   local output
-  output=$("$binary" "$iters" "$inner" 2>&1)
+  if ! output=$("$binary" "$iters" "$inner" 2>&1); then
+    echo "ERR"
+    return
+  fi
+  if echo "$output" | grep -Eqi 'ERROR:|verification failed|incorrect result|benchmark failed'; then
+    echo "ERR"
+    return
+  fi
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
@@ -165,7 +195,14 @@ run_ghci() {
     return
   fi
   local output
-  output=$(runghc "$src" "$iters" "$inner" 2>&1)
+  if ! output=$(runghc "$src" "$iters" "$inner" 2>&1); then
+    echo "ERR"
+    return
+  fi
+  if echo "$output" | grep -Eqi 'ERROR:|verification failed|incorrect result|benchmark failed'; then
+    echo "ERR"
+    return
+  fi
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
@@ -185,7 +222,7 @@ run_bc() {
   fi
   local output
   output=$(echo -e ":load lib/Backend/LLVM/Native.tl\n:load $tlfile\n:bc run main\n:quit" | \
-    (cd "$PROJECT_ROOT" && stack exec tulam) 2>&1)
+    (cd "$PROJECT_ROOT" && "$TULAM_BIN") 2>&1)
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
@@ -204,20 +241,30 @@ run_native() {
     echo "SKIP"
     return
   fi
-  # Compile
-  echo -e ":load lib/Backend/LLVM/Native.tl\n:load $tlfile\n:compile native main\n:quit" | \
-    (cd "$PROJECT_ROOT" && stack exec tulam) > /dev/null 2>&1
-  if [ ! -x /tmp/tulam_native ]; then
+  if ! (cd "$PROJECT_ROOT" && "$TULAM_BIN" build "$tlfile" \
+      --backend native --entry main --output "$binary" --color never \
+      --fp-contract=off) \
+      > /dev/null 2>&1 || [ ! -x "$binary" ]; then
     echo "ERR"
     return
   fi
-  cp /tmp/tulam_native "$binary"
   local output
-  output=$("$binary" 2>&1)
-  local total
-  total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
-  if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
-    echo $(( total / iters ))
+  if ! output=$("$binary" 2>&1); then
+    echo "ERR"
+    return
+  fi
+  if echo "$output" | grep -Eqi 'ERROR:|verification failed|incorrect result|benchmark failed'; then
+    echo "ERR"
+    return
+  fi
+  local reported_iters average
+  reported_iters=$(echo "$output" | sed -n \
+    "s/^${bench}: iterations=\([0-9][0-9]*\) average: [0-9][0-9]*us.*/\1/p" | head -1)
+  average=$(echo "$output" | sed -n \
+    "s/^${bench}: iterations=[0-9][0-9]* average: \([0-9][0-9]*\)us.*/\1/p" | head -1)
+  if [ "$reported_iters" = "$iters" ] && [ -n "$average" ] \
+     && [ "$average" -gt 0 ] 2>/dev/null; then
+    echo "$average"
   else
     echo "ERR"
   fi
@@ -254,6 +301,12 @@ format_us() {
   fi
 }
 
+contains_backend() {
+  local needle=$1
+  for b in "${BACKEND_LIST[@]}"; do [ "$b" = "$needle" ] && return 0; done
+  return 1
+}
+
 # =============================================================================
 # Main
 # =============================================================================
@@ -262,7 +315,16 @@ echo ""
 echo "===== AWFY Benchmark Suite ====="
 echo "Iterations: $ITERS per benchmark"
 echo "Backends:   ${BACKEND_LIST[*]}"
+if contains_backend "native"; then
+  echo "Tulam FP:  contraction off"
+fi
 echo ""
+
+if contains_backend "native" && [ "$ITERS" -ne 10 ]; then
+  echo "ERROR: --iters cannot change native Tulam's self-timed iteration count."
+  echo "Use the canonical 10 iterations (3 for NBody and Mandelbrot), or omit native."
+  exit 2
+fi
 
 # Build the C++ reference from source for this run. The repository also carries
 # a convenience binary, but reusing it would make results depend on when and
@@ -284,11 +346,6 @@ trap "rm -f $RESULTS_FILE $CPP_HARNESS /tmp/tulam_awfy_*" EXIT
 # Only shown when both sides are present in BACKEND_LIST
 RATIO_PAIRS=()
 RATIO_LABELS=()
-contains_backend() {
-  local needle=$1
-  for b in "${BACKEND_LIST[@]}"; do [ "$b" = "$needle" ] && return 0; done
-  return 1
-}
 if contains_backend "native" && contains_backend "cpp"; then
   RATIO_PAIRS+=("native:cpp"); RATIO_LABELS+=("nat/cpp")
 fi
@@ -317,10 +374,8 @@ format_ratio() {
     echo "-"
     return
   fi
-  local ratio100=$(( num * 100 / den ))
-  local whole=$(( ratio100 / 100 ))
-  local frac=$(( (ratio100 / 10) % 10 ))
-  echo "${whole}.${frac}x"
+  awk -v numerator="$num" -v denominator="$den" \
+    'BEGIN { printf "%.2fx", numerator / denominator }'
 }
 
 # Print header
@@ -348,11 +403,15 @@ fi
 echo ""
 
 # Run benchmarks
+invalid_results=0
 for bench in "${BENCHMARKS[@]}"; do
   printf "$(pad_right $COL_BENCH "$bench")"
   for b in "${BACKEND_LIST[@]}"; do
     bench_iters=$(get_iters "$bench")
     us=$(run_$b "$bench" "$bench_iters" 2>/dev/null || echo "ERR")
+    if [ "$us" = "ERR" ] || [ "$us" = "SKIP" ]; then
+      invalid_results=$((invalid_results + 1))
+    fi
     echo "${bench} ${b} ${us}" >> "$RESULTS_FILE"
     formatted=$(format_us "$us")
     printf "  $(pad_left $COL_RESULT "$formatted")"
@@ -385,66 +444,61 @@ if [ ${#RATIO_PAIRS[@]} -gt 0 ]; then
 fi
 echo ""
 
+# Compute the geometric mean of per-benchmark runtime ratios. Invalid rows are
+# excluded here only because they are already visible as ERR/SKIP in the table.
+geomean_ratio() {
+  local numerator=$1
+  local denominator=$2
+  awk -v numerator="$numerator" -v denominator="$denominator" '
+    {
+      values[$1 SUBSEP $2] = $3
+      benches[$1] = 1
+    }
+    END {
+      count = 0
+      sum_logs = 0
+      for (bench in benches) {
+        n = values[bench SUBSEP numerator]
+        d = values[bench SUBSEP denominator]
+        if (n ~ /^[0-9]+$/ && d ~ /^[0-9]+$/ && n > 0 && d > 0) {
+          sum_logs += log(n / d)
+          count += 1
+        }
+      }
+      if (count > 0) {
+        printf "%.2fx", exp(sum_logs / count)
+      } else {
+        printf "N/A"
+      }
+    }
+  ' "$RESULTS_FILE"
+}
+
 # Print geomean ratio row (relative to first backend)
 ref_backend="${BACKEND_LIST[0]}"
 printf "$(pad_right $COL_BENCH "vs $ref_backend")"
 for b in "${BACKEND_LIST[@]}"; do
   if [ "$b" = "$ref_backend" ]; then
-    printf "  $(pad_left $COL_RESULT "1.0x")"
+    printf "  $(pad_left $COL_RESULT "1.00x")"
   else
-    sum_ratio=0
-    count=0
-    for bench in "${BENCHMARKS[@]}"; do
-      ref_us=$(grep "^${bench} ${ref_backend} " "$RESULTS_FILE" | awk '{print $3}')
-      cur_us=$(grep "^${bench} ${b} " "$RESULTS_FILE" | awk '{print $3}')
-      if [ -n "$ref_us" ] && [ -n "$cur_us" ] && \
-         [ "$ref_us" != "SKIP" ] && [ "$ref_us" != "ERR" ] && \
-         [ "$cur_us" != "SKIP" ] && [ "$cur_us" != "ERR" ] && \
-         [ "$ref_us" -gt 0 ] 2>/dev/null && [ "$cur_us" -gt 0 ] 2>/dev/null; then
-        ratio10=$(( cur_us * 10 / ref_us ))
-        sum_ratio=$(( sum_ratio + ratio10 ))
-        count=$(( count + 1 ))
-      fi
-    done
-    if [ "$count" -gt 0 ]; then
-      avg10=$(( sum_ratio / count ))
-      whole=$(( avg10 / 10 ))
-      frac=$(( avg10 % 10 ))
-      printf "  $(pad_left $COL_RESULT "${whole}.${frac}x")"
-    else
-      printf "  $(pad_left $COL_RESULT "N/A")"
-    fi
+    geomean=$(geomean_ratio "$b" "$ref_backend")
+    printf "  $(pad_left $COL_RESULT "$geomean")"
   fi
 done
-# Average ratio columns
+# Geometric-mean ratio columns
 if [ ${#RATIO_PAIRS[@]} -gt 0 ]; then
   printf "  │"
   for pair in "${RATIO_PAIRS[@]}"; do
     local_num="${pair%%:*}"
     local_den="${pair##*:}"
-    sum_ratio=0
-    count=0
-    for bench in "${BENCHMARKS[@]}"; do
-      num_us=$(grep "^${bench} ${local_num} " "$RESULTS_FILE" | awk '{print $3}')
-      den_us=$(grep "^${bench} ${local_den} " "$RESULTS_FILE" | awk '{print $3}')
-      if [ -n "$num_us" ] && [ -n "$den_us" ] && \
-         [ "$num_us" != "SKIP" ] && [ "$num_us" != "ERR" ] && \
-         [ "$den_us" != "SKIP" ] && [ "$den_us" != "ERR" ] && \
-         [ "$den_us" -gt 0 ] 2>/dev/null && [ "$num_us" -gt 0 ] 2>/dev/null; then
-        ratio10=$(( num_us * 10 / den_us ))
-        sum_ratio=$(( sum_ratio + ratio10 ))
-        count=$(( count + 1 ))
-      fi
-    done
-    if [ "$count" -gt 0 ]; then
-      avg10=$(( sum_ratio / count ))
-      whole=$(( avg10 / 10 ))
-      frac=$(( avg10 % 10 ))
-      printf "  $(pad_left $COL_RATIO "${whole}.${frac}x")"
-    else
-      printf "  $(pad_left $COL_RATIO "N/A")"
-    fi
+    geomean=$(geomean_ratio "$local_num" "$local_den")
+    printf "  $(pad_left $COL_RATIO "$geomean")"
   done
 fi
 echo ""
 echo ""
+
+if [ "$invalid_results" -ne 0 ]; then
+  echo "AWFY comparison failed: $invalid_results requested result(s) were invalid or unavailable."
+  exit 1
+fi

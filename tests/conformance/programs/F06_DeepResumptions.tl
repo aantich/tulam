@@ -30,8 +30,8 @@ function f06_assert(name:String, condition:Bool)
 };
 
 function run_all() : Eff { console:Console } Unit = action {
-    f06_assert("multi-shot result", handle f06_choose() with F06Both == 42);
-    f06_assert("copied continuation", handle f06_continue() with F06Both == 44);
-    f06_assert("deep resumed handler", handle f06_nested() with F06First == 84);
-    f06_assert("default handler is selectable", handle f06_choose() with F06First == 42);
+    f06_assert("multi-shot result", (handle f06_choose() with F06Both) == 42);
+    f06_assert("copied continuation", (handle f06_continue() with F06Both) == 44);
+    f06_assert("deep resumed handler", (handle f06_nested() with F06First) == 84);
+    f06_assert("default handler is selectable", (handle f06_choose() with F06First) == 42);
 };

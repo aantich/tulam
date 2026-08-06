@@ -57,6 +57,14 @@ Snapshot taken on 2026-08-06 from the current worktree.
 - Instances are coherent typed evidence declarations. `requires`, named
   evidence, first-class dictionaries/closures, law validation, and repr
   selection all have explicit compiler representations and native tests.
+- Phase 5 effect rows, qualified operation identities, deep lexical handlers,
+  resumptions, return/finally lifecycle clauses, default-provider precedence,
+  mutation providers, and static target-provider lowering pass their completed
+  source-language gate on LLVM native.
+- Primitive floating division has direct IEEE target providers for Float32 and
+  Float64, floating contraction is selected artifact-wide with
+  `--fp-contract=off|fast`, and pure intrinsic values participate in typed
+  target-provider planning.
 - Bytecode supports closures, mutable values, effects, and class operations at a
   useful baseline.
 - LLVM has a working CLM -> LIR -> LLVM pipeline, arithmetic, constructors,
@@ -68,8 +76,10 @@ Snapshot taken on 2026-08-06 from the current worktree.
 - Target-refined evidence and repr selection use the current canonical provider
   foundation, but profile-specific planning and fallback cannot be completed
   until the abstract target graph is implemented in Phase 8.
-- Effects have useful rows and handlers, but not the normative deep-handler,
-  scoped-resumption, and qualifier semantics.
+- Lexical handlers across recursive calls remain the one catalogued Phase 6
+  effect/backend gap; they need handler-specialized recursive workers or
+  equivalent runtime frames. Phase 5's non-recursive normative effect gate is
+  complete.
 - Explicit `Lazy(a)`/`~expr` call-by-need is not implemented end to end.
 - Removed `execute` and call-site `on` forms are rejected. The parser still
   contains transitional target-switch machinery, while declaration placement,
@@ -89,15 +99,15 @@ baseline, or feature-completeness criterion unless explicitly reinstated.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 64 PASS, 27 expected XFAIL, 0 FAIL/XPASS across 91 rows | primary acceptance inventory: 100 surface features, each with at least two independent Tulam cases; front end is 26 PASS/20 XFAIL and LLVM is 38 PASS/7 XFAIL |
-| `stack test` | 652/652 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, dependent substitution, controlled conversion, universe solving, coercions, telescope layout, existential/GADT checking, backend boundaries, diagnostic registry enforcement, and detailed successful-event rendering |
-| `tests/run_diagnostics.sh` | 20/20 passing | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, and explanations |
+| `tests/run_conformance.sh` | 123 PASS, 17 expected XFAIL, 0 FAIL/XPASS across 140 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 6-13 |
+| `stack test` | 678/678 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, existential/GADT checking, LLVM UTF-8 emission, backend boundaries, and diagnostics |
+| `tests/run_diagnostics.sh` | 24 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | seventeen focused Phase 0-4 Tulam programs; 123/123 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | 22 focused Phase 0-5 Tulam programs; 139/139 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
-| `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive native timings |
-| `tests/bench_native.sh 3` | passing | all seven workloads match exact expected results on LLVM native and emit JSONL records |
+| `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive native timings; the current full cross-language run is 1.32x C++ by geometric mean |
+| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; static-handler/direct is 1.00x in the current run |
 
 The executable suite contract is recorded in `tests/manifest.json`. The
 surface-language gate is non-fail-fast and records every observation in
@@ -153,10 +163,10 @@ complete a phase.
 
 ### 3.2 Intermission: complete surface acceptance baseline
 
-The Language Reference has an executable inventory of 100 feature IDs across 18
-families and 91 Tulam program/backend rows. Every feature has at least two
-independent source cases. Sixty-four rows currently satisfy the normative
-expectation and 27 are named gaps owned by Phases 5 through 13. No
+The Language Reference has an executable inventory of 107 feature IDs across 18
+families and 140 Tulam program/backend rows. Every feature has at least two
+independent source cases. One hundred twenty-three rows currently satisfy the
+normative expectation and 17 are named gaps owned by Phases 6 through 13. No
 expected failure weakens the normative rule: valid future
 programs still expect execution, and removed or invalid forms still expect
 rejection.
@@ -524,10 +534,10 @@ refinement composes with this rule when Phase 8 introduces target plans.
 - direct known handlers have benchmarked near-direct-call lowering;
 - cleanup and exception behavior is differential-tested.
 
-The catalog registers this gate before implementation in `plannedPhaseGates`:
-15 positive Tulam programs containing 46 LLVM assertions must execute and 18
-negative programs must reject for their specified effect diagnostic. Seventeen
-enforced coverage areas exercise closed/open row algebra, normalization,
+The catalog records this completed gate in `completedPhaseGates`: 24 positive
+Tulam programs containing 74 LLVM assertions execute and 25 negative programs
+reject for their specified effect diagnostic. Twenty-two enforced coverage
+areas exercise closed/open row algebra, normalization,
 subsumption and residuals, handler completeness and typing, parameterization,
 lexical/deep scope, all four resumption modes, escape analysis, handler result
 and effect transformation, defaults, action order, unhandled effects,
@@ -538,16 +548,15 @@ case belongs to a named coverage area.
 Interactions whose other half is owned by a later phase are registered as
 deferred obligations rather than misreported as covered. Effects with laziness
 are owned by Phase 7, target-handler equivalence by Phases 8/11, and async/STM
-by Phases 10/12. Three design-level test prerequisites remain explicit and must not
-be filled in by implementation guesswork: the surface has no approved handler
-clause for transforming normally returned values, and the standard resource
-contract has no approved observable cleanup/finalization API. In addition,
-operation IDs are normatively qualified inside the compiler but the source
-resolution rule for two effects declaring the same operation name is
-unspecified. The existing abortive transformation tests do not pretend to cover
-normal return. These contracts are recorded in `blockedCoverage` and require
-the surface/library approval gate before their final Tulam programs can be
-added.
+by Phases 10/12. The formerly blocked Phase 5 contracts are approved: handlers
+have contextual identity-by-default `return` clauses, optional contextual deep
+`finally` clauses for language-observable unwinding, and row-label-qualified
+operation calls for otherwise ambiguous operation identities. These contracts
+are covered by positive and negative Tulam programs and implemented in
+target-neutral Stage-R before backend-specific lowering. The only deferred
+recursive lexical-handler case is explicitly owned by Phase 6; laziness,
+target equivalence, and async/STM interactions remain owned by their later
+phases.
 
 ## 11. Phase 6: Runtime and Backend Semantic Parity
 
@@ -873,23 +882,21 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 20. Immediate Next Work
 
-Phases 0 through 4 are complete. The highest-value sequence is now:
+Phases 0 through 5 are complete. The highest-value sequence is now:
 
-1. resolve the three documented Phase 5 test-design prerequisites without
-   inventing syntax or standard-library contracts, then add their approved
-   Tulam programs to the enforced gate;
-2. start Phase 5 by normalizing effect rows and assigning stable Stage-R
-   identities to every effect operation and handler obligation;
-3. implement deep handler scope and lexically scoped `resume`, then enforce the
-   approved affine default and explicit `Abort`, `Linear`, and `Many`
-   requirements without changing surface rules;
-4. lower statically known one-shot handlers to direct control flow and add
-   selective CPS/runtime frames for dynamic or multi-shot resumptions;
-5. rebase actions, mutation, Console, FileIO, State, exceptions, cancellation,
-   and cleanup on the same effect model, with focused tulam positive and
-   negative programs for every family;
-6. close the remaining LLVM effects XFAIL and benchmark direct-handler lowering
-   before proceeding to Phase 6 runtime/memory parity.
+1. begin Phase 6 with handler-specialized recursive workers or equivalent
+   runtime effect frames, closing `lexical-effect-recursion` without changing
+   the approved effect surface;
+2. stabilize the general closure calling convention across captured values,
+   recursive evidence calls, classes, and effectful functions;
+3. select and implement the production ownership/RC model with foreign
+   ownership, pinning, finalization, and callback lifetime tests;
+4. preserve source traces through specialization and strengthen target-aware
+   reachability so provider-introduced externs can be pruned safely;
+5. attack the measured native performance gaps in Sieve, Towers, List, and
+   Bounce while retaining correctness and `--fp-contract=off` as the baseline;
+6. complete the Phase 6 LLVM semantic gate before starting explicit laziness in
+   Phase 7 or the abstract target graph/project manifest in Phase 8.
 
 The complete surface-language conformance catalog is the main acceptance gate
 for each later phase. The Phase 0 manifest, Phase 1 invariant checker, focused

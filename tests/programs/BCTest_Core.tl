@@ -1,8 +1,4 @@
-/// Comprehensive bytecode backend test suite — Core language features.
-/// Run with: :load tests/programs/BCTest_Core.tl
-/// Then:     :bc run run_all
-///
-/// Failing tests guide bytecode VM development.
+/// Comprehensive LLVM native reference suite for core language features.
 
 /// ============================================================================
 /// Test Harness Helpers
@@ -14,35 +10,40 @@ function bool_eq(a:Bool, b:Bool) : Bool = match
     | False, False -> True
     | _, _ -> False;
 
-function assert_int(name:String, actual:Int, expected:Int) : Unit =
+function assert_int(name:String, actual:Int, expected:Int)
+    : Eff { console:Console } Unit =
     action {
         if actual == expected
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", show(actual))))
         else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), show(expected)), concat(" got ", show(actual))));
     };
 
-function assert_bool(name:String, actual:Bool, expected:Bool) : Unit =
+function assert_bool(name:String, actual:Bool, expected:Bool)
+    : Eff { console:Console } Unit =
     action {
         if bool_eq(actual, expected)
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", show(actual))))
         else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), show(expected)), concat(" got ", show(actual))));
     };
 
-function assert_str(name:String, actual:String, expected:String) : Unit =
+function assert_str(name:String, actual:String, expected:String)
+    : Eff { console:Console } Unit =
     action {
         if actual == expected
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", actual)))
         else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), expected), concat(" got ", actual)));
     };
 
-function assert_float(name:String, actual:Float64, expected:Float64) : Unit =
+function assert_float(name:String, actual:Float64, expected:Float64)
+    : Eff { console:Console } Unit =
     action {
         if actual == expected
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", show(actual))))
         else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), show(expected)), concat(" got ", show(actual))));
     };
 
-function assert_char(name:String, actual:Char, expected:Char) : Unit =
+function assert_char(name:String, actual:Char, expected:Char)
+    : Eff { console:Console } Unit =
     action {
         if actual == expected
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", show(actual))))
@@ -382,8 +383,8 @@ function test_ne_head() : Int = neHead(NonEmpty(42, Nil));
 /// Test Runner
 /// ============================================================================
 
-function run_all() : Unit = action {
-    putStrLn("=== BCTest_Core: Comprehensive Bytecode Tests ===");
+function run_all() : Eff { console:Console } Unit = action {
+    putStrLn("=== BCTest_Core: LLVM Native Reference Tests ===");
     putStrLn("");
 
     putStrLn("-- Section 1: Integer Arithmetic --");

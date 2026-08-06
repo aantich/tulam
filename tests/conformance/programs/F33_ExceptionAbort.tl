@@ -29,9 +29,9 @@ function f33_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f33_assert("abortive exception handled",
-        handle f33_fail() with F33Recover == 7);
+        (handle f33_fail() with F33Recover) == 7);
     f33_assert("raise skips continuation",
-        handle f33_after_raise() with F33Recover == 7);
+        (handle f33_after_raise() with F33Recover) == 7);
     f33_assert("non-raising branch completes normally",
-        handle f33_maybe_fail(False) with F33Recover == 42);
+        (handle f33_maybe_fail(False) with F33Recover) == 42);
 };

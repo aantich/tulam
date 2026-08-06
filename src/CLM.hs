@@ -10,6 +10,7 @@ where
 import Util.PrettyPrinting
 import Logs
 import Surface
+import EffectCore
 import qualified Data.Char
 import qualified Data.HashMap.Strict as Map
 import qualified Data.Set as Set
@@ -30,6 +31,20 @@ type CLMConsTagCheck = (ConsTag, CLMExpr) -- legacy alias, kept for compatibilit
 data CLMPatternCheck = CLMCheckTag ConsTag CLMExpr | CLMCheckLit Literal CLMExpr
     deriving (Show, Eq, Generic)
 instance Binary CLMPatternCheck
+
+-- | Target-independent handler contract retained until effect lowering.
+-- Backends never rediscover operation identity or lifecycle from source names.
+data CLMHandler = CLMHandler
+  { clmHandlerName :: Name
+  , clmHandlerEffect :: Expr
+  , clmHandlerMode :: ResumptionMode
+  , clmHandlerLets :: [(Name, CLMExpr)]
+  , clmHandlerOperations :: [(EffectOperationId, CLMExpr)]
+  , clmHandlerReturn :: Maybe (Name, CLMExpr)
+  , clmHandlerFinally :: Maybe CLMExpr
+  } deriving (Show, Eq, Generic)
+
+instance Binary CLMHandler
 
 data CLMExpr = 
     CLMEMPTY
@@ -57,9 +72,16 @@ data CLMExpr =
   | CLMMCALL CLMExpr Name [CLMExpr]  -- object.method(args) — dynamic dispatch
   | CLMSCALL CLMExpr Name [CLMExpr]  -- super.method(args) — parent dispatch
   | CLMNEW Name [CLMExpr]            -- ClassName.new(args) — construction
-  | CLMHANDLE CLMExpr Name [(Name, CLMExpr)] [(Name, CLMExpr)]
-    -- CLMHANDLE body effectName [(letName, letExpr)] [(opName, implementation)]
-    -- Pushes handler ops onto dynamic handler stack, evals body, pops
+  | CLMEFFECT EffectRequest [CLMExpr]
+    -- Checked operation request before continuation reification.
+  | CLMREQUEST EffectRequest [CLMExpr] CLMLam
+    -- Request plus its explicit one-argument delimited continuation.
+  | CLMRESUME CLMExpr
+    -- Handler-local resumption marker, eliminated by effect lowering.
+  | CLMHANDLE CLMExpr CLMHandler
+    -- Deep handler installation with target-independent operation identities.
+  | CLMENSURE CLMExpr CLMExpr
+    -- Run finalizer exactly once when the enclosed dynamic scope exits.
     deriving (Show, Eq, Generic)
 
 instance Binary CLMExpr
@@ -184,10 +206,29 @@ simultBetaReduce subst
     go (CLMMCALL obj meth args) = CLMMCALL (go obj) meth (map go args)
     go (CLMSCALL obj meth args) = CLMSCALL (go obj) meth (map go args)
     go (CLMNEW nm args) = CLMNEW nm (map go args)
-    go (CLMHANDLE bdy eff lets ops) = CLMHANDLE (go bdy) eff (map (\(n,v) -> (n, go v)) lets) (map (\(n,impl) -> (n, go impl)) ops)
+    go (CLMEFFECT request args) = CLMEFFECT request (map go args)
+    go (CLMREQUEST request args continuation) = CLMREQUEST request
+        (map go args) (goLam continuation)
+    go (CLMRESUME value) = CLMRESUME (go value)
+    go (CLMHANDLE bdy handler) = CLMHANDLE (go bdy) (goHandler handler)
+    go (CLMENSURE bdy finalizer) = CLMENSURE (go bdy) (go finalizer)
     go e = e  -- CLMLIT, CLMEMPTY, CLMPRIMCALL, CLMU, CLMERR, CLMREF, CLMMUTARRAY
     goCheck (CLMCheckTag ct e) = CLMCheckTag ct (go e)
     goCheck (CLMCheckLit lit e) = CLMCheckLit lit (go e)
+    goLam (CLMLam args body) =
+        let subst' = removeShadowed args
+        in CLMLam args (simultBetaReduce subst' body)
+    goLam (CLMLamCases args bodies) =
+        let subst' = removeShadowed args
+        in CLMLamCases args (map (simultBetaReduce subst') bodies)
+    goHandler handler = handler
+        { clmHandlerLets = map (\(n, value) -> (n, go value)) (clmHandlerLets handler)
+        , clmHandlerOperations = map (\(operation, value) -> (operation, go value))
+            (clmHandlerOperations handler)
+        , clmHandlerReturn = fmap (\(n, value) -> (n, go value))
+            (clmHandlerReturn handler)
+        , clmHandlerFinally = fmap go (clmHandlerFinally handler)
+        }
     -- Remove shadowed variables from substitution map
     removeShadowed args =
         let shadowedNames = Set.fromList (map fst args)
@@ -221,10 +262,31 @@ betaReduceCLM (nm,val) expr = go expr
         go (CLMMCALL obj meth args) = CLMMCALL (go obj) meth (map go args)
         go (CLMSCALL obj meth args) = CLMSCALL (go obj) meth (map go args)
         go (CLMNEW nm args) = CLMNEW nm (map go args)
-        go (CLMHANDLE bdy eff lets ops) = CLMHANDLE (go bdy) eff (map (\(n,v) -> (n, go v)) lets) (map (\(n,impl) -> (n, go impl)) ops)
+        go (CLMEFFECT request args) = CLMEFFECT request (map go args)
+        go (CLMREQUEST request args continuation) = CLMREQUEST request
+            (map go args) (goLam continuation)
+        go (CLMRESUME value) = CLMRESUME (go value)
+        go (CLMHANDLE bdy handler) = CLMHANDLE (go bdy) (goHandler handler)
+        go (CLMENSURE bdy finalizer) = CLMENSURE (go bdy) (go finalizer)
         go e = e
         goCheck (CLMCheckTag ct e) = CLMCheckTag ct (go e)
         goCheck (CLMCheckLit lit e) = CLMCheckLit lit (go e)
+        goLam (CLMLam args body) =
+            let replacement = Map.singleton nm val
+                replacement' = Prelude.foldr Map.delete replacement (map fst args)
+            in CLMLam args (simultBetaReduce replacement' body)
+        goLam (CLMLamCases args bodies) =
+            let replacement = Map.singleton nm val
+                replacement' = Prelude.foldr Map.delete replacement (map fst args)
+            in CLMLamCases args (map (simultBetaReduce replacement') bodies)
+        goHandler handler = handler
+            { clmHandlerLets = map (\(n, value) -> (n, go value)) (clmHandlerLets handler)
+            , clmHandlerOperations = map (\(operation, value) -> (operation, go value))
+                (clmHandlerOperations handler)
+            , clmHandlerReturn = fmap (\(n, value) -> (n, go value))
+                (clmHandlerReturn handler)
+            , clmHandlerFinally = fmap go (clmHandlerFinally handler)
+            }
 
 -- (map f (map (traverseCLMExpr f) exs) )
 -- (f $ traverseCLMExpr f ex)
@@ -248,7 +310,29 @@ traverseCLMExpr f (CLMARRAY exs) = CLMARRAY (map f (map (traverseCLMExpr f) exs)
 traverseCLMExpr f (CLMMCALL obj meth args) = CLMMCALL (f $ traverseCLMExpr f obj) meth (map f (map (traverseCLMExpr f) args))
 traverseCLMExpr f (CLMSCALL obj meth args) = CLMSCALL (f $ traverseCLMExpr f obj) meth (map f (map (traverseCLMExpr f) args))
 traverseCLMExpr f (CLMNEW nm args) = CLMNEW nm (map f (map (traverseCLMExpr f) args))
-traverseCLMExpr f (CLMHANDLE bdy eff lets ops) = CLMHANDLE (f $ traverseCLMExpr f bdy) eff (map (\(n,v) -> (n, f $ traverseCLMExpr f v)) lets) (map (\(n,impl) -> (n, f $ traverseCLMExpr f impl)) ops)
+traverseCLMExpr f (CLMEFFECT request args) = CLMEFFECT request
+  (map (f . traverseCLMExpr f) args)
+traverseCLMExpr f (CLMREQUEST request args continuation) = CLMREQUEST request
+  (map (f . traverseCLMExpr f) args) (traverseLam continuation)
+  where
+    traverseLam (CLMLam vars body) = CLMLam vars (f $ traverseCLMExpr f body)
+    traverseLam (CLMLamCases vars bodies) = CLMLamCases vars
+      (map (f . traverseCLMExpr f) bodies)
+traverseCLMExpr f (CLMRESUME value) = CLMRESUME (f $ traverseCLMExpr f value)
+traverseCLMExpr f (CLMHANDLE bdy handler) = CLMHANDLE
+  (f $ traverseCLMExpr f bdy) (traverseHandler handler)
+  where
+    apply value = f $ traverseCLMExpr f value
+    traverseHandler current = current
+      { clmHandlerLets = map (\(n, value) -> (n, apply value)) (clmHandlerLets current)
+      , clmHandlerOperations = map (\(operation, value) -> (operation, apply value))
+          (clmHandlerOperations current)
+      , clmHandlerReturn = fmap (\(n, value) -> (n, apply value))
+          (clmHandlerReturn current)
+      , clmHandlerFinally = fmap apply (clmHandlerFinally current)
+      }
+traverseCLMExpr f (CLMENSURE bdy finalizer) = CLMENSURE
+  (f $ traverseCLMExpr f bdy) (f $ traverseCLMExpr f finalizer)
 traverseCLMExpr f e = f e
 
 -- | T1.4: count all CLMIAP nodes in an expression. Non-zero count after
@@ -273,10 +357,20 @@ countCLMIAP = go
     go (CLMMCALL obj _ args) = go obj + sum (map go args)
     go (CLMSCALL obj _ args) = go obj + sum (map go args)
     go (CLMNEW _ args) = sum (map go args)
-    go (CLMHANDLE bdy _ lets ops) = go bdy + sum (map (go . snd) lets) + sum (map (go . snd) ops)
+    go (CLMEFFECT _ args) = sum (map go args)
+    go (CLMREQUEST _ args continuation) = sum (map go args) + goLam continuation
+    go (CLMRESUME value) = go value
+    go (CLMHANDLE bdy handler) = go bdy + goHandler handler
+    go (CLMENSURE bdy finalizer) = go bdy + go finalizer
     go _ = 0
     goCheck (CLMCheckTag _ e) = go e
     goCheck (CLMCheckLit _ e) = go e
+    goLam (CLMLam _ body) = go body
+    goLam (CLMLamCases _ bodies) = sum (map go bodies)
+    goHandler handler = sum (map (go . snd) (clmHandlerLets handler))
+      + sum (map (go . snd) (clmHandlerOperations handler))
+      + maybe 0 (go . snd) (clmHandlerReturn handler)
+      + maybe 0 go (clmHandlerFinally handler)
 
 -- | T1.4: count residual CLMIAP across the whole clmLambdas environment.
 -- Returns per-lambda counts for lambdas that have at least one CLMIAP.
@@ -288,6 +382,51 @@ findResidualCLMIAP lams =
   where
     countInLam (CLMLam _ body) = countCLMIAP body
     countInLam (CLMLamCases _ bs) = sum (map countCLMIAP bs)
+
+-- | Stable callee names for residual implicit applications. This keeps the
+-- CLM boundary diagnostic useful without dumping an entire lowered function.
+residualCLMIAPCallees :: CLMLam -> [Name]
+residualCLMIAPCallees = Set.toList . Set.fromList . inLambda
+  where
+    inLambda (CLMLam _ body) = go body
+    inLambda (CLMLamCases _ bodies) = Prelude.concatMap go bodies
+
+    go expression = case expression of
+      CLMIAP headExpr arguments -> headName headExpr
+        ++ go headExpr ++ Prelude.concatMap go arguments
+      CLMLAM lambda -> inLambda lambda
+      CLMBIND _ value -> go value
+      CLMAPP headExpr arguments -> go headExpr ++ Prelude.concatMap go arguments
+      CLMPAP headExpr arguments -> go headExpr ++ Prelude.concatMap go arguments
+      CLMCON _ values -> Prelude.concatMap go values
+      CLMTUPLE fields -> Prelude.concatMap (go . snd) fields
+      CLMFieldAccess _ value -> go value
+      CLMCASE checks body -> Prelude.concatMap inCheck checks ++ go body
+      CLMPROG values -> Prelude.concatMap go values
+      CLMTYPED value valueType -> go value ++ go valueType
+      CLMARRAY values -> Prelude.concatMap go values
+      CLMMCALL receiver _ arguments -> go receiver ++ Prelude.concatMap go arguments
+      CLMSCALL receiver _ arguments -> go receiver ++ Prelude.concatMap go arguments
+      CLMNEW _ arguments -> Prelude.concatMap go arguments
+      CLMEFFECT _ arguments -> Prelude.concatMap go arguments
+      CLMREQUEST _ arguments continuation ->
+        Prelude.concatMap go arguments ++ inLambda continuation
+      CLMRESUME value -> go value
+      CLMHANDLE body handler -> go body ++ inHandler handler
+      CLMENSURE body finalizer -> go body ++ go finalizer
+      _ -> []
+
+    headName (CLMID name) = [name]
+    headName (CLMTYPED value _) = headName value
+    headName _ = ["<computed>"]
+
+    inCheck (CLMCheckTag _ value) = go value
+    inCheck (CLMCheckLit _ value) = go value
+    inHandler handler =
+      Prelude.concatMap (go . snd) (clmHandlerLets handler)
+        ++ Prelude.concatMap (go . snd) (clmHandlerOperations handler)
+        ++ maybe [] (go . snd) (clmHandlerReturn handler)
+        ++ maybe [] go (clmHandlerFinally handler)
 
 -- | Truncate ppr output to N chars, appending "..." if truncated
 pprSummary :: Int -> CLMExpr -> String
@@ -338,7 +477,16 @@ instance PrettyPrint CLMExpr where
     ppr (CLMMCALL obj meth args) = ppr obj ++ "." ++ as [bold,cyan] meth ++ showListRoBr ppr args
     ppr (CLMSCALL obj meth args) = as [bold,cyan] "super" ++ "." ++ meth ++ showListRoBr ppr args
     ppr (CLMNEW nm args) = as [bold,cyan] nm ++ ".new" ++ showListRoBr ppr args
-    ppr (CLMHANDLE bdy eff lets ops) = "handle " ++ ppr bdy ++ " with " ++ eff ++ "{" ++ showListPlainSep (\(n,v) -> "let " ++ n ++ "=" ++ ppr v) ", " lets ++ (if null lets then "" else ", ") ++ showListPlainSep (\(n,impl) -> n ++ "=" ++ ppr impl) ", " ops ++ "}"
+    ppr (CLMEFFECT request args) = effectOperationKey (requestOperation request)
+      ++ showListRoBr ppr args
+    ppr (CLMREQUEST request args continuation) = "request "
+      ++ effectOperationKey (requestOperation request) ++ showListRoBr ppr args
+      ++ " then " ++ ppr continuation
+    ppr (CLMRESUME value) = "resume(" ++ ppr value ++ ")"
+    ppr (CLMHANDLE bdy handler) = "handle " ++ ppr bdy ++ " with "
+      ++ clmHandlerName handler ++ ":" ++ ppr (clmHandlerEffect handler)
+    ppr (CLMENSURE bdy finalizer) = "ensure " ++ ppr bdy
+      ++ " finally " ++ ppr finalizer
     ppr e = show e
 
 instance PrettyPrint CLMConsTagCheck where

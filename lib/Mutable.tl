@@ -13,7 +13,7 @@ module Mutable;
 primitive Ref(a:Type);
 
 /// Effect for mutable reference operations.
-effect MutableRef = {
+effect MutableRef(a:Type) = {
     function newRef(val:a) : Ref(a);
     function readRef(r:Ref(a)) : a;
     function writeRef(r:Ref(a), val:a) : Unit;
@@ -21,7 +21,7 @@ effect MutableRef = {
 };
 
 /// Default interpreter handler — dispatches to intrinsics.
-handler IntrinsicRef : MutableRef = default {
+handler IntrinsicRef : MutableRef(a) = default {
     function newRef(val) = intrinsic;
     function readRef(r) = intrinsic;
     function writeRef(r, val) = intrinsic;
@@ -36,7 +36,7 @@ handler IntrinsicRef : MutableRef = default {
 primitive MutArray(a:Type);
 
 /// Effect for mutable array operations.
-effect MutableArray = {
+effect MutableArray(a:Type) = {
     function newMutArray(n:Int, val:a) : MutArray(a);
     function mutRead(arr:MutArray(a), i:Int) : a;
     function mutWrite(arr:MutArray(a), i:Int, val:a) : Unit;
@@ -47,7 +47,7 @@ effect MutableArray = {
 };
 
 /// Default interpreter handler — dispatches to intrinsics.
-handler IntrinsicMutArray : MutableArray = default {
+handler IntrinsicMutArray : MutableArray(a) = default {
     function newMutArray(n, val) = intrinsic;
     function mutRead(arr, i) = intrinsic;
     function mutWrite(arr, i, val) = intrinsic;

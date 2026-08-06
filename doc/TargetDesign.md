@@ -520,6 +520,19 @@ Target handlers are specialized like target algebra instances. Known one-shot
 handlers can become direct calls. Multi-shot handlers require a continuation
 representation supported by the target profile.
 
+The elaborated handler contract is target-neutral and includes stable effect,
+row-label, and operation identities; continuation multiplicity; normal-return
+transformation; residual effects; and deep finalization. Native, C#, JavaScript,
+GPU, remote, and future providers may realize that contract with different
+mechanisms, including direct calls, native exceptions, tasks/promises, selective
+CPS, or runtime frames. Provider mechanics cannot alter observable handler
+scope, resumption count, abort behavior, or cleanup.
+
+Recoverable target failure participates in ordinary Tulam unwinding and must
+run deep finalizers before propagation. Catastrophic failure that destroys the
+runtime or container is not reported as successful finalization; providers must
+not claim a guarantee they cannot observe.
+
 A target without `FileIO` may still participate in a pure compute subgraph of a
 larger file-processing action. Graph partitioning keeps file effects on a
 compatible target and transfers only the required data.
@@ -575,6 +588,32 @@ Parallel reduction, fusion, and reassociation require valid law evidence. Exact
 laws cannot be assumed for floating point arithmetic. Providers may offer
 explicit relaxed algebras or build policies with documented numerical error
 bounds. Placement alone never licenses semantic relaxation.
+
+The currently standardized build policy is
+`--fp-contract=off|fast`. `off` is the default and requires distinct multiply
+and add operations. `fast` grants only permission for implicit fused
+multiply-add contraction; it does not grant reassociation or any broader
+fast-math contract. A compilation provider maps the policy to its own backend
+controls. An execution target selected later must use an artifact variant with
+a compatible policy. Because `fast` is permissive, a provider may retain
+separate operations; because `off` is a guarantee, an incapable provider is
+rejected during target planning.
+
+Primitive `Float32` and `Float64` division is likewise a canonical operation
+contract, not a placement choice. Every conforming provider preserves the
+observable result of one IEEE division. It may implement that operation with a
+native divide, a refined reciprocal sequence, a runtime call, or software, but
+it may not expose the extra rounding, overflow, or underflow of the generic
+`x * recip(y)` fallback. The floating contraction policy does not relax this
+requirement.
+
+Pure intrinsic values use the same provider-selection contract as intrinsic
+functions. Their semantic identity includes the declaration/member identity
+and instantiated type. A target may supply a literal, generated constant,
+foreign symbol, or conforming intrinsic implementation. If no selected target
+provider can supply a reachable intrinsic value, artifact planning fails; the
+compiler must not invent a zero value, leave an unresolved symbol, or defer the
+failure to process startup.
 
 ### 13.4 Shape specialization
 
@@ -769,7 +808,8 @@ A target provider is conforming only if:
 
 1. its profile and capability evidence typecheck strictly;
 2. every selected variant refines a canonical declaration;
-3. effect handlers obey operation and resumption contracts;
+3. effect handlers obey operation, resumption, return-transformation, residual
+   effect, and deep-finalization contracts;
 4. representations satisfy their declared direction and validity domain;
 5. transfer instances preserve semantic values or state documented proxy
    semantics;

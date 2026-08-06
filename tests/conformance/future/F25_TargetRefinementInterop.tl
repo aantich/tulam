@@ -18,12 +18,12 @@ target native {
     }
 };
 
-function f25_assert(name:String, condition:Bool) : Unit = action {
+function f25_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f25_assert("canonical refinement API", f25_measure(42) == 42);
 };

@@ -6,11 +6,13 @@ import Harness;
 
 type Disk = DiskNone + DiskVal * dsize:Int * next:Disk;
 
-function pushDisk(piles:MutArray(Disk), peg:Int, diskSize:Int) : Unit =
+function pushDisk(piles:MutArray(Disk), peg:Int, diskSize:Int)
+    : Eff { mutableArray:MutableArray(Disk) } Unit =
     let top = mutRead(piles, peg) in
     mutWrite(piles, peg, DiskVal(diskSize, top));
 
-function popDisk(piles:MutArray(Disk), peg:Int) : Int =
+function popDisk(piles:MutArray(Disk), peg:Int)
+    : Eff { mutableArray:MutableArray(Disk) } Int =
     let top = mutRead(piles, peg) in
     match top
         | DiskNone -> 0 - 1
@@ -18,23 +20,27 @@ function popDisk(piles:MutArray(Disk), peg:Int) : Int =
             let u = mutWrite(piles, peg, rest) in
             sz;
 
-function moveTop(piles:MutArray(Disk), from:Int, to:Int, moves:Ref(Int)) : Unit =
+function moveTop(piles:MutArray(Disk), from:Int, to:Int, moves:Ref(Int))
+    : Eff { mutableArray:MutableArray(Disk), mutableRef:MutableRef(Int) } Unit =
     let { d = popDisk(piles, from); u = pushDisk(piles, to, d) } in
     modifyRef(moves, fn(m) = m + 1);
 
-function moveDisks(n:Int, from:Int, to:Int, other:Int, piles:MutArray(Disk), moves:Ref(Int)) : Unit =
+function moveDisks(n:Int, from:Int, to:Int, other:Int, piles:MutArray(Disk), moves:Ref(Int))
+    : Eff { mutableArray:MutableArray(Disk), mutableRef:MutableRef(Int) } Unit =
     if n == 1 then moveTop(piles, from, to, moves)
     else
         let { u1 = moveDisks(n - 1, from, other, to, piles, moves); u2 = moveTop(piles, from, to, moves) } in
         moveDisks(n - 1, other, to, from, piles, moves);
 
-function initPiles(piles:MutArray(Disk), i:Int, numDisks:Int) : Unit =
+function initPiles(piles:MutArray(Disk), i:Int, numDisks:Int)
+    : Eff { mutableArray:MutableArray(Disk) } Unit =
     if i > numDisks then Unit
     else
         let u = pushDisk(piles, 0, numDisks - i + 1) in
         initPiles(piles, i + 1, numDisks);
 
-function benchTowers() : Int =
+function benchTowers()
+    : Eff { mutableArray:MutableArray(Disk), mutableRef:MutableRef(Int) } Int =
     let {
         numDisks = 13;
         piles = newMutArray(3, DiskNone);
@@ -44,9 +50,13 @@ function benchTowers() : Int =
     } in
     readRef(moves);
 
-function verifyTowers() : Bool = benchTowers() == 8191;
+function verifyTowers()
+    : Eff { mutableArray:MutableArray(Disk), mutableRef:MutableRef(Int) } Bool =
+    benchTowers() == 8191;
 
-function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
+function benchIter(name:String, n:Int, i:Int, total:Ref(Int))
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Disk), mutableRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let {
@@ -60,7 +70,9 @@ function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
             u3 = modifyRef(total, fn(t) = t + elapsed)
         } in benchIter(name, n, i + 1, total);
 
-function main() : Unit =
+function main()
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Disk), mutableRef:MutableRef(Int) } Unit =
     let {
         u1 = putStrLn("Starting Towers benchmark ...");
         total = newRef(0);

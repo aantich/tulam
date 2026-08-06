@@ -26,9 +26,9 @@ function f16_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f16_assert("open row propagates callback effects",
-        handle f16_twice(f16_increment, 40) with F16AddOne == 42);
+        (handle f16_twice(f16_increment, 40) with F16AddOne) == 42);
     f16_assert("open row instantiates to empty",
         f16_twice(f16_pure_increment, 40) == 42);
     f16_assert("higher-order application preserves row",
-        handle f16_apply(f16_increment, 41) with F16AddOne == 42);
+        (handle f16_apply(f16_increment, 41) with F16AddOne) == 42);
 };

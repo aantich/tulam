@@ -5,16 +5,16 @@ SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
 cd "$ROOT_DIR"
 
-program_count=0
-assertion_count=0
+source "$SCRIPT_DIR/test_common.sh"
+resolve_tulam_compiler "$ROOT_DIR"
 
-while IFS=$'\t' read -r file expected; do
-  echo ""
-  echo "=== Source conformance: $file ==="
-  EXPECTED_PASS="$expected" "$SCRIPT_DIR/run_native.sh" "$file"
-  program_count=$((program_count + 1))
-  assertion_count=$((assertion_count + expected))
-done < <(python3 "$SCRIPT_DIR/conformance/run.py" --list-phase-programs)
+program_count=$(python3 "$SCRIPT_DIR/conformance/run.py" --list-phase-programs | wc -l | tr -d ' ')
+assertion_count=$(python3 "$SCRIPT_DIR/conformance/run.py" --list-phase-programs \
+  | awk -F '\t' '{ total += $2 } END { print total + 0 }')
 
-echo ""
+python3 "$SCRIPT_DIR/conformance/run.py" --focused-phase-programs \
+  --backend llvm --require-complete \
+  --no-build --tulam-bin "$TULAM_BIN" \
+  --report "$SCRIPT_DIR/conformance/results/phases-latest.json" "$@"
+
 echo "All $program_count focused phase programs passed ($assertion_count native assertions)."

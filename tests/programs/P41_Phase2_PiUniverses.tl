@@ -1,6 +1,6 @@
 /// Phase 2 source acceptance: dependent Pi application and universes.
 
-function p41_assert_int(name:String, actual:Int, expected:Int) : Unit = action {
+function p41_assert_int(name:String, actual:Int, expected:Int) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -58,7 +58,7 @@ function p41_recursive_proof() : PropEq(
     Succ(Succ(Succ(Z)))
 ) = Refl;
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 2 Pi and Universes ===");
     p41_assert_int("polymorphic dependent identity", p41_proof_score(p41_refl_at(42)), 1);
     p41_assert_int("dependent accepted term", p41_proof_score(p41_apply_dependent(p41_refl_at, Succ(Z))), 1);

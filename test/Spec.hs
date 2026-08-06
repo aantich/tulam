@@ -9,6 +9,8 @@ import Data.Char (isDigit, isUpper)
 
 import Surface
 import CLM
+import EffectCore
+import EffectLowering
 import State
 import Intrinsics (lookupIntrinsic)
 import Pipeline
@@ -48,7 +50,7 @@ import Evidence
 import CompileDriver (EvidencePlanIssue(..), evidenceIssueCode,
                       collectEvidenceIssuesR)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
-import CLMOptimize (CLMOptPass(..), allCLMPasses)
+import CLMOptimize (CLMOptPass(..), allCLMPasses, freeVarsCLM)
 import Backends.Bytecode.Compile (compileCLMModuleWithDebug)
 import Backends.Bytecode.Module (lookupSourceAtPC, bmFunctions, fiEntry)
 import qualified Data.Vector as V
@@ -148,10 +150,10 @@ main = do
                 validateStageRegistry `shouldBe` []
                 validateDiagnosticRegistry `shouldBe` []
 
-            it "reserves provider insertion points for future language stages" $ do
+            it "tracks implemented and future provider insertion points" $ do
                 let statuses = [(unStageId (stageId descriptor), stageStatus descriptor)
                                | descriptor <- allStages]
-                lookup "effects" statuses `shouldBe` Just StagePlanned
+                lookup "effects" statuses `shouldBe` Just StageImplemented
                 lookup "laziness" statuses `shouldBe` Just StagePlanned
                 lookup "concurrency" statuses `shouldBe` Just StagePlanned
                 lookup "interop" statuses `shouldBe` Just StageFoundation
@@ -245,6 +247,116 @@ main = do
                 source `shouldSatisfy` isInfixOf "CLMTUPLE"
                 source `shouldSatisfy` isInfixOf "LAllocTupleInline"
 
+        describe "Effect lowering" $ do
+            let operation = EffectOperationId "TestStep" "step"
+                request = EffectRequest operation "step" (Id "TestStep")
+                  (Id "Int") ResumptionLinear
+                provider = CLMLam [("item", CLMID "Int")] (CLMID "item")
+                recursive = CLMLam [("item", CLMID "Int")] (CLMPROG
+                  [ CLMEFFECT request [CLMID "item"]
+                  , CLMAPP (CLMID "loop") [CLMID "item"]
+                  ])
+                program = Map.singleton "loop" recursive
+
+            it "discharges recursive requests through a target provider" $ do
+                case lowerEffectProgramFrom ["loop"] RejectUnhandledEffects
+                       (Map.singleton operation provider) program of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    show (Map.lookup "loop" lowered)
+                      `shouldSatisfy` isInfixOf "CLMID \"loop\""
+                    show (Map.lookup "loop" lowered)
+                      `shouldSatisfy` (not . isInfixOf "#$effect_provider")
+                    case Map.lookup "loop" lowered of
+                      Just (CLMLam _ loopBody) ->
+                        Set.member "item" (freeVarsCLM loopBody) `shouldBe` True
+                      other -> expectationFailure $ "Missing lowered loop: " ++ show other
+
+            it "keeps provider-backed helper calls direct outside lexical handlers" $ do
+                let helper = CLMLam [("item", CLMID "Int")]
+                      (CLMEFFECT request [CLMID "item"])
+                    root = CLMLam []
+                      (CLMAPP (CLMID "helper") [CLMLIT (LInt 2)])
+                    helperProgram = Map.fromList
+                      [("helper", helper), ("root", root)]
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       (Map.singleton operation provider) helperProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    sort (Map.keys lowered) `shouldBe` ["helper", "root"]
+                    show (Map.lookup "root" lowered)
+                      `shouldSatisfy` isInfixOf "CLMID \"helper\""
+
+            it "does not CPS-transform pure case applications" $ do
+                let pureRoot = CLMLam [("flag", CLMID "Bool")]
+                      (CLMAPP (CLMLAM (CLMLamCases [("flag", CLMID "Bool")]
+                        [ CLMCASE [CLMCheckTag (ConsTag "True" 0) (CLMID "flag")]
+                            (CLMLIT (LInt 1))
+                        , CLMCASE [CLMCheckTag (ConsTag "False" 1) (CLMID "flag")]
+                            (CLMLIT (LInt 2))
+                        ])) [CLMID "flag"])
+                    pureProgram = Map.singleton "root" pureRoot
+                lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                  Map.empty pureProgram `shouldBe` Right pureProgram
+
+            it "substitutes direct providers under cases without continuations" $ do
+                let caseRoot = CLMLam [("flag", CLMID "Bool")]
+                      (CLMAPP (CLMLAM (CLMLamCases [("flag", CLMID "Bool")]
+                        [ CLMCASE [CLMCheckTag (ConsTag "True" 0) (CLMID "flag")]
+                            (CLMEFFECT request [CLMLIT (LInt 1)])
+                        , CLMCASE [CLMCheckTag (ConsTag "False" 1) (CLMID "flag")]
+                            (CLMLIT (LInt 2))
+                        ])) [CLMID "flag"])
+                    caseProgram = Map.singleton "root" caseRoot
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       (Map.singleton operation provider) caseProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    show lowered `shouldSatisfy`
+                      (not . isInfixOf "#$effect_continuation")
+
+            it "keeps caller variables distinct from expanded callee binders" $ do
+                let helper = CLMLam [("i", CLMID "Int")] (CLMPROG
+                      [ CLMEFFECT request [CLMID "i"]
+                      , CLMID "i"
+                      ])
+                    root = CLMLam [("i", CLMID "Int")] (CLMPROG
+                      [ CLMAPP (CLMID "helper") [CLMLIT (LInt 2)]
+                      , CLMID "i"
+                      ])
+                    shadowingProgram = Map.fromList
+                      [("helper", helper), ("root", root)]
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       (Map.singleton operation provider) shadowingProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> case Map.lookup "root" lowered of
+                    Just (CLMLam _ rootBody) ->
+                      Set.member "i" (freeVarsCLM rootBody) `shouldBe` True
+                    other -> expectationFailure $ "Missing lowered root: " ++ show other
+
+            it "keeps lexical recursive handlers pinned to the CPS gap" $ do
+                let handler = CLMHandler
+                      { clmHandlerName = "TestHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    root = CLMLam [] (CLMHANDLE
+                      (CLMAPP (CLMID "loop") [CLMLIT (LInt 1)]) handler)
+                    withRoot = Map.insert "root" root program
+                lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                  Map.empty withRoot
+                  `shouldBe` Left (RecursiveEffectfulCall "root" "loop")
+
         -- Critical: verify stdlib compiles cleanly in strict mode (strictTypes=True is default)
         describe "Standard library strict mode compilation" $ do
             it "stdlib loads with zero type errors in strict mode" $ do
@@ -303,6 +415,30 @@ main = do
                     Right (Function (Lambda "" [Var "x" UNDEFINED UNDEFINED] (Id "x") UNDEFINED _ _)) -> return ()
                     other -> expectationFailure $ "Expected anon lambda, got: " ++ show other
 
+            it "parses a typed top-level intrinsic value" $ do
+                result <- parseTestString "value machineEpsilon : Float64 = intrinsic;"
+                case result of
+                    Right [Value (Var "machineEpsilon" (Id "Float64") _) Intrinsic] -> pure ()
+                    other -> expectationFailure $
+                        "Expected typed intrinsic value, got: " ++ show other
+
+            it "requires a type on a top-level intrinsic value" $ do
+                result <- parseTestString "value machineEpsilon = intrinsic;"
+                case result of
+                    Left _ -> pure ()
+                    Right other -> expectationFailure $
+                        "Expected missing intrinsic value type to be rejected, got: "
+                          ++ show other
+
+            it "parses an instance intrinsic value with inherited type" $ do
+                result <- parseTestString
+                    "instance Floating(Float64) = { value pi = intrinsic };"
+                case result of
+                    Right [Instance "Floating" Nothing [Id "Float64"]
+                            [Value (Var "pi" UNDEFINED _) Intrinsic] []] -> pure ()
+                    other -> expectationFailure $
+                        "Expected instance intrinsic value, got: " ++ show other
+
         describe "Pipeline integration" $ do
             it "registers Nat type in environment" $ do
                 let env = currentEnvironment st
@@ -351,6 +487,21 @@ main = do
                 case lookupInstanceLambda "==" ["Nat"] Nothing env of
                     Just _ -> return ()
                     Nothing -> expectationFailure "Expected Eq instance for Nat"
+
+            it "inherits concrete types for canonical intrinsic values" $ do
+                let env = currentEnvironment st
+                case lookupInstanceLambda "pi" ["Float64"] Nothing env of
+                    Just lam -> do
+                        body lam `shouldBe` Intrinsic
+                        lamType lam `shouldBe` Id "Float64"
+                    Nothing -> expectationFailure
+                        "Expected Floating(Float64).pi intrinsic value"
+                case lookupInstanceLambda "pi" ["Float32"] Nothing env of
+                    Just lam -> do
+                        body lam `shouldBe` Intrinsic
+                        lamType lam `shouldBe` Id "Float32"
+                    Nothing -> expectationFailure
+                        "Expected Floating(Float32).pi intrinsic value"
         describe "Type Checker" $ do
             let st0 = initTCState TCRelaxed
                 env0 = emptyTCEnv
@@ -613,6 +764,22 @@ main = do
                     case ty of
                         Pi Nothing (Meta _) (Id "Int") -> pure ()
                         other -> expectationFailure $ "Expected ?n -> Int, got: " ++ show other
+
+                it "checks lambda arguments against higher-rank parameters" $ do
+                    let polyIdentity = Pi (Just "a") (U (LConst 0))
+                          (Pi Nothing (Id "a") (Id "a"))
+                        acceptType = Pi Nothing polyIdentity (Id "Int")
+                        identity = Function (mkLambda ""
+                          [Var "x" UNDEFINED UNDEFINED] (Id "x") UNDEFINED)
+                        application = App (Id "accept") [identity]
+                        env1 = env0
+                          { varTypes = Map.fromList [("accept", acceptType)] }
+                    case runTC (inferElab application) env1 (initTCState TCStrict) of
+                        Left errs -> expectationFailure $
+                          "Higher-rank lambda application failed: " ++ show errs
+                        Right ((_, ty), st') -> do
+                          ty `shouldBe` Id "Int"
+                          tcErrors st' `shouldSatisfy` Prelude.null
 
                 it "infers constructor type from compiler environment" $ do
                     -- Use the full environment with constructors
@@ -1979,6 +2146,44 @@ main = do
                                     (CLMAPP (CLMID digitKey) [CLMID "x", CLMID "y"])
                             Nothing -> expectationFailure "Expected Stage-R lambda"
 
+                    it "erases statically resolved evidence before target calls" $ do
+                        let canonicalKey = mkInstanceKey "+" ["Int"] Nothing
+                            targetKey = mkInstanceKey "combine" ["Int"] (Just "Additive")
+                            requirement = NamedRef
+                                (App (Id "Monoid") [Id "Int"]) "Additive"
+                            canonical = (mkLambda "+"
+                                [Var "x" (Id "Int") UNDEFINED,
+                                 Var "y" (Id "Int") UNDEFINED]
+                                (App (Id "combine") [Id "x", Id "y"])
+                                (Id "Int")) { lamRequires = [requirement] }
+                            target = mkLambda "combine"
+                                [Var "x" (Id "Int") UNDEFINED,
+                                 Var "y" (Id "Int") UNDEFINED]
+                                (App (Id "__add_i64") [Id "x", Id "y"])
+                                (Id "Int")
+                            env = addInstanceLambda "+" ["Int"] Nothing
+                                canonical initialEnvironment
+                            targetMap = Map.singleton targetKey target
+                            lam = mkLambda "addInts"
+                                [Var "x" (Id "Int") UNDEFINED,
+                                 Var "y" (Id "Int") UNDEFINED]
+                                (Typed (App (Id "+")
+                                  [Typed (Id "x") (Id "Int"),
+                                   Typed (Id "y") (Id "Int")]) (Id "Int"))
+                                (Id "Int")
+                        case toStageRLambda env Map.empty ("addInts", lam) of
+                            Just (_, rlam) -> do
+                                let lowered = elabCLMLambda
+                                      (lowerElabLambda env targetMap Map.empty rlam)
+                                lowered `shouldBe` CLMLam
+                                  [("x", CLMID "Int"), ("y", CLMID "Int")]
+                                  (CLMAPP (CLMID "__add_i64")
+                                    [CLMID "x", CLMID "y"])
+                                show lowered `shouldNotSatisfy`
+                                  isInfixOf ("CLMID \"" ++ canonicalKey ++ "\"")
+                                show lowered `shouldNotSatisfy` isInfixOf "CLMTUPLE"
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
                     it "resolves evidence from scoped argument expression types" $ do
                         let digitKey = mkInstanceKey "==" ["Digit"] Nothing
                             canonical = mkLambda "=="
@@ -2802,6 +3007,58 @@ main = do
                         Right (_, st') -> tcErrors st' `shouldSatisfy` (not . null)
                         Left _ -> pure ()
 
+            describe "effect row composition during elaboration" $ do
+                let consoleRow = RowExtend "console" (Id "Console") RowEmpty
+                    stateRow = RowExtend "state" (Id "State") RowEmpty
+                    consoleStateRow = RowExtend "console" (Id "Console")
+                        (RowExtend "state" (Id "State") RowEmpty)
+                    env1 = env0 { varTypes = Map.fromList
+                        [ ("pureUnit", Id "Unit")
+                        , ("consoleUnit", EffType consoleRow (Id "Unit"))
+                        , ("consoleInt", EffType consoleRow (Id "Int"))
+                        , ("stateBool", EffType stateRow (Id "Bool"))
+                        ] }
+                    strict = initTCState TCStrict
+
+                it "unions pure and effectful pattern-match branches" $ do
+                    let expression = PatternMatches [Id "pureUnit", Id "consoleUnit"]
+                    case runTC (inferElab expression) env1 strict of
+                        Right ((_, ty), _) ->
+                            ty `shouldBe` EffType consoleRow (Id "Unit")
+                        Left errs -> expectationFailure $ "Elaboration failed: " ++ show errs
+
+                it "retains effects from every sequential statement" $ do
+                    let expression = Statements [Id "consoleUnit", Lit (LInt 42)]
+                    case runTC (inferElab expression) env1 strict of
+                        Right ((_, ty), _) ->
+                            ty `shouldBe` EffType consoleRow (Id "Int")
+                        Left errs -> expectationFailure $ "Elaboration failed: " ++ show errs
+
+                it "unions condition and branch effects" $ do
+                    let expression = IfThenElse
+                            (Id "stateBool") (Lit (LInt 1)) (Id "consoleInt")
+                    case runTC (inferElab expression) env1 strict of
+                        Right ((_, ty), _) ->
+                            ty `shouldBe` EffType consoleStateRow (Id "Int")
+                        Left errs -> expectationFailure $ "Elaboration failed: " ++ show errs
+
+                it "retains binding effects while generalizing the bound value" $ do
+                    let expression = LetIn
+                            [(Var "x" UNDEFINED UNDEFINED, Id "consoleInt")]
+                            (Id "x")
+                    case runTC (inferElab expression) env1 strict of
+                        Right ((_, ty), _) ->
+                            ty `shouldBe` EffType consoleRow (Id "Int")
+                        Left errs -> expectationFailure $ "Elaboration failed: " ++ show errs
+
+                it "retains effects from every action statement" $ do
+                    let expression = ActionBlock
+                            [ActionExpr (Id "consoleUnit"), ActionExpr (Lit (LInt 42))]
+                    case runTC (inferElab expression) env1 strict of
+                        Right ((_, ty), _) ->
+                            ty `shouldBe` EffType consoleRow (Id "Int")
+                        Left errs -> expectationFailure $ "Elaboration failed: " ++ show errs
+
             describe "Tuple type inference" $ do
                 it "empty tuple preserves arity zero" $ do
                     let Right (ty, _) = runTC (infer (Tuple [])) env0 st0
@@ -3252,6 +3509,20 @@ main = do
                     case result of
                         Right _ -> pure ()
                         Left errs -> expectationFailure $ "Instance should pass: " ++ show errs
+
+                it "rejects effectful intrinsic values" $ do
+                    let effectful = Value
+                          (Var "bad" (EffType
+                            (RowExtend "console" (Id "Console") RowEmpty)
+                            (Id "Int")) UNDEFINED)
+                          Intrinsic
+                        result = runTC (checkTopLevel effectful) env0
+                          (initTCState TCStrict)
+                    case result of
+                        Left errs -> show errs `shouldSatisfy`
+                          isInfixOf "intrinsic value and therefore must be pure"
+                        Right _ -> expectationFailure
+                          "Effectful intrinsic value should be rejected"
 
         -- ============================================================
         -- Phase 0: Module system parsing

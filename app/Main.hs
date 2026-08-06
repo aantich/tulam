@@ -38,6 +38,7 @@ import ModuleSystem (loadModuleTree, loadFileQuiet, baseModulePath, preludeModul
 import qualified Data.Set as Set
 import Interface (cacheVersion, toCachePath, ensureCacheDir)
 import CLMOptimize (runCLMOptPasses, allCLMPasses, CLMOptPass(..))
+import EffectLowering (effectElaborationPass)
 import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), defaultNativeConfig)
 import Backends.Bytecode.Module (dumpModule)
 import Backends.Bytecode.Value (valToString)
@@ -315,8 +316,10 @@ ppExprFull ind (Primitive lam) =
     indent ind ++ TC.as [bold, magenta] "primitive "
     ++ TC.as [bold] (lamName lam)
     ++ pprTypeParams (params lam) ++ pprTyp (lamType lam)
-ppExprFull ind (EffectDecl nm ps ops) =
-    indent ind ++ TC.as [bold, cyan] "effect " ++ nm ++ showListRoBr ppr ps ++ " =\n"
+ppExprFull ind (EffectDecl nm ps reqs ops) =
+    indent ind ++ TC.as [bold, cyan] "effect " ++ nm ++ showListRoBr ppr ps
+    ++ (if Prelude.null reqs then "" else " requires " ++ showListPlainSep ppr ", " reqs)
+    ++ " =\n"
     ++ unlines' (Prelude.map (\o -> ppExprFull (ind + 2) (Function o)) ops)
 ppExprFull ind (Repr nm tp def fns _inv) =
     indent ind ++ TC.as [bold, magenta] "repr " ++ ppr nm ++ " as " ++ ppr tp
@@ -661,6 +664,7 @@ printCompilerReport = do
       , "  message format: " ++ show (messageFormat flags)
       , "  color: " ++ show (colorMode flags)
       , "  max errors: " ++ show (maxErrors flags)
+      , "  floating-point contraction: " ++ fpContractModeName (fpContractMode flags)
       , "  compiler errors: " ++ show (tcErrorCount state)
       , "  artifact blocked: " ++ maybe "no" ("yes (" ++) (compilationBlocked state)
           ++ maybe "" (const ")") (compilationBlocked state)
@@ -683,6 +687,7 @@ compileNativeCmd args emitIR = do
             let funcNames = args
                 config = defaultNativeConfig
                     { ncEmitIR = emitIR
+                    , ncFPContract = fpContractMode (currentFlags st)
                     , ncEntryPoint = case funcNames of
                         [f] -> Just f
                         _   -> Nothing
@@ -1195,6 +1200,8 @@ runCurrentModulePhase2 modNm = do
       else do
         timedPass (PassId "clm.lower") lamToCLMPass
         flushLogs
+        timedPass (PassId "effects.elaborate") effectElaborationPass
+        flushLogs
         timedPass (PassId "clm.optimize") runCLMOptPasses
         flushLogs
         completed <- get
@@ -1281,11 +1288,12 @@ data DriverOptions = DriverOptions
     , driverFormat :: MessageFormat
     , driverColor :: ColorMode
     , driverMaxErrors :: Int
+    , driverFPContract :: FPContractMode
     } deriving Show
 
 defaultDriverOptions :: DriverOptions
 defaultDriverOptions = DriverOptions DriverRepl False "bytecode" "main" Nothing
-    DetailNormal Normal RemarksOff FormatHuman ColorAuto 100
+    DetailNormal Normal RemarksOff FormatHuman ColorAuto 100 FPContractOff
 
 main :: IO ()
 main = mainImpl `catches`
@@ -1361,6 +1369,7 @@ configuredState options = do
           , colorMode = driverColor options
           , diagnosticColorEnabled = colorEnabled
           , maxErrors = driverMaxErrors options
+          , fpContractMode = driverFPContract options
           }
     pure state { currentFlags = flags }
 
@@ -1415,9 +1424,16 @@ runBatchBackend options execute state = case driverBackend options of
       "bytecode artifact serialization is not implemented"
       "Use `tulam run` for bytecode or `tulam build --backend native`."
     "native" -> do
+      emitCompilerEvent Normal stageTargetPlanning EventTargetDecision
+        "floating-point contraction"
+        (case driverFPContract options of
+          FPContractOff -> "preserving separate floating multiply and add operations"
+          FPContractFast -> "permitting floating multiply-add contraction")
+        Nothing [("fpContract", fpContractModeName (driverFPContract options))]
       let config = defaultNativeConfig
             { ncOutputPath = maybe (ncOutputPath defaultNativeConfig) id (driverOutput options)
             , ncEntryPoint = Just (driverEntry options)
+            , ncFPContract = driverFPContract options
             }
       result <- liftIO $ compileNative (currentEnvironment state) state config [driverEntry options]
       case result of
@@ -1479,6 +1495,14 @@ parseDriverOptions args = do
       require "message format" parseFormat value (\x -> opts { driverFormat = x }) positional rest
     parseOptions opts positional ("--color":value:rest) =
       require "color" parseColor value (\x -> opts { driverColor = x }) positional rest
+    parseOptions opts positional ("--fp-contract":value:rest) =
+      require "fp-contract" parseFPContractMode value
+        (\x -> opts { driverFPContract = x }) positional rest
+    parseOptions opts positional (flag:rest)
+      | "--fp-contract=" `isPrefixOf` flag =
+          require "fp-contract" parseFPContractMode
+            (drop (length ("--fp-contract=" :: String)) flag)
+            (\x -> opts { driverFPContract = x }) positional rest
     parseOptions opts positional ("--backend":value:rest) = parseOptions opts { driverBackend = value } positional rest
     parseOptions opts positional ("--entry":value:rest) = parseOptions opts { driverEntry = value } positional rest
     parseOptions opts positional ("--output":value:rest) = parseOptions opts { driverOutput = Just value } positional rest
@@ -1551,6 +1575,7 @@ printDriverHelp = putStrLn $ unlines
     , "  --color auto|always|never"
     , "  --max-errors N"
     , "  --backend bytecode|native  --entry NAME  --output PATH"
+    , "  --fp-contract=off|fast  (default: off)"
     ]
 
 handleInternalError :: SomeException -> IO ()

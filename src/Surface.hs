@@ -363,8 +363,14 @@ data Expr =
   | RecordUpdate Expr [(Name, Expr)]    -- Record update: p { x = 5 }
   | RecordPattern Name [(Name, Expr)]   -- Named field pattern: Point { x = Z, y = _ }
   -- Effect system nodes
-  | EffectDecl Name [Var] [(Lambda)]    -- effect Name(params) = { op1, op2, ... }
-  | HandlerDecl Name Name Bool [Var] [Expr]  -- handler Name(params) : EffectName = [default] { lets + impls } (Bool = isDefault)
+  | EffectDecl Name [Var] [Expr] [Lambda]
+    -- effect Name(params) requires ... = { op1, op2, ... }
+  | HandlerDecl Name Expr Bool [Var] [Expr]
+    -- handler Name(params) : Effect(args) = [default] { members }
+  | HandlerReturn Var Expr
+    -- Contextual handler return(value) = expression clause.
+  | HandlerFinally Expr
+    -- Contextual handler finally() = expression clause.
   | HandleWith Expr Expr                -- handle expr with handlerExpr
   | ActionBlock [ActionStmt]            -- action { stmt, stmt, ... } (desugared to bind chains)
   | EffType Expr Expr                   -- Eff { row } resultType (in type positions)
@@ -534,8 +540,14 @@ traverseExpr f (RecordConstruct nm fields) = RecordConstruct nm (map (\(n,e) -> 
 traverseExpr f (RecordUpdate e fields) = RecordUpdate (f $ traverseExpr f e) (map (\(n,ex) -> (n, f $ traverseExpr f ex)) fields)
 traverseExpr f (RecordPattern nm fields) = RecordPattern nm (map (\(n,e) -> (n, f $ traverseExpr f e)) fields)
 -- Effect system nodes
-traverseExpr f (EffectDecl nm ps ops) = EffectDecl nm ps (map (\l -> l { body = f $ traverseExpr f (body l) }) ops)
-traverseExpr f (HandlerDecl nm eff isDef ps impls) = HandlerDecl nm eff isDef ps (map (f . traverseExpr f) impls)
+traverseExpr f (EffectDecl nm ps reqs ops) = EffectDecl nm ps
+  (map (f . traverseExpr f) reqs)
+  (map (\l -> l { body = f $ traverseExpr f (body l) }) ops)
+traverseExpr f (HandlerDecl nm eff isDef ps impls) = HandlerDecl nm
+  (f $ traverseExpr f eff) isDef ps (map (f . traverseExpr f) impls)
+traverseExpr f (HandlerReturn binder ex) = HandlerReturn
+  (binder { typ = f $ traverseExpr f (typ binder) }) (f $ traverseExpr f ex)
+traverseExpr f (HandlerFinally ex) = HandlerFinally (f $ traverseExpr f ex)
 traverseExpr f (HandleWith e h) = HandleWith (f $ traverseExpr f e) (f $ traverseExpr f h)
 traverseExpr f (ActionBlock stmts) = ActionBlock (map (traverseActionStmt f) stmts)
 traverseExpr f (EffType row res) = EffType (f $ traverseExpr f row) (f $ traverseExpr f res)
@@ -745,8 +757,16 @@ instance PrettyPrint Expr where
   ppr (RecordUpdate e fields) = ppr e ++ " {" ++ showListPlainSep (\(n,ex) -> n ++ " = " ++ ppr ex) ", " fields ++ "}"
   ppr (RecordPattern nm fields) = nm ++ " {" ++ showListPlainSep (\(n,e) -> n ++ " = " ++ ppr e) ", " fields ++ "}"
   -- Effect system
-  ppr (EffectDecl nm ps ops) = (as [bold,cyan] "effect ") ++ nm ++ showListRoBr ppr ps ++ " = {" ++ showListPlainSep ppr ", " (map Function ops) ++ "}"
-  ppr (HandlerDecl nm eff isDef ps impls) = (as [bold,cyan] "handler ") ++ nm ++ (if null ps then "" else showListRoBr ppr ps) ++ " : " ++ eff ++ " = " ++ (if isDef then "default " else "") ++ "{" ++ showListPlainSep ppr ", " impls ++ "}"
+  ppr (EffectDecl nm ps reqs ops) = (as [bold,cyan] "effect ") ++ nm
+    ++ showListRoBr ppr ps
+    ++ (if null reqs then "" else " requires " ++ showListPlainSep ppr ", " reqs)
+    ++ " = {" ++ showListPlainSep ppr "; " (map Function ops) ++ "}"
+  ppr (HandlerDecl nm eff isDef ps impls) = (as [bold,cyan] "handler ") ++ nm
+    ++ (if null ps then "" else showListRoBr ppr ps) ++ " : " ++ ppr eff
+    ++ " = " ++ (if isDef then "default " else "") ++ "{"
+    ++ showListPlainSep ppr "; " impls ++ "}"
+  ppr (HandlerReturn binder ex) = "return(" ++ name binder ++ ") = " ++ ppr ex
+  ppr (HandlerFinally ex) = "finally() = " ++ ppr ex
   ppr (HandleWith e h) = "handle " ++ ppr e ++ " with " ++ ppr h
   ppr (ActionBlock stmts) = "action {" ++ showListPlainSep pprActionStmt ", " stmts ++ "}"
   ppr (EffType row res) = "Eff " ++ ppr row ++ " " ++ ppr res

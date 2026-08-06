@@ -30,12 +30,12 @@ target dotnet {
     instance F04Native(Int) = intrinsic;
 };
 
-function f04_assert(name:String, condition:Bool) : Unit = action {
+function f04_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f04_assert("portable canonical body", f04_clock() == 42);
 };

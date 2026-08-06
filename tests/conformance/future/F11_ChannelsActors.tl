@@ -15,13 +15,13 @@ function f11_parallel(values:List(Int)) : Int =
 function f11_actor(scope:s) : ActorRef(Int) =
     actor(scope, 0, fn(state, message) = state + message);
 
-function f11_assert(name:String, condition:Bool) : Unit = action {
+function f11_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f11_assert("channel in task scope", withScope(fn(scope) = f11_channel(scope)) == 42);
     f11_assert("parallel fold", f11_parallel(Cons(20, Cons(22, Nil))) == 42);
 };

@@ -1,12 +1,12 @@
 /// Phase 2 source acceptance: equality, coercions, and nominal subtyping.
 
-function p42_assert_int(name:String, actual:Int, expected:Int) : Unit = action {
+function p42_assert_int(name:String, actual:Int, expected:Int) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function p42_assert_str(name:String, actual:String, expected:String) : Unit = action {
+function p42_assert_str(name:String, actual:String, expected:String) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -45,7 +45,7 @@ function p42_dog_breed(result:Maybe(P42Dog)) : String = match
 
 function p42_animal_refl(animal:P42Animal) : PropEq(P42Animal, animal, animal) = Refl;
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 2 Equality and Subtyping ===");
     p42_assert_int("propositional reflexivity", p42_proof_score(Refl), 1);
     p42_assert_int("alpha-equivalent Pi binders", p42_nat_score(p42_alpha_apply(fn(other) = Succ(other), Z)), 1);

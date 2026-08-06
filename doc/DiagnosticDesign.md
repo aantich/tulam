@@ -235,6 +235,12 @@ estimated transfer/launch costs when available, selected target, and ordered
 fallback. A failed candidate is a note when a valid fallback is selected and an
 error only when the placement contract cannot be satisfied.
 
+Artifact-wide numerical policies are target decisions. In particular, native
+and future providers emit a structured `target-decision` event containing the
+selected `fpContract` value before code generation. Normal human output names
+whether separate multiply/add operations are preserved or contraction is
+permitted; JSON Lines carries the same value as structured metadata.
+
 Backend failures retain the source origin and registered lowering stage.
 External tool diagnostics are parsed when a stable parser is available; raw
 stderr remains an attached cause in detailed mode rather than the complete

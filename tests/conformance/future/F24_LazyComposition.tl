@@ -13,7 +13,7 @@ function f24_head(~stream:F24Stream(a)) : Maybe(a) =
     | F24End -> Nothing
     | F24Next * head * tail -> Just(head);
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     if f24_head(~F24Next(42, ~F24End)) == Just(42)
     then putStrLn("  PASS: lazy composition")
     else putStrLn("  FAIL: lazy composition");

@@ -49,13 +49,13 @@ instance C04RoundTrip(Int, String) = {
     function c04_backward(item:String) = 42
 };
 
-function c04_assert(name:String, condition:Bool) : Unit = action {
+function c04_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     c04_assert("general structure", c04_name(9) == "9");
     c04_assert("algebra instance", c04_identity(7) == 7);
     c04_assert("trait alias", c04_twice(6) == 6);

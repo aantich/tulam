@@ -38,13 +38,14 @@ import Compiler.Stage (PassId(..))
 import Pipeline (afterparserPass, actionDesugarPass, stringLiteralDesugarPass, buildEnvPass, recordDesugarPass, lamToCLMPass, timedPass)
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness, positivityCheckPass, terminationCheckPass, coverageCheckPass)
 import CLMOptimize (runCLMOptPasses)
+import EffectLowering (effectElaborationPass)
 import Parser (parseWholeFile, parseErrorSourceInfo, parseErrorMessage)
 import Logs
 import TypeCheck (typeCheckPass, typeAnnotatePass)
 import TypeElaborate (typeElaboratePass)
 
 import Control.Monad.IO.Class (liftIO)
-import Control.Monad (when)
+import Control.Monad (forM, when)
 import Control.Monad.Trans.State.Strict (get, put, modify, evalStateT, execStateT)
 import qualified Data.Text.IO as TIO
 import qualified Data.Text as T
@@ -55,7 +56,12 @@ import qualified Data.Set as Set
 import Data.List (intercalate, nub)
 
 import Util.IOLogger (initLogState)
-import Interface (ModuleCache(..), writeModuleCache, loadCacheIfFresh, hashSource, toCachePath, ensureCacheDir, cacheVersion)
+import Interface
+    ( ModuleCache(..), StdlibCache(..), StdlibModule(..)
+    , writeModuleCache, loadCacheIfFresh, writeStdlibCache
+    , loadStdlibCacheIfFresh, hashSource, toCachePath, ensureCacheDir
+    , cacheVersion
+    )
 
 -- | Module tree entry points
 baseModulePath :: FilePath
@@ -313,6 +319,8 @@ runPhase2Passes = do
              ++ " type error(s) found. Halting compilation (strict mode)."
       else do
         timedPass (PassId "clm.lower") lamToCLMPass
+        flushLogs
+        timedPass (PassId "effects.elaborate") effectElaborationPass
         flushLogs
         timedPass (PassId "clm.optimize") runCLMOptPasses
         flushLogs
@@ -586,9 +594,22 @@ loadFileWithCache modKey filePath = do
 loadModuleTree :: FilePath -> IntState ()
 loadModuleTree entryFile = do
     st <- get
-    let searchPaths = libSearchPaths st
-    -- Ensure cache directory exists
+    let cleanStart = Set.null (allEnvNames (currentEnvironment st))
+          && Map.null (loadedModules (currentModuleEnv st))
+          && Map.null (moduleSourceHashes st)
+        canUseSnapshot = cleanStart && entryFile == baseModulePath
     liftIO ensureCacheDir
+    snapshot <- if canUseSnapshot
+        then liftIO loadStdlibCacheIfFresh
+        else return Nothing
+    case snapshot of
+        Just cache -> restoreStdlibSnapshot cache
+        Nothing -> loadModuleTreeFromSources entryFile canUseSnapshot
+
+loadModuleTreeFromSources :: FilePath -> Bool -> IntState ()
+loadModuleTreeFromSources entryFile publishSnapshot = do
+    st <- get
+    let searchPaths = libSearchPaths st
     -- Load prelude first (primitives, no dependencies) — full pipeline (no cross-deps)
     compilerMsg Normal "  Loading Prelude..."
     preludeRestored <- loadFileWithCache "Prelude" preludeModulePath
@@ -615,7 +636,56 @@ loadModuleTree entryFile = do
       , ("compiled", show (Prelude.length phase1Modules + if preludeRestored then 0 else 1))
       , ("restored", show (Prelude.length allModules - Prelude.length phase1Modules
           + if preludeRestored then 1 else 0))]
+    when publishSnapshot $ do
+      completed <- get
+      let moduleFiles = ("Prelude", preludeModulePath) : allModules
+      sourceEntries <- liftIO $ forM moduleFiles $ \(modKey, filePath) -> do
+          contents <- TIO.readFile filePath
+          return (StdlibModule modKey filePath (hashSource contents))
+      liftIO $ writeStdlibCache StdlibCache
+          { scVersion = cacheVersion
+          , scModules = sourceEntries
+          , scEnvironment = currentEnvironment completed
+          , scModuleEnvironment = currentModuleEnv completed
+          , scSourceHashes = Map.toList (moduleSourceHashes completed)
+          }
+      emitDetailedCompilerEvent stageModule EventCache "standard-library"
+        "published aggregate standard library cache" Nothing
+        [("cache", toCachePath "__stdlib__"), ("modules", show (Prelude.length moduleFiles))]
     compilerMsg Normal "  All modules loaded."
+
+restoreStdlibSnapshot :: StdlibCache -> IntState ()
+restoreStdlibSnapshot cache = do
+    st <- get
+    put $ st
+      { currentEnvironment = scEnvironment cache
+      , currentModuleEnv = scModuleEnvironment cache
+      , moduleSourceHashes = Map.fromList (scSourceHashes cache)
+      }
+    let modules = scModules cache
+        nonPrelude = Prelude.filter ((/= "Prelude") . smModuleKey) modules
+    compilerMsg Normal "  Loading Prelude..."
+    mapM_ emitRestored (Prelude.filter ((== "Prelude") . smModuleKey) modules)
+    compilerMsg Normal "  Resolving module dependencies..."
+    compilerMsg Normal $ "  Loading " ++ show (Prelude.length nonPrelude) ++ " modules..."
+    mapM_ (\source -> emitDetailedCompilerEvent stageModule EventProgress
+      (smModuleKey source) ("discovered module " ++ smModuleKey source) Nothing
+      [("source", smFilePath source)]) nonPrelude
+    compilerMsg Normal "  Phase 1: Building environments..."
+    mapM_ emitRestored nonPrelude
+    compilerMsg Normal "  Phase 2: Type checking & CLM..."
+    emitDetailedCompilerEvent stageModule EventSummary "standard-library"
+      "standard library module load complete" Nothing
+      [("modules", show (Prelude.length modules)), ("compiled", "0")
+      , ("restored", show (Prelude.length modules))
+      , ("aggregateCache", toCachePath "__stdlib__")]
+    compilerMsg Normal "  All modules loaded."
+  where
+    emitRestored source =
+      emitDetailedCompilerEvent stageModule EventCache (smModuleKey source)
+        ("restored module " ++ smModuleKey source ++ " from cache") Nothing
+        [("source", smFilePath source), ("cache", toCachePath (smModuleKey source))
+        , ("result", "aggregate-hit")]
 
 -- | Load all modules through Phase 1 only (env build + case opt).
 -- Returns the list of modules that need Phase 2 (excludes cache hits).

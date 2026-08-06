@@ -611,6 +611,7 @@ pFuncOrDecl = Function <$> pFuncDecl
 -- value empty : a          (abstract, in structure)
 -- value empty = Z          (concrete, in instance)
 -- value empty : a = Z      (concrete with type, in either)
+-- value pi = intrinsic     (provider-supplied pure instance value)
 pValue :: Parser Expr
 pValue = do
     pos <- getPosition
@@ -618,12 +619,25 @@ pValue = do
     nm <- identifier
     tp <- typeSignature
     reqs <- parseRequires
-    mval <- optionMaybe (reservedOp "=" >> pExpr)
+    mval <- optionMaybe (reservedOp "=" >>
+        (try (reserved "intrinsic" >> return Intrinsic) <|> pExpr))
     let val = maybe UNDEFINED id mval
     if Prelude.null reqs
         then return $ Value (Var nm tp UNDEFINED) val
         -- value with requires desugars to nullary function
         else return $ Function (Lambda nm [] val tp reqs (mkSrcInfo pos))
+
+-- Top-level intrinsic values are deliberately narrower than ordinary value
+-- declarations while top-level value lowering remains an implementation gap.
+-- Their explicit type is part of the provider contract.
+pTopIntrinsicValue :: Parser Expr
+pTopIntrinsicValue = do
+    reserved "value"
+    nm <- identifier
+    tp <- strictTypeSignature
+    reservedOp "="
+    reserved "intrinsic"
+    return $ Value (Var nm tp UNDEFINED) Intrinsic
 
 -- LAW declarations (inside structures) ---------------------------------
 -- law reflexivity(x:a) = (x == x) === True
@@ -769,9 +783,10 @@ pEffectDecl = do
     reserved "effect"
     name <- uIdentifier
     ps <- pOptionalVars
+    reqs <- parseRequires
     reservedOp "="
     ops <- braces (sepEndBy pFuncDecl (reservedOp ";"))
-    return $ EffectDecl name ps ops
+    return $ EffectDecl name ps reqs ops
 
 -- handler StdConsole : Console = { function readLine() = intrinsic, ... };
 -- handler RefState(init:a) : State = { let state = newRef(init), function get() = readRef(state), ... };
@@ -781,16 +796,29 @@ pHandlerDecl = do
     name <- identifier
     ps <- pOptionalVars
     reservedOp ":"
-    effName <- uIdentifier
+    effType <- concreteType
     reservedOp "="
     isDefault <- option False (reserved "default" >> return True)
     impls <- braces (sepEndBy pHandlerMember (reservedOp ";"))
-    return $ HandlerDecl name effName isDefault ps impls
+    return $ HandlerDecl name effType isDefault ps impls
 
 -- Parse a handler member: either a let binding or a function
 pHandlerMember :: Parser Expr
-pHandlerMember = try pHandlerLet <|> try pFunc
+pHandlerMember = try pHandlerReturn <|> try pHandlerFinally
+  <|> try pHandlerLet <|> try pFunc
   where
+    pHandlerReturn = do
+        clause <- identifier
+        guard (clause == "return")
+        binder <- parens identifier
+        reservedOp "="
+        HandlerReturn (Var binder UNDEFINED UNDEFINED) <$> pExpr
+    pHandlerFinally = do
+        clause <- identifier
+        guard (clause == "finally")
+        _ <- parens (pure ())
+        reservedOp "="
+        HandlerFinally <$> pExpr
     pHandlerLet = do
         reserved "let"
         nm <- identifier
@@ -828,38 +856,15 @@ pAction = do
     reservedOp "="
     -- Try new-style action block with <- support first, fall back to legacy
     stmts <- braces (sepEndBy1 pActionStmt (reservedOp ";"))
-    -- Check if any statement uses <- (new-style) or all are legacy
-    let hasBinds = any isActionBind stmts
     let psi = mkSrcInfo pos
-    if hasBinds
-    then return $ Action $ Lambda {
-           lamName = name
-         , params = args
-         , body = ActionBlock stmts
-         , lamType = if (tp /= UNDEFINED) then tp else UNDEFINED
-         , lamRequires = []
-         , lamSrcInfo = psi
-         }
-    else do
-        -- Legacy: convert ActionLet/ActionExpr back to old Statements/Binding form
-        let legacyExprs = map actionStmtToExpr stmts
-        return $ Action $ Lambda {
-           lamName    = name
-         , params = args
-         , body       = Statements legacyExprs
-         , lamType    = if (tp /= UNDEFINED) then tp else Id "Action"
-         , lamRequires = []
-         , lamSrcInfo = psi
-        }
-
-isActionBind :: ActionStmt -> Bool
-isActionBind (ActionBind _ _) = True
-isActionBind _ = False
-
-actionStmtToExpr :: ActionStmt -> Expr
-actionStmtToExpr (ActionLet nm e) = Binding (Var nm UNDEFINED e)
-actionStmtToExpr (ActionExpr e) = e
-actionStmtToExpr (ActionBind nm e) = Binding (Var nm UNDEFINED e) -- shouldn't happen in legacy path
+    return $ Action $ Lambda {
+       lamName = name
+     , params = args
+     , body = ActionBlock stmts
+     , lamType = if (tp /= UNDEFINED) then tp else UNDEFINED
+     , lamRequires = []
+     , lamSrcInfo = psi
+     }
 
 -- Parse a single action statement: name <- expr, name = expr, or bare expr
 pActionStmt :: Parser ActionStmt
@@ -1050,7 +1055,14 @@ pEffTypeApp = do
 
 -- Parse effect row: label: Type, label: Type | r  or  empty
 pEffectRow :: Parser Expr
-pEffectRow = try pEffectRowFields <|> pure (RecordType [] False)
+pEffectRow = try pEffectRowTail <|> try pEffectRowFields
+  <|> pure (RecordType [] False)
+
+pEffectRowTail :: Parser Expr
+pEffectRowTail = do
+    reservedOp "|"
+    rv <- identifier
+    return $ RecordType [(rv, UNDEFINED)] True
 
 pEffectRowFields :: Parser Expr
 pEffectRowFields = do
@@ -1484,7 +1496,7 @@ pExport = do
 pPrivate :: Parser Expr
 pPrivate = do
     reserved "private"
-    decl <- pDeclBody
+    decl <- try pTopIntrinsicValue <|> pDeclBody
     return $ PrivateDecl decl
 
 -- Opaque type: opaque type Name = Type;
@@ -1576,6 +1588,7 @@ pDef =  try pModuleDecl
         <|> try pImport
         <|> try pOpen
         <|> try pExport
+        <|> try pTopIntrinsicValue
         <|> try pPrivate
         <|> try pOpaque
         <|> try pTargetBlock

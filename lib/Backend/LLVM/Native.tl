@@ -144,6 +144,7 @@ target native {
 
     /// Floating adds transcendental ops on top of Field.
     instance Floating(Float64) = {
+        function (/)(x, y) = __div_f64(x, y);
         function sqrt(x) = __sqrt_f64(x);
         function exp(x) = __exp_f64(x);
         function log(x) = __log_f64(x);
@@ -226,6 +227,7 @@ target native {
     };
 
     instance Floating(Float32) = {
+        function (/)(x, y) = __div_f32(x, y);
         function sqrt(x) = __sqrt_f32(x);
         function exp(x) = __exp_f32(x);
         function log(x) = __log_f32(x);
@@ -615,7 +617,7 @@ target native {
 
 target native {
 
-    handler NativeRef : MutableRef = {
+    handler NativeRef : MutableRef(a) = {
         function newRef(val) = __newref(val);
         function readRef(r) = __readref(r);
         function writeRef(r, val) = __writeref(r, val);
@@ -630,7 +632,7 @@ target native {
 
 target native {
 
-    handler NativeMutArray : MutableArray = {
+    handler NativeMutArray : MutableArray(a) = {
         function newMutArray(n, val) = __newmutarray(n, val);
         function mutRead(arr, i) = __mutread(arr, i);
         function mutWrite(arr, i, val) = __mutwrite(arr, i, val);

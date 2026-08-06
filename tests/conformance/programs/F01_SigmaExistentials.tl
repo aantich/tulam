@@ -9,12 +9,12 @@ function f01_item() : F01Showable =
 function f01_display(item:F01Showable) : String =
     unpack item as (a, payload) in payload.display(payload.item);
 
-function f01_assert(name:String, condition:Bool) : Unit = action {
+function f01_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f01_assert("existential unpack", f01_display(f01_item()) == "42");
 };

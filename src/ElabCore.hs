@@ -8,6 +8,7 @@ import Data.Binary (Binary)
 import Surface (Name, Expr, Lambda, Literal, PatternCheck, ConsTag, Var)
 import ElabMetadata (BinderInfo(..), Relevance(..), SemanticId, ElabOrigin)
 import ElabObligation (SemanticObligation, SemanticWitness, EvidenceFailure)
+import EffectCore (EffectRequest)
 
 data ElabBinder = ElabBinder
   { elabBinderId :: SemanticId
@@ -97,6 +98,7 @@ data ElabCallKind
   | MethodCall Name
   | SuperCall Name
   | HandlerCall SemanticObligation
+  | EffectCall EffectRequest
   | IntrinsicCall Name
   | EvidenceCall SemanticWitness
   | EvidenceFailureCall EvidenceFailure

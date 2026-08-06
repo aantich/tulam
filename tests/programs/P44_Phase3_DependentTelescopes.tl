@@ -1,6 +1,6 @@
 /// Phase 3 source acceptance: dependent telescope formation and elimination.
 
-function p44_assert_int(name:String, actual:Int, expected:Int) : Unit = action {
+function p44_assert_int(name:String, actual:Int, expected:Int) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -39,7 +39,7 @@ function p44_select_proof_score(
     packet:(n:Nat) * (proof:PropEq(Nat, n, n))
 ) : Int = p44_proof_score(packet.proof);
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 3 Dependent Telescopes ===");
     p44_assert_int("dependent construction", p44_packet_score(p44_packet(Succ(Z))), 2);
     p44_assert_int("dependent projection", p44_select_proof_score(p44_packet(Succ(Succ(Z)))), 1);

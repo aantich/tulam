@@ -29,8 +29,8 @@ function f32_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console, read:F32Read } Unit = action {
     f32_assert("lexical handler overrides default",
-        handle (f32_read() + 40) with F32Explicit == 42);
+        (handle (f32_read() + 40) with F32Explicit) == 42);
     f32_assert("outer handler restored after lexical scope",
-        handle f32_scoped() with F32Default == 4);
+        (handle f32_scoped() with F32Default) == 4);
     f32_assert("deployment default remains available", f32_read() + 40 == 41);
 };

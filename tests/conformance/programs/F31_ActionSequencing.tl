@@ -37,8 +37,8 @@ function f31_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f31_assert("all action statement forms",
-        handle f31_pipeline(37) with F31AddOne == 41);
+        (handle f31_pipeline(37) with F31AddOne) == 41);
     f31_assert("pure named action", f31_pure() == 42);
     f31_assert("action preserves nested handler scope",
-        handle f31_nested_scope() with F31AddOne == 3);
+        (handle f31_nested_scope() with F31AddOne) == 3);
 };

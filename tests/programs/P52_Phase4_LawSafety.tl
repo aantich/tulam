@@ -36,13 +36,13 @@ function p52_use_identity[a:Type](item:a) : a
 function p52_use_stable[a:Type](item:a) : Bool
     requires P52Stable(a) = p52_stable(item);
 
-function p52_assert(name:String, condition:Bool) : Unit = action {
+function p52_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 4 Law Safety ===");
     p52_assert("typed equality law", p52_use_identity(42) == 42);
     p52_assert("inherited law and member", p52_identity(True) == True);

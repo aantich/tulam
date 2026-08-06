@@ -12,37 +12,49 @@ module Backends.LLVM.NativeCompile
     , CompileResult(..)
     , NativeConfig(..)
     , defaultNativeConfig
+    , fpContractClangArgs
     ) where
 
 import qualified Data.HashMap.Strict as Map
 import qualified Data.HashSet as HSet
 import Data.Maybe (fromMaybe)
-import Data.List (nubBy, foldl')
+import Data.List (nub, nubBy, foldl', intercalate)
 import System.Process (readProcessWithExitCode)
 import System.Exit (ExitCode(..))
 import System.Directory (doesFileExist)
 
 import Surface (Name, Lambda(..), Var(..), Expr(..), isRuntimeVar)
 import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLevel(..),
-              CurrentFlags(..), ClassMeta(..), debugLogPure)
+              CurrentFlags(..), FPContractMode(..), ClassMeta(..),
+              HandlerDeclInfo(..), debugLogPure)
 import Pipeline (lambdaToCLMLambda)
 import CompileDriver (CompilationPlan(..), EvidencePlanIssue(..),
                       evidenceIssueCode, renderEvidencePlanIssue,
-                      buildCompilationPlanWithRoots)
+                      buildCompilationPlanWithRoots, collectLambdaRefs)
 import ElabCore (ElabLambda(..), ElabBinder(..))
 import ElabMetadata (Relevance(..), binderRelevance)
 import ElabToCLM (ElabCLMResult(..), lowerElabLambda,
+                  lowerElabLambdaWithHandlers,
                   specializeElabLambdaTypes)
-import Monomorphize (buildHandlerOpsMap)
+import EffectCore (EffectOperationId(..), EffectRequest(..))
+import EffectLowering
+  ( UnhandledEffectPolicy(..)
+  , lowerEffectProgramFrom
+  , residualEffectRequests
+  , renderEffectLoweringError
+  )
+import Monomorphize (buildHandlerOpsMap, resolveImplicitCalls)
 import Backends.LLVM.LIR
-import CLM (CLMLam(..), CLMExpr(..), findResidualCLMIAP, pprSummary)
+import CLM (CLMLam(..), CLMExpr(..), findResidualCLMIAP, pprSummary,
+            residualCLMIAPCallees)
 import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan,
                       rewriteClassCalls, rewriteClassImplementation)
 import Backends.LLVM.CLMToLIR (lowerFunction, buildExternMap,
                                 surfaceTypeToLType, surfaceRetTypeToLType,
                                 ExternMap, externDeclarations,
                                 sanitizeName, LowerError(..))
-import Backends.LLVM.LIRToLLVM (emitModule, addRuntimeExterns)
+import Backends.LLVM.LIRToLLVM (EmitOptions(..), defaultEmitOptions,
+                                emitModuleWithOptions, addRuntimeExterns)
 import Logs
 
 -- | Compilation result.
@@ -60,6 +72,7 @@ data NativeConfig = NativeConfig
     , ncEntryPoint   :: Maybe Name -- ^ Function to call from main()
     , ncOutputPath   :: FilePath   -- ^ Output binary path
     , ncRuntimePath  :: FilePath   -- ^ Path to runtime .cpp
+    , ncFPContract   :: FPContractMode -- ^ implicit floating multiply-add policy
     } deriving (Show)
 
 defaultNativeConfig :: NativeConfig
@@ -69,7 +82,12 @@ defaultNativeConfig = NativeConfig
     , ncEntryPoint = Nothing
     , ncOutputPath = "/tmp/tulam_native"
     , ncRuntimePath = "runtime/LLVM/tlm_runtime.cpp"
+    , ncFPContract = FPContractOff
     }
+
+fpContractClangArgs :: FPContractMode -> [String]
+fpContractClangArgs FPContractOff = ["-ffp-contract=off"]
+fpContractClangArgs FPContractFast = ["-ffp-contract=fast"]
 
 -- | Compile tulam functions to a native binary (or LLVM IR).
 compileNative :: Environment -> InterpreterState -> NativeConfig -> [Name] -> IO CompileResult
@@ -90,11 +108,24 @@ compileNative env state config funcNames = do
                 plan = buildCompilationPlanWithRoots (debugTrace flags)
                          funcNames classRoots "native"
                          (monomorphLevel flags) (specLevel flags) env state
-            debugLogPure flags $ "native compilation plan: entries=" ++ show (cpEntryPoints plan)
-                ++ ", functions=" ++ show (Map.keys (cpFunctions plan))
-                ++ ", instances=" ++ show (Map.keys (cpInstances plan))
-                ++ ", externs=" ++ show (HSet.toList (cpExternRefs plan))
-            if not (Prelude.null (cpStageRIssues plan))
+            debugLogPure flags $ "native compilation plan entries: "
+                ++ show (cpEntryPoints plan)
+            debugLogPure flags $ "native compilation plan functions: "
+                ++ show (Map.keys (cpFunctions plan))
+            debugLogPure flags $ "native compilation plan instances: "
+                ++ show (Map.keys (cpInstances plan))
+            debugLogPure flags $ "native compilation plan externs: "
+                ++ show (HSet.toList (cpExternRefs plan))
+            let targetInstanceMap = fromMaybe Map.empty
+                    (Map.lookup "native" (targetInstances env))
+                missingProviders = missingIntrinsicProviders env allTexterns
+                    targetInstanceMap funcNames plan
+            if not (Prelude.null missingProviders)
+                then return $ nativeFailure "TLC-TARGET-0003" stageTargetPlanning TargetDiagnostic
+                    "intrinsic provider is unavailable"
+                    ("The native target has no provider for:\n"
+                      ++ unlines (map ("  - " ++) missingProviders))
+                else if not (Prelude.null (cpStageRIssues plan))
                 then return $ nativeFailure "TLC-ELAB-0001" stageElaboration StaticDiagnostic
                     "typed IR boundary failed" (unlines (map ("  - " ++) (cpStageRIssues plan)))
                 else if not (Prelude.null (cpEvidenceIssues plan))
@@ -124,10 +155,31 @@ compileNative env state config funcNames = do
                     let targetInstanceMap = fromMaybe Map.empty
                             (Map.lookup "native" (targetInstances env))
                     let handlerOps = buildHandlerOpsMap "native" env
+                    let targetProvidedEffects =
+                            [ effectName
+                            | (_handlerName, (effectName, _parameters, _members)) <-
+                                maybe [] Map.toList
+                                  (Map.lookup "native" (targetHandlers loweringEnv))
+                            ]
+                    let deploymentDefaultsFor lam =
+                            [ handlerName
+                            | effectName <- entryEffectNames (lamType lam)
+                            , effectName `Prelude.notElem` targetProvidedEffects
+                            , Just handlerName <- [Map.lookup effectName
+                                (defaultHandlers loweringEnv)]
+                            , maybe False (Prelude.null . handlerParameters)
+                                (Map.lookup handlerName (effectHandlers loweringEnv))
+                            ]
                     let lowerPlanned name lam = case lookupPlannedStageR name lam of
                             Just stageRLambda ->
-                                let result = lowerElabLambda loweringEnv
-                                      targetInstanceMap handlerOps stageRLambda
+                                let lowerStageR
+                                      | name `Prelude.elem` cpEntryPoints plan =
+                                          lowerElabLambdaWithHandlers loweringEnv
+                                            targetInstanceMap handlerOps
+                                            (deploymentDefaultsFor lam)
+                                      | otherwise = lowerElabLambda loweringEnv
+                                          targetInstanceMap handlerOps
+                                    result = lowerStageR stageRLambda
                                 in (elabCLMLambda result,
                                     not (Prelude.null
                                       (elabCLMProviderAdapters result)),
@@ -157,24 +209,26 @@ compileNative env state config funcNames = do
                                   Nothing -> (fallback, False, [])
                                 Nothing -> (fallback, False, []))
                             (cdpFunctions classPlan)
-                    let clmFuncs = Map.union
+                    let clmFuncsBeforeEffects = Map.union
                             (Map.map (\(lowered, _, _) -> lowered) loweredPlanned)
                             (Map.map (\(lowered, _, _) -> lowered) loweredClass)
                     let loweredCallMap = Map.union
                             (Map.map (\(_, _, calls) -> calls) loweredPlanned)
                             (Map.map (\(_, _, calls) -> calls) loweredClass)
-                    let usesProviderAdapter = Prelude.or
-                            (Prelude.map (\(_, used, _) -> used) (Map.elems loweredPlanned)
-                              ++ Prelude.map (\(_, used, _) -> used) (Map.elems loweredClass))
-
+                    let effectLowered = lowerEffectProgramFrom
+                            (cpEntryPoints plan)
+                            RejectUnhandledEffects
+                            (targetEffectProviders loweringEnv)
+                            clmFuncsBeforeEffects
+                    let clmFuncs = either (const Map.empty) id effectLowered
+                    let residualEffects = residualEffectRequests clmFuncs
                     let residualIAP = findResidualCLMIAP clmFuncs
 
-                    -- Step 3: Build ExternMap from ONLY needed externs
-                    let neededTexterns = if Map.null (cdpFunctions classPlan)
-                                              && not usesProviderAdapter
-                            then Map.filterWithKey
-                                (\k _ -> HSet.member k (cpExternRefs plan)) allTexterns
-                            else allTexterns
+                    -- Effect and target-provider lowering can introduce extern
+                    -- calls after the source reachability plan is closed. Keep
+                    -- the provider's declarations available until a later
+                    -- target-aware reachability pass can prune the final CLM.
+                    let neededTexterns = allTexterns
                     let extMap = buildExternMap neededTexterns
 
                     -- Step 4: Build function types from the same Stage-R
@@ -203,11 +257,47 @@ compileNative env state config funcNames = do
                             | (cname, cm) <- Map.toList (classDecls env)
                             ]
 
-                    case residualIAP of
-                        xs@(_:_) -> return $ nativeFailure "TLC-CLM-0001" stageCLM StaticDiagnostic
+                    debugLogPure (currentFlags state) $ "Stage-R to CLM lowering complete: functions="
+                        ++ show (Map.keys clmFuncsBeforeEffects)
+                    mapM_ (\(name, lambda) -> debugLogPure (currentFlags state) $
+                        "CLM before effect lowering: " ++ name ++ "\n  "
+                          ++ pprSummary 1200 (CLMLAM lambda))
+                      (Map.toList clmFuncsBeforeEffects)
+                    debugLogPure (currentFlags state) "effect lowering started"
+                    case effectLowered of
+                        Left _ -> pure ()
+                        Right _ -> mapM_ (\(name, lambda) ->
+                            debugLogPure (currentFlags state) $
+                              "CLM after effect lowering: " ++ name ++ "\n  "
+                                ++ pprSummary 1200 (CLMLAM lambda))
+                          (Map.toList clmFuncs)
+
+                    case (effectLowered, residualEffects, residualIAP) of
+                        (Left loweringError, _, _) -> return $ nativeFailure
+                            "TLC-EFFECT-0006" stageEffects StaticDiagnostic
+                            "effect lowering failed"
+                            (renderEffectLoweringError loweringError)
+                        (Right _, effects@(_:_), _) -> return $ nativeFailure
+                            "TLC-EFFECT-0006" stageEffects StaticDiagnostic
+                            "effect lowering left residual requests"
+                            (unlines
+                              [ "  - " ++ owner ++ ": "
+                                  ++ show (requestOperation request)
+                              | (owner, request) <- effects
+                              ] ++ unlines
+                              [ "    core " ++ owner ++ ": "
+                                  ++ maybe "<missing>" (pprSummary 1200 . CLMLAM)
+                                    (Map.lookup owner clmFuncs)
+                              | owner <- nub (Prelude.map fst effects)
+                              ])
+                        (Right _, [], xs@(_:_)) -> return $ nativeFailure "TLC-CLM-0001" stageCLM StaticDiagnostic
                             "CLM boundary contains residual dispatch"
                             (unlines
                               [ "  - " ++ n ++ ": " ++ show count ++ " residual call(s)\n"
+                                  ++ "    callees: " ++ maybe "<missing>"
+                                      (intercalate ", " . residualCLMIAPCallees)
+                                      (Map.lookup n clmFuncs)
+                                  ++ "\n"
                                   ++ "    core: " ++ maybe "<missing>" (pprSummary 1200 . CLMLAM)
                                       (Map.lookup n clmFuncs)
                                   ++ "\n    stage-r: " ++ maybe "<missing>"
@@ -218,10 +308,17 @@ compileNative env state config funcNames = do
                                       (Map.lookup n loweredCallMap)
                               | (n, count) <- xs
                               ])
-                        [] -> do
+                        (Right _, [], []) -> do
+                            debugLogPure (currentFlags state) $
+                              "effect lowering complete: executable functions="
+                                ++ show (Map.keys clmFuncs)
                             -- Step 5: Lower CLM → LIR (with per-function error reporting)
                             results <- mapM (\(n, clm) -> do
+                                debugLogPure (currentFlags state) $
+                                  "LIR lowering started: " ++ n
                                 r <- lowerFunction n clm funcTypeMap extMap globalNullary classMeta
+                                debugLogPure (currentFlags state) $
+                                  "LIR lowering finished: " ++ n
                                 case r of
                                     Left (LowerError err) ->
                                       let origin = maybe SourceInteractive lamSrcInfo (Map.lookup n compilable)
@@ -235,6 +332,8 @@ compileNative env state config funcNames = do
                             case sequence results of
                                 Left diagnostic -> return $ CompileDiagnostic diagnostic
                                 Right funcsAndGlobals -> do
+                                    debugLogPure (currentFlags state)
+                                      "LLVM module emission started"
                                     let (lirFuncLists, globalss) = unzip funcsAndGlobals
                                         lirFuncs = nubBy (\a b -> lfuncName a == lfuncName b)
                                                          (concat lirFuncLists)
@@ -248,7 +347,11 @@ compileNative env state config funcNames = do
                                             allGlobals
                                             (lirFuncs ++ mainFunc)
                                             extDecls
-                                        llvmIR = emitModule lmod
+                                        emitOptions = defaultEmitOptions
+                                            { emitFPContract =
+                                                ncFPContract config == FPContractFast
+                                            }
+                                        llvmIR = emitModuleWithOptions emitOptions lmod
 
                                     if ncEmitIR config
                                         then return $ CompileIR llvmIR
@@ -256,6 +359,44 @@ compileNative env state config funcNames = do
 
     isRuntimeInstance lam = body lam /= Intrinsic
         && body lam /= Derive && body lam /= UNDEFINED
+
+    entryEffectNames expression = nub (goComputation expression)
+      where
+        goComputation (EffType row _) = goRow row
+        goComputation (Typed _ valueType) = goComputation valueType
+        goComputation (LevelConstrained _ valueType) = goComputation valueType
+        goComputation _ = []
+        goRow (RowExtend _ effectType rest) = case effectHead effectType of
+          Just effectName -> effectName : goRow rest
+          Nothing -> goRow rest
+        goRow _ = []
+        effectHead (Id effectName) = Just effectName
+        effectHead (App (Id effectName) _) = Just effectName
+        effectHead (Typed value _) = effectHead value
+        effectHead (LevelConstrained _ value) = effectHead value
+        effectHead _ = Nothing
+
+    targetEffectProviders loweringEnv = Map.fromList
+        [ (EffectOperationId effectName (lamName operation),
+            lambdaToCLMLambda loweringEnv (resolveTargetProvider operation))
+        | (_handlerName, (effectName, _handlerParams, members)) <-
+            maybe [] Map.toList (Map.lookup "native" (targetHandlers loweringEnv))
+        , Function operation <- members
+        ]
+      where
+        targetInstanceMap = fromMaybe Map.empty
+          (Map.lookup "native" (targetInstances loweringEnv))
+        handlerOperationMap = buildHandlerOpsMap "native" loweringEnv
+        resolveTargetProvider operation = operation
+          { body = resolveImplicitCalls False MonoFull loweringEnv
+              targetInstanceMap handlerOperationMap Map.empty
+              (surfaceResultName (lamType operation)) (body operation)
+          }
+        surfaceResultName (Id typeName) = Just typeName
+        surfaceResultName (App (Id typeName) _) = Just typeName
+        surfaceResultName (EffType _ resultType) = surfaceResultName resultType
+        surfaceResultName (Typed _ resultType) = surfaceResultName resultType
+        surfaceResultName _ = Nothing
 
     lookupPlannedStageR name specializedSurface =
         specializeElabLambdaTypes env name specializedSurface <$> baseStageR
@@ -290,6 +431,62 @@ compileNative env state config funcNames = do
 
     orElse (Just value) _ = Just value
     orElse Nothing fallback = fallback
+
+-- | Find reachable intrinsic declarations that cannot be supplied by this
+-- target. This runs before CLM/LIR lowering so an intrinsic can never turn
+-- into a null literal or an unresolved linker symbol.
+missingIntrinsicProviders
+    :: Environment
+    -> Map.HashMap Name ([Var], Expr, Maybe (Name, String))
+    -> Map.HashMap Name Lambda
+    -> [Name]
+    -> CompilationPlan
+    -> [Name]
+missingIntrinsicProviders env targetExts targetInsts roots plan =
+    nub
+      [ requirement
+      | requirement <- requirements
+      , hasIntrinsicDeclaration requirement
+      , not (hasTargetProvider requirement)
+      ]
+  where
+    planned = Map.elems (cpFunctions plan) ++ Map.elems (cpInstances plan)
+    requirements = roots
+      ++ Map.keys (cpInstances plan)
+      ++ concatMap (collectLambdaRefs env) planned
+
+    hasIntrinsicDeclaration requirement =
+      maybe False isIntrinsicWrapper (lookupLambda requirement env)
+        || Prelude.any isMatchingIntrinsicInstance
+             (Map.toList (instanceLambdas env))
+      where
+        isMatchingIntrinsicInstance (providerKey, provider) =
+          providerMatches requirement providerKey && body provider == Intrinsic
+
+    hasTargetProvider requirement =
+      Map.member requirement targetExts
+        || Prelude.any (providerMatches requirement) (Map.keys targetInsts)
+        || providerBase requirement `Prelude.elem` targetHandlerProviders
+
+    targetHandlerProviders =
+      [ lamName operation
+      | (_handlerName, (_effectName, _parameters, members)) <-
+          maybe [] Map.toList (Map.lookup "native" (targetHandlers env))
+      , Function operation <- members
+      ]
+
+    providerBase = takeWhile (/= '\0')
+
+    providerMatches requirement providerKey =
+      providerKey == requirement
+        || ('\0' `Prelude.notElem` requirement
+          && (requirement ++ "\0") `isPrefixOf` providerKey)
+
+    isIntrinsicWrapper wrapper = case body wrapper of
+      PatternMatches [CaseOf [] (Function provider) _] -> body provider == Intrinsic
+      _ -> False
+
+    isPrefixOf prefix value = take (length prefix) value == prefix
 
 -- | Compute nullary-as-null tags using type-aware analysis from Environment.
 -- Groups constructors by their type name, then determines which (if any)
@@ -343,12 +540,13 @@ compileWithClang config llvmIR = do
           "native runtime was not found" (ncRuntimePath config)
         else do
             let optFlag = "-O" ++ show (ncOptLevel config)
+                fpArgs = fpContractClangArgs (ncFPContract config)
             (exitCode, _, stderr) <- readProcessWithExitCode "clang++"
-                [ "-std=c++17", optFlag, "-flto", "-march=native"
-                , llFile, ncRuntimePath config
+                ([ "-std=c++17", optFlag, "-flto", "-march=native" ] ++ fpArgs ++
+                [ llFile, ncRuntimePath config
                 , "-o", ncOutputPath config
                 , "-lm"
-                ] ""
+                ]) ""
             case exitCode of
                 ExitSuccess -> return $ CompileOK (ncOutputPath config)
                 ExitFailure n -> return $ CompileDiagnostic $

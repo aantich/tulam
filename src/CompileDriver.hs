@@ -21,6 +21,7 @@ module CompileDriver
     , buildCompilationPlanWithRoots
     , computeReachableSet
     , collectSurfaceRefs
+    , collectLambdaRefs
     , collectExternRefs
     , buildOriginMap
     ) where
@@ -133,7 +134,7 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
         -- Phase A.2: Monomorphize only reachable functions, using FULL env for lookups.
         -- The full env is needed so lookupLambda can find dispatch templates like "+"
         (monoLams, monoInsts) = monomorphizeLambdas debug monoLevel targetName env
-            reachableLams reachableInstsWithStageR
+          reachableLams reachableInstsWithStageR
 
         -- Phase A.3: Specialize generic instance functions for concrete type args.
         -- Creates specialized copies (e.g., show\0List\0$Int) and rewrites call sites.
@@ -148,7 +149,7 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
         -- backend reintroduces unresolved dispatch that is not part of the
         -- requested program.
         (usedLams, usedInsts) = pruneCompilationClosure env
-            (planningRoots ++ stageRInstanceRoots) specLams specInsts
+          (planningRoots ++ stageRInstanceRoots) specLams specInsts
 
         -- Phase B: Collect extern refs from specialized bodies
         targetExts = case Map.lookup targetName (targetExterns env) of
@@ -361,7 +362,8 @@ collectSurfaceRefs env = collectSurfaceRefsWithScope env HSet.empty
 
 collectLambdaRefs :: Environment -> Lambda -> [Name]
 collectLambdaRefs env lam =
-    let bound = HSet.fromList (Prelude.map name (params lam))
+    let bound = HSet.fromList
+            (Prelude.map name (params lam) ++ effectResultLabels (lamType lam))
         defaults = concatMap (collectSurfaceRefsWithScope env HSet.empty . val) (params lam)
     in defaults ++ collectSurfaceRefsWithScope env bound (body lam)
 
@@ -390,7 +392,7 @@ collectSurfaceRefsWithScope env = go
     go scope (Statements exprs) = concatMap (go scope) exprs
     go scope (Binding v) = go scope (val v)
     go scope (Action lam) = goLambda scope lam
-    go scope (ActionBlock stmts) = concatMap (goAS scope) stmts
+    go scope (ActionBlock stmts) = goActions scope stmts
     go scope (IfThenElse c t e) = go scope c ++ go scope t ++ go scope e
     go scope (BinaryOp _ l r) = go scope l ++ go scope r
     go scope (UnaryOp _ e) = go scope e
@@ -409,6 +411,11 @@ collectSurfaceRefsWithScope env = go
     go scope (RecordConstruct _ fields) = concatMap (go scope . snd) fields
     go scope (RecordUpdate base fields) = go scope base ++ concatMap (go scope . snd) fields
     go scope (RecordPattern _ fields) = concatMap (go scope . snd) fields
+    go scope (HandleWith computation handler) =
+        go scope computation ++ go scope handler
+    go scope (OverrideApp function overrides arguments) =
+        go scope function ++ concatMap (go scope . snd) overrides
+          ++ concatMap (go scope) arguments
     go scope (ExistentialPack witnesses payload _) = concatMap (go scope) witnesses ++ go scope payload
     go scope (Unpack package witness payload bodyExpr) =
         go scope package ++ go (HSet.insert payload (HSet.insert witness scope)) bodyExpr
@@ -416,20 +423,35 @@ collectSurfaceRefsWithScope env = go
     go _ _ = []  -- Lit, U, UNDEFINED, Intrinsic, Implicit, etc.
 
     goLambda outer lam =
-        let local = Prelude.foldr (HSet.insert . name) outer (params lam)
+        let localNames = Prelude.map name (params lam)
+              ++ effectResultLabels (lamType lam)
+            local = Prelude.foldr HSet.insert outer localNames
             defaults = concatMap (go outer . val) (params lam)
         in defaults ++ go local (body lam)
 
     goPC scope (PatternGuard _ e) = go scope e
     goPC _ _ = []
 
-    goAS scope (ActionExpr e) = go scope e
-    goAS scope (ActionBind _ e) = go scope e
-    goAS scope (ActionLet _ e) = go scope e
+    goActions _ [] = []
+    goActions scope (statement:rest) = case statement of
+      ActionExpr e -> go scope e ++ goActions scope rest
+      ActionBind n e -> go scope e ++ goActions (HSet.insert n scope) rest
+      ActionLet n e -> go scope e ++ goActions (HSet.insert n scope) rest
 
     expressionType (Typed _ ty) = ty
     expressionType (LevelConstrained _ ty) = ty
     expressionType _ = UNDEFINED
+
+effectResultLabels :: Expr -> [Name]
+effectResultLabels expression = case expression of
+    EffType row _ -> rowLabels row
+    Pi _ _ result -> effectResultLabels result
+    Typed _ ty -> effectResultLabels ty
+    LevelConstrained _ ty -> effectResultLabels ty
+    _ -> []
+  where
+    rowLabels (RowExtend label _ rest) = label : rowLabels rest
+    rowLabels _ = []
 
 -- | Collect extern function references from monomorphized lambda bodies.
 -- After monomorphization, implicit-param calls have been resolved to extern names
@@ -1016,6 +1038,7 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
                 MethodCall _ -> []
                 SuperCall _ -> []
                 HandlerCall obl -> if Map.member (oblMethod obl) handlerOps then [] else [oblMethod obl]
+                EffectCall _ -> []
                 EvidenceCall _ -> []
                 EvidenceFailureCall _ -> []
                 DirectCall -> []

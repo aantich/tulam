@@ -255,10 +255,23 @@ rewriteExpr f expr = f $ case expr of
     CLMMCALL obj method args -> CLMMCALL (rewriteExpr f obj) method (Prelude.map (rewriteExpr f) args)
     CLMSCALL obj method args -> CLMSCALL (rewriteExpr f obj) method (Prelude.map (rewriteExpr f) args)
     CLMNEW n args -> CLMNEW n (Prelude.map (rewriteExpr f) args)
-    CLMHANDLE e eff lets ops -> CLMHANDLE (rewriteExpr f e) eff
-        [(n, rewriteExpr f v) | (n, v) <- lets]
-        [(n, rewriteExpr f v) | (n, v) <- ops]
+    CLMEFFECT request args -> CLMEFFECT request (Prelude.map (rewriteExpr f) args)
+    CLMREQUEST request args continuation -> CLMREQUEST request
+        (Prelude.map (rewriteExpr f) args) (mapLam (rewriteExpr f) continuation)
+    CLMRESUME value -> CLMRESUME (rewriteExpr f value)
+    CLMHANDLE e handler -> CLMHANDLE (rewriteExpr f e)
+        (rewriteHandler (rewriteExpr f) handler)
+    CLMENSURE e finalizer -> CLMENSURE (rewriteExpr f e) (rewriteExpr f finalizer)
     other -> other
   where
     rewriteCheck (CLMCheckTag tag e) = CLMCheckTag tag (rewriteExpr f e)
     rewriteCheck (CLMCheckLit lit e) = CLMCheckLit lit (rewriteExpr f e)
+    rewriteHandler transform handler = handler
+      { clmHandlerLets = [(n, transform value) |
+          (n, value) <- clmHandlerLets handler]
+      , clmHandlerOperations = [(operation, transform value) |
+          (operation, value) <- clmHandlerOperations handler]
+      , clmHandlerReturn = fmap (\(n, value) -> (n, transform value))
+          (clmHandlerReturn handler)
+      , clmHandlerFinally = fmap transform (clmHandlerFinally handler)
+      }

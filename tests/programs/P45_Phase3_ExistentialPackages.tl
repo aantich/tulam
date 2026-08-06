@@ -9,7 +9,7 @@ type P45Rendered = exists (a:Type).
 type P45Pair = exists (a:Type) (b:Type).
     { left:a, right:b, render:a -> b -> String };
 
-function p45_assert(name:String, condition:Bool) : Unit = action {
+function p45_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -41,7 +41,7 @@ function p45_render_pair(package:P45Pair) : String =
 function p45_apply(consumer:P45Pair -> String, package:P45Pair) : String =
     consumer(package);
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 3 Existential Packages ===");
     p45_assert("scalar payload witness", p45_discard(p45_opaque()) == 1);
     p45_assert("record payload", p45_render(p45_rendered(42)) == "42");

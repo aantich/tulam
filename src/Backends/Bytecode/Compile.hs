@@ -23,6 +23,7 @@ import Data.List (foldl', sortOn)
 
 import Surface (Name, ConsTag(..), Literal(..), Level(..))
 import CLM
+import EffectCore (EffectOperationId(..))
 import Logs (SourceInfo(..))
 import Backends.Bytecode.Instruction
 import Backends.Bytecode.Module
@@ -207,10 +208,18 @@ maximumTupleArity = maximum . (0 :) . concatMap tupleAritiesLam . Map.elems
     tupleArities (CLMMCALL obj _ args) = tupleArities obj ++ concatMap tupleArities args
     tupleArities (CLMSCALL obj _ args) = tupleArities obj ++ concatMap tupleArities args
     tupleArities (CLMNEW _ args) = concatMap tupleArities args
-    tupleArities (CLMHANDLE body _ lets ops) =
+    tupleArities (CLMEFFECT _ args) = concatMap tupleArities args
+    tupleArities (CLMREQUEST _ args continuation) =
+        concatMap tupleArities args ++ tupleAritiesLam continuation
+    tupleArities (CLMRESUME value) = tupleArities value
+    tupleArities (CLMHANDLE body handler) =
         tupleArities body
-        ++ concatMap (tupleArities . snd) lets
-        ++ concatMap (tupleArities . snd) ops
+        ++ concatMap (tupleArities . snd) (clmHandlerLets handler)
+        ++ concatMap (tupleArities . snd) (clmHandlerOperations handler)
+        ++ maybe [] (tupleArities . snd) (clmHandlerReturn handler)
+        ++ maybe [] tupleArities (clmHandlerFinally handler)
+    tupleArities (CLMENSURE body finalizer) =
+        tupleArities body ++ tupleArities finalizer
     tupleArities _ = []
 
     tupleAritiesCheck (CLMCheckTag _ e) = tupleArities e
@@ -976,15 +985,36 @@ compileCLMExpr expr cs = case expr of
         -- Same as CLMMCALL for now (proper super dispatch later)
         compileCLMExpr (CLMMCALL objExpr methodName args) cs
 
-    -- Effect handler
-    CLMHANDLE body effName lets ops ->
+    CLMEFFECT _ _ -> compileCLMExpr
+        (CLMERR "effect requests require target effect lowering; bytecode is legacy-only"
+          SourceInteractive) cs
+
+    CLMREQUEST _ _ _ -> compileCLMExpr
+        (CLMERR "reified effect request reached legacy bytecode lowering"
+          SourceInteractive) cs
+
+    CLMRESUME _ -> compileCLMExpr
+        (CLMERR "resumption marker reached legacy bytecode lowering"
+          SourceInteractive) cs
+
+    -- Legacy bytecode keeps static handler bindings for debugging only.
+    CLMHANDLE body handler ->
         -- Simplified: compile as sequential for now
         let cs1 = foldl' (\s (nm, e) ->
                 let (r, s') = compileCLMExpr e (inTailPos False s)
                 in bindName nm r s'
-                ) cs ops
-            (resultReg, cs2) = compileCLMExpr body cs1
-        in (resultReg, cs2)
+                ) cs [(operationName operation, implementation) |
+                  (operation, implementation) <- clmHandlerOperations handler]
+            cs2 = foldl' (\s (nm, e) ->
+                let (r, s') = compileCLMExpr e (inTailPos False s)
+                in bindName nm r s') cs1 (clmHandlerLets handler)
+            (resultReg, cs3) = compileCLMExpr body cs2
+        in (resultReg, cs3)
+
+    CLMENSURE body _finalizer ->
+        let (resultReg, cs1) = compileCLMExpr body cs
+        -- Bytecode is not an acceptance target; lifecycle lowering is native.
+        in (resultReg, cs1)
 
 -- | Compile a direct function call.
 compileCall :: Name -> [CLMExpr] -> CompState -> (Int, CompState)
@@ -1166,8 +1196,18 @@ freeVarsExpr (CLMLAM lam) = freeVarsLam lam
 freeVarsExpr (CLMMCALL obj _ args) = freeVarsExpr obj ++ concatMap freeVarsExpr args
 freeVarsExpr (CLMSCALL obj _ args) = freeVarsExpr obj ++ concatMap freeVarsExpr args
 freeVarsExpr (CLMNEW _ args) = concatMap freeVarsExpr args
-freeVarsExpr (CLMHANDLE body _ lets ops) =
-    freeVarsExpr body ++ concatMap (freeVarsExpr . snd) lets ++ concatMap (freeVarsExpr . snd) ops
+freeVarsExpr (CLMEFFECT _ args) = concatMap freeVarsExpr args
+freeVarsExpr (CLMREQUEST _ args continuation) =
+    concatMap freeVarsExpr args ++ freeVarsLam continuation
+freeVarsExpr (CLMRESUME value) = freeVarsExpr value
+freeVarsExpr (CLMHANDLE body handler) =
+    freeVarsExpr body
+      ++ concatMap (freeVarsExpr . snd) (clmHandlerLets handler)
+      ++ concatMap (freeVarsExpr . snd) (clmHandlerOperations handler)
+      ++ maybe [] (freeVarsExpr . snd) (clmHandlerReturn handler)
+      ++ maybe [] freeVarsExpr (clmHandlerFinally handler)
+freeVarsExpr (CLMENSURE body finalizer) =
+    freeVarsExpr body ++ freeVarsExpr finalizer
 freeVarsExpr _ = []
 
 -- Bytecode Format A dedicates eight bits to constructor tags. Class tags live

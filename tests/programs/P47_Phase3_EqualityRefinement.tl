@@ -1,6 +1,6 @@
 /// Phase 3 acceptance: matching Refl refines arbitrary equality indices.
 
-function p47_assert(name:String, condition:Bool) : Unit = action {
+function p47_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -35,7 +35,7 @@ function p47_rewrite_zero(
 ) : PropEq(Nat, n, Z) = match proof
     | Refl -> Refl;
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     p47_assert("equality symmetry", p47_score(p47_symmetry(Refl)) == 1);
     p47_assert("equality transitivity", p47_score(p47_transitivity(Refl, Refl)) == 1);
     p47_assert("dependent transport", p47_unwrap(p47_transport(Maybe, Refl, Just(42))) == 42);

@@ -13,9 +13,11 @@ COMPILE_TIMEOUT="${COMPILE_TIMEOUT:-60}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-TULAM="stack exec tulam --"
+source "$SCRIPT_DIR/test_common.sh"
+resolve_tulam_compiler "$PWD"
+
 TEST_FILE="${1:-tests/programs/BCTest_Core.tl}"
-NATIVE_BIN="/tmp/tulam_native"
+NATIVE_BIN="${TULAM_NATIVE_BIN:-/tmp/tulam_native}"
 RESULTS_FILE="${TULAM_RESULTS_FILE:-}"
 EXPECTED_PASS="${EXPECTED_PASS:-}"
 if [ -z "$EXPECTED_PASS" ] && [ "$TEST_FILE" = "tests/programs/BCTest_Core.tl" ]; then
@@ -44,7 +46,15 @@ print_failure_excerpt() {
     local label="$1"
     local text="$2"
     echo -e "${RED}${label}${NC}"
-    echo "$text" | grep -E 'Compile error:|Runtime error:|error:|Error:|Monomorphization failed|unresolved implicit dispatch|Type error:|command not found' | head -20 || true
+    local excerpt
+    excerpt=$(printf '%s\n' "$text" \
+      | grep -E 'error\[TLC-|Compile error:|Runtime error:|error:|Error:|Monomorphization failed|unresolved implicit dispatch|Type error:|type error\(s\)|command not found' \
+      | head -20 || true)
+    if [ -n "$excerpt" ]; then
+        printf '%s\n' "$excerpt"
+    else
+        printf '%s\n' "$text" | tail -20
+    fi
 }
 
 has_fatal_diagnostics() {
@@ -58,10 +68,11 @@ echo ""
 
 # ─── Native Reference Backend ───
 echo -e "${BOLD}--- Native (LLVM) ---${NC}"
-echo "Running :compile native run_all ..."
+echo "Building native entry run_all ..."
 NAT_RUN_STATUS=0
 set +e
-NAT_OUT=$(printf ':load %s\n:compile native run_all\n:quit\n' "$TEST_FILE" | run_with_timeout "$COMPILE_TIMEOUT" stack exec tulam -- 2>&1)
+NAT_OUT=$(run_with_timeout "$COMPILE_TIMEOUT" "$TULAM_BIN" build "$TEST_FILE" \
+    --backend native --entry run_all --output "$NATIVE_BIN" --color never 2>&1)
 NAT_STATUS=$?
 set -e
 NAT_CLEAN=$(echo "$NAT_OUT" | sed $'s/\x1b\[[0-9;]*m//g')
@@ -72,7 +83,7 @@ if [ "$NAT_STATUS" -eq 124 ]; then
     NAT_PASS=0
     NAT_FAIL=0
     NAT_DIAG_FAIL=1
-elif echo "$NAT_CLEAN" | grep -q 'Compiled:'; then
+elif [ "$NAT_STATUS" -eq 0 ] && [ -x "$NATIVE_BIN" ]; then
     NAT_DIAG_FAIL=0
     set +e
     NAT_RUN=$(run_with_timeout "$RUN_TIMEOUT" "$NATIVE_BIN" 2>&1)
@@ -118,7 +129,7 @@ if [ -n "$RESULTS_FILE" ]; then
 fi
 
 # Cleanup
-rm -f $NATIVE_BIN 2>/dev/null
+rm -f "$NATIVE_BIN" 2>/dev/null
 
 if [ "$NAT_STATUS" -ne 0 ] || [ "$NAT_RUN_STATUS" -ne 0 ] \
    || [ "$NAT_PASS" -eq 0 ] || [ "$NAT_FAIL" -ne 0 ] \

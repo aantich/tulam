@@ -46,13 +46,13 @@ function p53_box_value(item:P53Box(Int)) : Int = match item
 function p53_packed_box_value(item:P53PackedBox(Int)) : Int = match item
     | P53PackedBox * content -> content;
 
-function p53_assert(name:String, condition:Bool) : Unit = action {
+function p53_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 4 Repr Properties ===");
     p53_assert("default round trip off", p53_round_bit(P53Off) == P53Off);
     p53_assert("default round trip on", p53_round_bit(P53On) == P53On);

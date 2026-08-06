@@ -6,7 +6,7 @@ type P46Vec(a:Type, n:Nat) =
 
 type P46Sized(a:Type) = size:Nat * values:P46Vec(a, size);
 
-function p46_assert(name:String, condition:Bool) : Unit = action {
+function p46_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -42,7 +42,7 @@ function p46_mapped_one() : P46Sized(Int) =
 function p46_identity_one() : P46Sized(Int) =
     p46_map_sized(fn(x:Int) = x, p46_one());
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 3 GADT Refinement ===");
     p46_assert("empty result index", p46_length(P46Nil : P46Vec(Int, Z)) == 0);
     p46_assert("constructor result index", p46_length(P46Cons(42, P46Nil)) == 1);

@@ -10,15 +10,58 @@ import qualified Data.HashMap.Strict as Map
 import Surface (Expr(Id, Typed, U, Pi), ConsTag(..), Literal(LInt, LFloat), Level(LConst))
 import CLM
 import Backends.LLVM.LIR
-import Backends.LLVM.LIRToLLVM (emitModule, addRuntimeExterns)
+import Backends.LLVM.LIRToLLVM (EmitOptions(..), defaultEmitOptions,
+                                emitModule, emitModuleWithOptions,
+                                addRuntimeExterns)
+import Backends.LLVM.NativeCompile (fpContractClangArgs)
 import qualified Data.HashSet as HSet
 import Backends.LLVM.CLMToLIR (lowerFunction, LowerError(..), sanitizeName,
                                 ExternInfo(..), ExternKind(..), ExternMap,
                                 surfaceTypeToLType, surfaceRetTypeToLType)
+import State (CurrentFlags(fpContractMode), FPContractMode(..), defaultFlags,
+              fpContractModeName, parseFPContractMode)
 
 -- | All LLVM backend tests.
 llvmTests :: Spec
 llvmTests = describe "LLVM Backend (Phase A.1)" $ do
+  describe "floating-point contraction policy" $ do
+    it "defaults to preserving separate multiply and add operations" $
+      fpContractMode defaultFlags `shouldBe` FPContractOff
+
+    it "parses only the documented policy names" $ do
+      parseFPContractMode "off" `shouldBe` Just FPContractOff
+      parseFPContractMode "fast" `shouldBe` Just FPContractFast
+      parseFPContractMode "on" `shouldBe` Nothing
+      fpContractModeName FPContractOff `shouldBe` "off"
+      fpContractModeName FPContractFast `shouldBe` "fast"
+
+    it "maps each policy to contraction-only clang flags" $ do
+      fpContractClangArgs FPContractOff `shouldBe` ["-ffp-contract=off"]
+      fpContractClangArgs FPContractFast `shouldBe` ["-ffp-contract=fast"]
+      fpContractClangArgs FPContractFast `shouldNotContain` ["-ffast-math"]
+
+    it "marks only contractible arithmetic in fast LLVM IR" $ do
+      let arithmetic = LFunction "contract_test"
+            [("a", LTFloat64), ("b", LTFloat64), ("c", LTFloat64)]
+            LTFloat64
+            [LBlock "entry"
+              [("product", LFMul (LVar "a" LTFloat64) (LVar "b" LTFloat64)),
+               ("result", LFAdd (LVar "product" LTFloat64) (LVar "c" LTFloat64))]
+              (LRet (LVar "result" LTFloat64))]
+            False []
+          contractModule = LModule "contract" [] [arithmetic] []
+          strictIR = emitModule contractModule
+          fastIR = emitModuleWithOptions
+            defaultEmitOptions { emitFPContract = True }
+            contractModule
+      strictIR `shouldContain` "fmul double"
+      strictIR `shouldContain` "fadd double"
+      strictIR `shouldNotContain` " contract "
+      fastIR `shouldContain` "fmul contract double"
+      fastIR `shouldContain` "fadd contract double"
+      fastIR `shouldNotContain` " reassoc "
+      fastIR `shouldNotContain` " fast "
+
   describe "LIR types" $ do
     it "type sizes are correct" $ do
       typeSize LTInt64 `shouldBe` 8
@@ -53,6 +96,10 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       ir `shouldContain` "sub i64"
       ir `shouldContain` "add i64"
       ir `shouldContain` "call i64 @tulam_fibonacci"
+
+    it "sizes and escapes Unicode globals by UTF-8 bytes" $ do
+      let ir = emitModule (LModule "unicode" [LGlobalString "lambda" "λ"] [] [])
+      ir `shouldContain` "@lambda = private unnamed_addr constant [3 x i8] c\"\\CE\\BB\\00\""
 
   describe "Native compilation" $ do
     it "compiles and runs fibonacci(10) = 55" $ do
@@ -121,6 +168,43 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
               ir = emitModule lmod
           out <- compileAndRun ir
           out `shouldBe` Right "42\n"
+
+    it "dispatches a named modifyRef updater without a runtime symbol" $ do
+      let tripleLam = CLMLam [("x", CLMID "Int")] $
+            CLMAPP (CLMID "mul\0Int") [CLMID "x", CLMLIT (LInt 3)]
+          updateRefLam = CLMLam [] $
+            CLMPROG
+              [ CLMBIND "r" (CLMAPP (CLMID "__newref") [CLMLIT (LInt 5)])
+              , CLMAPP (CLMID "__modifyref") [CLMID "r", CLMID "triple"]
+              , CLMAPP (CLMID "__readref") [CLMID "r"]
+              ]
+          funcMap = Map.fromList
+            [ ("triple", ("tulam_triple", [LTInt64], LTInt64))
+            , ("updateRef", ("tulam_updateRef", [], LTInt64))
+            ]
+      Right (tripleFuncs, tripleGlobals) <-
+        lowerFunction "triple" tripleLam funcMap Map.empty HSet.empty Map.empty
+      result <- lowerFunction "updateRef" updateRefLam funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "modifyRef lower failed: " ++ show err
+        Right (updateFuncs, updateGlobals) -> do
+          show updateFuncs `shouldNotContain` "LCall \"__modifyref\""
+          let mainFunc = LFunction "main" [] LTInt32
+                [ LBlock "entry"
+                    [ ("r", LCall "tulam_updateRef" [] LTInt64)
+                    , ("_p", LCall "tlm_print_int"
+                        [LVar "r" LTInt64] LTVoid)
+                    , ("_n", LCall "tlm_print_newline" [] LTVoid)
+                    ]
+                    (LRet (LLitInt 0 LTInt32))
+                ] False []
+              lmod = addRuntimeExterns $
+                LModule "named_modify_ref"
+                  (tripleGlobals ++ updateGlobals)
+                  (tripleFuncs ++ updateFuncs ++ [mainFunc]) []
+          out <- compileAndRun (emitModule lmod)
+          out `shouldBe` Right "15\n"
 
     it "lowers recursive CLM fibonacci" $ do
       -- fibonacci(n) = if n <= 1 then n else fib(n-1) + fib(n-2)
@@ -221,6 +305,45 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           let lifted = [f | f <- funcs, lfuncName f /= "tulam_makeFloat"]
           Prelude.map lfuncRetType lifted `shouldBe` [LTInt64]
           Prelude.map lfuncParams lifted `shouldBe` [[("_cls", LTPtr)]]
+
+    it "restores typed binders at lifted closure entry" $ do
+      let invokeBoolLam = CLMLam [] $
+            CLMPROG
+              [ CLMBIND "choose" $
+                  CLMLAM (CLMLam [("flag", CLMID "Bool")] $
+                    CLMCASE
+                      [CLMCheckTag (ConsTag "True" 0) (CLMID "flag")]
+                      (CLMLIT (LInt 42)))
+              , CLMAPP (CLMID "choose")
+                  [CLMCON (ConsTag "True" 0) []]
+              ]
+          funcMap = Map.fromList
+            [("invokeBool", ("tulam_invokeBool", [], LTInt64))]
+      result <- lowerFunction "invokeBool" invokeBoolLam funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $
+          "Typed closure binder lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          let lifted = [f | f <- funcs, lfuncName f /= "tulam_invokeBool"]
+          Prelude.map lfuncParams lifted `shouldBe`
+            [[("_cls", LTPtr), ("flag", LTInt64)]]
+          show (Prelude.map lfuncBlocks lifted) `shouldContain`
+            "LTrunc (LVar \"flag\" LTInt64) LTBool"
+          let mainFunc = LFunction "main" [] LTInt32
+                [ LBlock "entry"
+                    [ ("r", LCall "tulam_invokeBool" [] LTInt64)
+                    , ("_p", LCall "tlm_print_int"
+                        [LVar "r" LTInt64] LTVoid)
+                    , ("_n", LCall "tlm_print_newline" [] LTVoid)
+                    ]
+                    (LRet (LLitInt 0 LTInt32))
+                ] False []
+              lmod = addRuntimeExterns $
+                LModule "typed_closure_binder" globals
+                  (funcs ++ [mainFunc]) []
+          out <- compileAndRun (emitModule lmod)
+          out `shouldBe` Right "42\n"
 
     it "adapts top-level Float64 functions to the uniform closure ABI" $ do
       let asValueLam = CLMLam [] (CLMID "floatIdentity")

@@ -12,7 +12,7 @@ module Compiler.Stage
   , validateStageRegistry
   , stageDriver, stageModule, stageLexer, stageParser, stageDesugar
   , stageEnvironment, stageSafety, stageTypeCheck, stageElaboration
-  , stageMonomorphization, stageSpecialization, stageCLM, stageOptimization
+  , stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization
   , stageTargetPlanning, stageBytecode, stageBytecodeRuntime
   , stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal
   ) where
@@ -53,7 +53,7 @@ data PassDescriptor = PassDescriptor
 
 stageDriver, stageModule, stageLexer, stageParser, stageDesugar :: StageId
 stageEnvironment, stageSafety, stageTypeCheck, stageElaboration :: StageId
-stageMonomorphization, stageSpecialization, stageCLM, stageOptimization :: StageId
+stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization :: StageId
 stageTargetPlanning, stageBytecode, stageBytecodeRuntime :: StageId
 stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal :: StageId
 stageDriver = StageId "driver"
@@ -68,6 +68,7 @@ stageElaboration = StageId "elaboration"
 stageMonomorphization = StageId "monomorphization"
 stageSpecialization = StageId "specialization"
 stageCLM = StageId "clm"
+stageEffects = StageId "effects"
 stageOptimization = StageId "optimization"
 stageTargetPlanning = StageId "target-planning"
 stageBytecode = StageId "bytecode"
@@ -92,6 +93,7 @@ allStages =
   , s stageMonomorphization "monomorphization" 90 "Monomorphize" StageImplemented
   , s stageSpecialization "specialization" 100 "Specialize" StageImplemented
   , s stageCLM "CLM conversion" 110 "Pipeline/CLM" StageImplemented
+  , s stageEffects "effect elaboration" 115 "EffectLowering" StageImplemented
   , s stageOptimization "CLM optimization" 120 "CLMOptimize" StageImplemented
   , s stageTargetPlanning "target and placement planning" 130 "CompileDriver" StageFoundation
   , s stageBytecode "bytecode lowering" 140 "Backends.Bytecode" StageImplemented
@@ -100,7 +102,6 @@ allStages =
   , s stageLLVM "LLVM emission" 170 "Backends.LLVM.LIRToLLVM" StageImplemented
   , s stageToolchain "external toolchain and linking" 180 "Backends.LLVM.NativeCompile" StageImplemented
   , s stageNativeRuntime "native runtime" 190 "runtime/LLVM" StageFoundation
-  , s (StageId "effects") "effect elaboration" 200 "future EffectElaborate provider" StagePlanned
   , s (StageId "laziness") "laziness and demand analysis" 210 "future Laziness provider" StagePlanned
   , s (StageId "concurrency") "concurrency lowering" 220 "future Concurrency provider" StagePlanned
   , s (StageId "interop") "foreign metadata and interop" 230 "MetadataResolver" StageFoundation
@@ -142,7 +143,7 @@ allCompilerPasses =
   , p "toolchain.clang" "clang compilation and linking" stageToolchain CodegenPass StageImplemented "Backends.LLVM.NativeCompile"
   , p "debug.bytecode-map" "bytecode source map emission" stageBytecode CodegenPass StageFoundation "Backends.Bytecode"
   , p "debug.llvm-map" "LLVM debug metadata emission" stageLLVM CodegenPass StagePlanned "Backends.LLVM"
-  , p "effects.elaborate" "effect-row elaboration" (StageId "effects") TransformPass StagePlanned "future provider"
+  , p "effects.elaborate" "request and deep-handler elaboration" stageEffects LoweringPass StageImplemented "EffectLowering"
   , p "laziness.demand" "demand and thunk lowering" (StageId "laziness") TransformPass StagePlanned "future provider"
   , p "concurrency.lower" "structured concurrency lowering" (StageId "concurrency") LoweringPass StagePlanned "future provider"
   , p "interop.resolve" "foreign metadata resolution" (StageId "interop") ProviderPass StageFoundation "MetadataResolver"

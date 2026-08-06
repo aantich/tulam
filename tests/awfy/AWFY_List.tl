@@ -37,7 +37,8 @@ function benchList() : Int =
 
 function verifyList() : Bool = benchList() == 10;
 
-function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
+function benchIter(name:String, n:Int, i:Int, total:Ref(Int))
+    : Eff { console:Console, clock:Clock, mutableRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let {
@@ -51,7 +52,8 @@ function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
             u3 = modifyRef(total, fn(t) = t + elapsed)
         } in benchIter(name, n, i + 1, total);
 
-function main() : Unit =
+function main()
+    : Eff { console:Console, clock:Clock, mutableRef:MutableRef(Int) } Unit =
     let {
         u1 = putStrLn("Starting List benchmark ...");
         total = newRef(0);

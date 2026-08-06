@@ -3,7 +3,7 @@
 infixl 6 (+++);
 function (+++)(left:Int, right:Int) : Int = left + right;
 
-function c03_assert(name:String, condition:Bool) : Unit = action {
+function c03_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -22,7 +22,7 @@ function c03_classify(item:Int) : String = match item
     | 0 -> "zero"
     | _ -> "nonzero";
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     c03_assert("named function", c03_apply(fn(x:Int) : Int = x + 1, 4) == 5);
     c03_assert("implicit parameter", c03_id(12) == 12);
     c03_assert("requires evidence", c03_equal(8, 8));

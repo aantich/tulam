@@ -16,12 +16,12 @@ function f05_dictionary[a:Type]() : F05Dictionary(a)
 function f05_use[a:Type](dictionary:F05Dictionary(a), item:a) : String =
     dictionary.display(item);
 
-function f05_assert(name:String, condition:Bool) : Unit = action {
+function f05_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f05_assert("first-class evidence", f05_use(f05_dictionary(), 42) == "42");
 };

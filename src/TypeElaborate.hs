@@ -159,15 +159,22 @@ elaborateExpr env elabEnv mExpected expr = case expr of
     -- Desugared let-in: App (Function lam) [args]
     App (Function lam) args ->
         let args' = map (elaborateExpr env elabEnv Nothing) args
-            -- Infer param types from elaborated args
+            -- Infer parameter types from elaborated arguments and retain them
+            -- on the lambda telescope, not only in this walk's local map.
+            annotateParam parameter argument
+              | typ parameter == UNDEFINED
+              , Just argumentType <- typeOfExpr argument =
+                  parameter { typ = argumentType }
+              | otherwise = parameter
+            params' = zipWith annotateParam (params lam) args'
             paramEnv = Map.fromList
                 [ (name v, t)
-                | (v, arg) <- zip (params lam) args'
+                | (v, arg) <- zip params' args'
                 , Just t <- [typeOfExpr arg]
                 ]
-            innerEnv = Map.union paramEnv (Map.union (buildElabEnv (params lam)) elabEnv)
+            innerEnv = Map.union paramEnv (Map.union (buildElabEnv params') elabEnv)
             body' = elaborateExpr env innerEnv mExpected (body lam)
-            lam' = lam { body = body' }
+            lam' = lam { params = params', body = body' }
         in wrapTypedWithFallback mExpected (App (Function lam') args') (typeOfExpr body')
 
     -- General application

@@ -11,6 +11,7 @@ import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness)
 import qualified TypeCheck
 import Evidence
 import ClassNames (methodImplementationName, staticMethodImplementationName)
+import EffectCore
 
 import Control.Monad.Trans.State.Strict
 import Control.Monad
@@ -87,7 +88,10 @@ afterparse (LetIn ((v,val):rest) bdy) =
 -- Laws remain declarations. Checking records proposition/status metadata;
 -- declaration alone never fabricates proof evidence.
 afterparse law@(Law _ _) = law
--- value declarations desugar to nullary functions
+-- Keep intrinsic values identifiable until their purity and inherited member
+-- type have been checked. Other values desugar to nullary functions.
+afterparse value@(Value _ Intrinsic) = value
+afterparse value@(Value _ UNDEFINED) = value
 afterparse (Value (Var nm tp _) val) = Function (mkLambda nm [] val tp)
 -- repr cast: just recurse into children, resolved in exprToCLM
 afterparse (ReprCast e tp) = ReprCast (afterparse e) tp
@@ -287,6 +291,12 @@ specializeReprConversion surfaceName conversionKey conversion = conversion
     renameSelf (Id name') | name' == surfaceName = Id conversionKey
     renameSelf expression = expression
 
+handlerEffectName :: Expr -> Name
+handlerEffectName (Id effectName) = effectName
+handlerEffectName (App (Id effectName) _) = effectName
+handlerEffectName (Typed effectType _) = handlerEffectName effectType
+handlerEffectName effectType = ppr effectType
+
 processBinding :: (Expr, SourceInfo) -> Environment -> IntState Environment
 -- function definition
 -- Standalone intrinsic functions (e.g., reflection primitives) get a dummy implicit param
@@ -305,6 +315,10 @@ processBinding (Function lam, si) env
             lam' = lam { params = valueParams }
         in pure $ addLambda (lamName lam') lam' env
     | otherwise = pure $ addLambda (lamName lam) lam env
+processBinding (Value value Intrinsic, si) env =
+    processBinding
+      (Function ((mkLambda (name value) [] Intrinsic (typ value))
+        { lamSrcInfo = si }), si) env
 -- treating actions the same way - they will have some proper type eventually anyway
 processBinding (Action lam, si) env = pure $ addLambda (lamName lam) lam env
 -- (Prim removed — legacy primitive functions use Function + Intrinsic instead)
@@ -731,7 +745,12 @@ processBinding (Instance structName mTag typeArgs impls reqs, si) env0
             pure $ addInstanceLambda funcNm typeNms mTag lam env1
         -- value declarations are desugared to nullary functions by afterparse
         addInstanceFunc typeNms env1 (Value v ex) = do
-            let lam = mkLambda (name v) [] ex (typ v)
+            let inheritedType = specializeInstanceValueType
+                    structName typeArgs (name v) env1
+                valueType = if typ v == UNDEFINED
+                    then maybe UNDEFINED id inheritedType
+                    else typ v
+                lam = (mkLambda (name v) [] ex valueType) { lamSrcInfo = si }
             pure $ addInstanceLambda (name v) typeNms mTag lam env1
         addInstanceFunc _ env1 e = do
             logWarning (mkLogPayload si
@@ -839,16 +858,22 @@ processBinding (FixityDecl assoc prec ops, _) env =
     pure $ Prelude.foldl (\e o -> addFixity o (OperatorFixity assoc prec) e) env ops
 
 -- Effect declaration: register effect and its operations as implicit-param functions
-processBinding (EffectDecl effName effParams ops, si) env = do
+processBinding (EffectDecl effName effParams requirements ops, si) env = do
     -- Store effect declaration
-    let env1 = env { effectDecls = Map.insert effName (effParams, ops) (effectDecls env) }
+    let declaration = EffectDeclInfo effParams requirements ops
+          (resumptionModeFromRequirements requirements)
+    let env1 = env { effectDecls = Map.insert effName declaration (effectDecls env) }
     -- Register each operation as a top-level implicit-param function
     -- so they can be called like regular functions and resolved via CLMIAP
     let env2 = Prelude.foldl (registerEffectOp effName effParams) env1 ops
     -- Build reverse map: operation name -> effect name
-    let env3 = Prelude.foldl (\e op -> e { effectOps = Map.insert (lamName op) effName (effectOps e) }) env2 ops
+    let env3 = Prelude.foldl (\e op ->
+          let operation = EffectOperationId effName (lamName op)
+          in e { effectOps = Map.insertWith mergeOperationIds
+                    (lamName op) [operation] (effectOps e) }) env2 ops
     pure env3
   where
+    mergeOperationIds new old = Data.List.nub (old ++ new)
     registerEffectOp eName eParams env0 op =
         let -- Effect type params become implicit params for CLMIAP routing.
             -- If effect has no type params, add a dummy implicit so hasImplicit = True
@@ -861,8 +886,10 @@ processBinding (EffectDecl effName effParams ops, si) env = do
         in addNamedLambda wrapper env0
 
 -- Handler declaration: register handler implementations
-processBinding (HandlerDecl handlerName effName isDefault hParams impls, si) env = do
-    let env1 = env { effectHandlers = Map.insert handlerName (effName, isDefault, hParams, impls) (effectHandlers env) }
+processBinding (HandlerDecl handlerName effType isDefault hParams impls, si) env = do
+    let effName = handlerEffectName effType
+    let declaration = HandlerDeclInfo effType isDefault hParams impls
+    let env1 = env { effectHandlers = Map.insert handlerName declaration (effectHandlers env) }
     -- If this handler is marked as default, register it as the default for its effect
     let env2 = if isDefault
                then env1 { defaultHandlers = Map.insert effName handlerName (defaultHandlers env1) }
@@ -1004,10 +1031,11 @@ processTargetDecl targetName si env (Instance structName mTag typeArgs impls req
             pure env
         EvidenceResolved _ -> do
             let envWithEvidence = addEvidenceDecl targetEvidence env
-            foldM (addTargetInstanceFunc targetName structName typeNames mTag si)
+            foldM (addTargetInstanceFunc targetName structName typeArgs typeNames mTag si)
                 envWithEvidence impls
-processTargetDecl targetName _si env (HandlerDecl handlerName effectName _isDefault hParams impls) = do
-    pure $ addTargetHandler targetName handlerName (effectName, hParams, impls) env
+processTargetDecl targetName _si env (HandlerDecl handlerName effectType _isDefault hParams impls) = do
+    pure $ addTargetHandler targetName handlerName
+      (handlerEffectName effectType, hParams, impls) env
 processTargetDecl targetName _si env (ExternFunc funcName funcParams retType spec) = do
     pure $ addTargetExtern targetName funcName (funcParams, retType, spec) env
 processTargetDecl targetName si env expr = do
@@ -1016,14 +1044,19 @@ processTargetDecl targetName si env expr = do
     pure env
 
 -- | Add a function/value from a target block instance to target-qualified storage.
-addTargetInstanceFunc :: Name -> Name -> [Name] -> Maybe Name -> SourceInfo
+addTargetInstanceFunc :: Name -> Name -> [Expr] -> [Name] -> Maybe Name -> SourceInfo
                       -> Environment -> Expr -> IntState Environment
-addTargetInstanceFunc targetName _structName typeNames mTag _si env (Function lam) =
+addTargetInstanceFunc targetName _structName _typeArgs typeNames mTag _si env (Function lam) =
     pure $ addTargetInstance targetName (lamName lam) typeNames mTag lam env
-addTargetInstanceFunc targetName _structName typeNames mTag _si env (Value v ex) =
-    let lam = mkLambda (name v) [] ex (typ v)
+addTargetInstanceFunc targetName structName typeArgs typeNames mTag si env (Value v ex) =
+    let inheritedType = specializeInstanceValueType
+            structName typeArgs (name v) env
+        valueType = if typ v == UNDEFINED
+            then maybe UNDEFINED id inheritedType
+            else typ v
+        lam = (mkLambda (name v) [] ex valueType) { lamSrcInfo = si }
     in pure $ addTargetInstance targetName (name v) typeNames mTag lam env
-addTargetInstanceFunc targetName _structName _typeNames _mTag si env expr = do
+addTargetInstanceFunc targetName _structName _typeArgs _typeNames _mTag si env expr = do
     logWarning (mkLogPayload si
         ("Target " ++ targetName ++ ": invalid expression inside instance, expected function: " ++ ppr expr ++ "\n"))
     pure env
@@ -1253,6 +1286,33 @@ substDefaultLambda subst lam
         }
   where
     substVar v = v { typ = substExprTypes subst (typ v) }
+
+-- | Resolve an instance value's type from the matching, already-expanded
+-- structure member. This uses the same type substitution as default methods,
+-- so inherited values work for both simple and parameterized instance heads.
+specializeInstanceValueType :: Name -> [Expr] -> Name -> Environment -> Maybe Expr
+specializeInstanceValueType structureName typeArgs valueName env = do
+    Structure structureLambda _ <- lookupType structureName env
+    members <- case body structureLambda of
+        DeclBlock expressions -> Just expressions
+        _ -> Nothing
+    signature <- listToMaybe
+        [ member
+        | member <- members
+        , case member of
+            Function lambda -> lamName lambda == valueName
+            Value value _ -> name value == valueName
+            _ -> False
+        ]
+    let implicitParams = Prelude.filter isImplicitVar (params structureLambda)
+        substitution = Map.fromList $ Prelude.zip
+            (Prelude.map name implicitParams) typeArgs
+        signatureLambda = case signature of
+            Function lambda -> lambda
+            Value value expression ->
+                mkLambda (name value) [] expression (typ value)
+            _ -> mkLambda valueName [] UNDEFINED UNDEFINED
+    pure $ lamType (substDefaultLambda substitution signatureLambda)
 
 -- | Substitute type variable references in type positions throughout an expression.
 substExprTypes :: HashMap Name Expr -> Expr -> Expr
@@ -1928,15 +1988,17 @@ exprToCLM' env scope (ArrayLit exs) = CLMARRAY (Prelude.map (exprToCLM' env scop
 exprToCLM' env scope e@(RecordConstruct _ _) = exprToCLM' env scope (desugarRecordExpr env e)
 exprToCLM' env scope e@(RecordUpdate _ _) = exprToCLM' env scope (desugarRecordExpr env e)
 exprToCLM' env scope e@(RecordPattern _ _) = exprToCLM' env scope (desugarRecordExpr env e)
-exprToCLM' _ _ (EffectDecl _ _ _) = CLMEMPTY
+exprToCLM' _ _ (EffectDecl _ _ _ _) = CLMEMPTY
 exprToCLM' _ _ (HandlerDecl _ _ _ _ _) = CLMEMPTY
+exprToCLM' _ _ (HandlerReturn _ _) = CLMEMPTY
+exprToCLM' _ _ (HandlerFinally _) = CLMEMPTY
 exprToCLM' env scope (HandleWith bodyExpr handlerExpr) =
     case resolveHandlerExpr env handlerExpr of
         Just (effName, lets, ops) ->
             let clmBody = exprToCLM' env scope bodyExpr
                 clmOps = [handlerOpToCLM' env scope l | Function l <- ops]
                 clmLets = [(lamName l, exprToCLM' env scope (body l)) | Function l <- lets, body l /= UNDEFINED]
-            in CLMHANDLE clmBody effName clmLets clmOps
+            in CLMHANDLE clmBody (legacyCLMHandler env effName clmLets clmOps)
         Nothing -> exprToCLM' env scope bodyExpr
 exprToCLM' env scope (OverrideApp func overrides args) =
     let handlerOverrides = resolveOverrides env overrides
@@ -1959,16 +2021,21 @@ exprToCLM' _ _ e = CLMERR ("[CLM] cannot convert expr to CLM: " ++ show e) Sourc
 resolveHandlerExpr :: Environment -> Expr -> Maybe (Name, [Expr], [Expr])
 resolveHandlerExpr env (Id handlerName) =
     case Map.lookup handlerName (effectHandlers env) of
-        Just (effName, _isDef, _hParams, impls) ->
-            let opNames = effectOpNames env effName
+        Just info ->
+            let effName = handlerEffectName (handlerEffectType info)
+                impls = handlerMembers info
+                opNames = effectOpNames env effName
                 (ops, lets) = Data.List.partition (isEffectOp opNames) impls
             in Just (effName, lets, ops)
         Nothing -> Nothing
 resolveHandlerExpr env (App (Id handlerName) args) =
     case Map.lookup handlerName (effectHandlers env) of
-        Just (effName, _isDef, hParams, impls) ->
+        Just info ->
             -- Substitute handler params with provided args in all impl bodies
-            let paramNames = Prelude.map Surface.name hParams
+            let effName = handlerEffectName (handlerEffectType info)
+                hParams = handlerParameters info
+                impls = handlerMembers info
+                paramNames = Prelude.map Surface.name hParams
                 substPairs = Prelude.zip paramNames args
                 substFn = Prelude.foldl (\acc (pn, arg) -> traverseExpr (substId pn arg) . acc) id substPairs
                 impls' = Prelude.map substFn impls
@@ -1982,7 +2049,7 @@ resolveHandlerExpr _ _ = Nothing
 effectOpNames :: Environment -> Name -> [Name]
 effectOpNames env effName =
     case Map.lookup effName (effectDecls env) of
-        Just (_params, ops) -> Prelude.map lamName ops
+        Just info -> Prelude.map lamName (effectOperations info)
         Nothing -> []
 
 -- | Check if an expression is an effect op (by name matching)
@@ -2028,8 +2095,28 @@ wrapWithHandler' env scope handlerExpr clmBody =
         Just (effName, lets, ops) ->
             let clmOps = [handlerOpToCLM' env scope l | Function l <- ops]
                 clmLets = [(lamName l, exprToCLM' env scope (body l)) | Function l <- lets, body l /= UNDEFINED]
-            in CLMHANDLE clmBody effName clmLets clmOps
+            in CLMHANDLE clmBody (legacyCLMHandler env effName clmLets clmOps)
         Nothing -> clmBody
+
+legacyCLMHandler :: Environment -> Name -> [(Name, CLMExpr)]
+                 -> [(Name, CLMExpr)] -> CLMHandler
+legacyCLMHandler env effectName lets operations = CLMHandler
+  { clmHandlerName = effectName ++ "Handler"
+  , clmHandlerEffect = Id effectName
+  , clmHandlerMode = maybe ResumptionAffine effectResumptionMode
+      (Map.lookup effectName (effectDecls env))
+  , clmHandlerLets = lets
+  , clmHandlerOperations =
+      [(EffectOperationId effectName operationName, markResume implementation) |
+        (operationName, implementation) <- operations]
+  , clmHandlerReturn = Nothing
+  , clmHandlerFinally = Nothing
+  }
+  where
+    markResume = traverseCLMExpr rewriteResume
+    rewriteResume (CLMAPP (CLMID "resume") [value]) = CLMRESUME value
+    rewriteResume (CLMIAP (CLMID "resume") [value]) = CLMRESUME value
+    rewriteResume expression = expression
 
 -- | Substitute an Id name with a replacement expression
 substId :: Name -> Expr -> Expr -> Expr
@@ -2209,8 +2296,9 @@ installDefaultHandlers = do
   where
     buildDefaultEntry env (effName, handlerName) =
         case Map.lookup handlerName (effectHandlers env) of
-            Just (_eff, _isDef, hParams, impls) | Prelude.null hParams -> do
+            Just info | Prelude.null (handlerParameters info) -> do
                 let opNames = effectOpNames env effName
+                let impls = handlerMembers info
                 let ops = [(lamName l, opToCLM env l) | Function l <- impls, lamName l `Prelude.elem` opNames]
                 let opMap = Map.fromList ops
                 pure $ Just (effName, opMap)

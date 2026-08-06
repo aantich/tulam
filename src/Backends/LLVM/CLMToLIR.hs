@@ -94,6 +94,8 @@ surfaceTypeToLType _              = LTPtr   -- default: heap-allocated object
 surfaceRetTypeToLType :: Expr -> LType
 surfaceRetTypeToLType (Typed e _) = surfaceRetTypeToLType e
 surfaceRetTypeToLType (Pi _ _ codomain) = surfaceRetTypeToLType codomain
+surfaceRetTypeToLType (EffType _ resultType) =
+  surfaceRetTypeToLType resultType
 surfaceRetTypeToLType (Id "Unit") = LTVoid
 surfaceRetTypeToLType other       = surfaceTypeToLType other
 
@@ -389,6 +391,18 @@ lowerExpr (CLMAPP (CLMID fn_) [refExpr, CLMLAM (CLMLam [(varName, _)] body)])
   coercedVal <- coerceArg newVal LTInt64
   emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp LTInt64)
 
+-- A non-literal updater uses the ordinary closure calling convention. Keeping
+-- this in LIR avoids a target-runtime operation whose ABI would have to encode
+-- every possible Ref element type and function representation.
+lowerExpr (CLMAPP (CLMID fn_) [refExpr, updateExpr])
+  | isModifyRefName fn_ = do
+  refOp <- lowerExpr refExpr
+  curVal <- emitFresh "refval_" LTInt64 (LLoadRaw refOp LTInt64)
+  updateOp <- lowerExpr updateExpr
+  newVal <- dispatchClosure updateOp [curVal]
+  coercedVal <- coerceArg newVal LTInt64
+  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp LTInt64)
+
 -- Phase N1: Inline MutArray operations as GEP + load/store.
 -- __mutread(arr, index) → load i64 from arr[index+1] (skip length header at arr[0])
 lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr])
@@ -650,18 +664,19 @@ lowerExpr (CLMNEW className args) = do
 lowerExpr (CLMMCALL _ _ _)    = throwL "CLMMCALL not yet supported (Phase N8)"
 lowerExpr (CLMSCALL _ _ _)    = throwL "CLMSCALL not yet supported (Phase N8)"
 
--- Phase 4: Effect handlers — static binding (monomorphization resolved dispatch)
-lowerExpr (CLMHANDLE body _effName lets ops) = do
-  -- Bind ops (effect implementations) into scope
-  forM_ ops $ \(opName, impl) -> do
-    implOp <- lowerExpr impl
-    bindVar opName implOp
-  -- Bind lets into scope
-  forM_ lets $ \(letName, letExpr) -> do
-    letOp <- lowerExpr letExpr
-    bindVar letName letOp
-  -- Lower the body
-  lowerExpr body
+lowerExpr (CLMEFFECT request _) =
+  throwL $ "unlowered effect request: " ++ show request
+lowerExpr (CLMREQUEST request _ _) =
+  throwL $ "reified effect request reached LIR: " ++ show request
+lowerExpr (CLMRESUME _) =
+  throwL "resumption marker reached LIR"
+lowerExpr (CLMHANDLE _ handler) =
+  throwL $ "effect handler reached LIR before effect lowering: "
+    ++ clmHandlerName handler
+lowerExpr (CLMENSURE body finalizer) = do
+  result <- lowerExpr body
+  _ <- lowerExpr finalizer
+  return result
 
 -- Phase 3: Opaque ref/mutarray handles — not expected after monomorphization
 lowerExpr (CLMREF _)          = return LLitNull
@@ -1545,13 +1560,24 @@ countVarUses = go
     go (CLMMCALL obj _ args) = unionsWith (+) (map go (obj : args))
     go (CLMSCALL obj _ args) = unionsWith (+) (map go (obj : args))
     go (CLMNEW _ args) = unionsWith (+) (map go args)
-    go (CLMHANDLE body _ lets ops) =
-      unionsWith (+) (go body : map (go . snd) lets ++ map (go . snd) ops)
+    go (CLMEFFECT _ args) = unionsWith (+) (map go args)
+    go (CLMREQUEST _ args continuation) = unionsWith (+)
+      (map go args ++ [goLam continuation])
+    go (CLMRESUME value) = go value
+    go (CLMHANDLE body handler) = unionsWith (+)
+      (go body
+        : map (go . snd) (clmHandlerLets handler)
+        ++ map (go . snd) (clmHandlerOperations handler)
+        ++ maybe [] (\(_, value) -> [go value]) (clmHandlerReturn handler)
+        ++ maybe [] (\value -> [go value]) (clmHandlerFinally handler))
+    go (CLMENSURE body finalizer) = unionsWith (+) [go body, go finalizer]
     go (CLMPAP f args) = unionsWith (+) (map go (f : args))
     go _ = Map.empty
 
     goCheck (CLMCheckTag _ e) = go e
     goCheck (CLMCheckLit _ e) = go e
+    goLam (CLMLam _ body) = go body
+    goLam (CLMLamCases _ bodies) = unionsWith (+) (map go bodies)
 
 -- | Check if a variable is only used for tag checks and field accesses
 -- in a list of cases (safe to free after destructuring).
@@ -1621,8 +1647,20 @@ localCaseUseCount nm cases = sum (map countInCase cases)
     countInExpr (CLMMCALL obj _ args) = sum (map countInExpr (obj : args))
     countInExpr (CLMSCALL obj _ args) = sum (map countInExpr (obj : args))
     countInExpr (CLMNEW _ args) = sum (map countInExpr args)
-    countInExpr (CLMHANDLE body _ lets ops) =
-      countInExpr body + sum (map (countInExpr . snd) lets) + sum (map (countInExpr . snd) ops)
+    countInExpr (CLMEFFECT _ args) = sum (map countInExpr args)
+    countInExpr (CLMREQUEST _ args continuation) =
+      sum (map countInExpr args) + case continuation of
+        CLMLam _ body -> countInExpr body
+        CLMLamCases _ bodies -> sum (map countInExpr bodies)
+    countInExpr (CLMRESUME value) = countInExpr value
+    countInExpr (CLMHANDLE body handler) =
+      countInExpr body
+        + sum (map (countInExpr . snd) (clmHandlerLets handler))
+        + sum (map (countInExpr . snd) (clmHandlerOperations handler))
+        + maybe 0 (countInExpr . snd) (clmHandlerReturn handler)
+        + maybe 0 countInExpr (clmHandlerFinally handler)
+    countInExpr (CLMENSURE body finalizer) =
+      countInExpr body + countInExpr finalizer
     countInExpr (CLMPAP f args) = sum (map countInExpr (f : args))
     countInExpr _ = 0
 
@@ -1860,15 +1898,20 @@ liftLambda vars body = do
   modifyS $ \s -> s { lsLiftedCount = cnt + 1 }
   let liftedName = "tulam_" ++ prefix ++ "lambda_" ++ show cnt
 
-  -- Build param list: _cls (self) first, then lambda params
-  -- Captures are NOT params — they're loaded from _cls inside the body.
+  -- Build the uniform closure ABI: _cls first, then one machine word per
+  -- source parameter. The CLM binder type is restored in the lifted entry
+  -- block before lowering its body.
   let clsParam = ("_cls", LTPtr)
-      lamParams = [(fst v, LTInt64) | v <- vars]
+      lamParamBindings =
+        [(sourceName, sanitizeName sourceName, clmBinderTypeToLType binderType)
+        | (sourceName, binderType) <- vars]
+      lamParams = [(targetName, LTInt64)
+        | (_, targetName, _) <- lamParamBindings]
       allParams = clsParam : lamParams
 
   -- Lower the body in a fresh sub-lowering context
   -- _cls and lambda params are in the initial env; captures will be loaded dynamically
-  let bodyEnv = Map.fromList [(n, LVar n ty) | (n, ty) <- allParams]
+  let bodyEnv = Map.singleton "_cls" (LVar "_cls" LTPtr)
   savedState <- getS
   let subState = emptyLowerState
         { lsEnv = bodyEnv
@@ -1878,9 +1921,18 @@ liftLambda vars body = do
         , lsGlobalPrefix = prefix ++ "lam" ++ show cnt ++ "_"
         , lsLiftedCount = lsLiftedCount savedState  -- share counter
         , lsNullaryAsNull = lsNullaryAsNull savedState
+        , lsClassMeta = lsClassMeta savedState
         }
 
   result <- liftIO $ runLowerM subState $ do
+    forM_ lamParamBindings $ \(sourceName, targetName, valueType) -> do
+      let rawValue = LVar targetName LTInt64
+      restored <- case valueType of
+        LTInt64 -> return rawValue
+        LTWord64 -> return (LVar targetName LTWord64)
+        _ -> coerceArg rawValue valueType
+      bindVar sourceName restored
+
     -- Load captures from _cls (self) parameter: fields 1..N
     forM_ (zip [1..] captureOps) $ \(i, (capName, capOp)) -> do
       let capTy = operandType capOp
@@ -1930,6 +1982,28 @@ liftLambda vars body = do
       return clsObj
   where
     isPrefixOfStr prefix' str = take (length prefix') str == prefix'
+
+clmBinderTypeToLType :: CLMExpr -> LType
+clmBinderTypeToLType binderType = case binderType of
+  CLMID "Int" -> LTInt64
+  CLMID "Int64" -> LTInt64
+  CLMID "Int32" -> LTInt32
+  CLMID "Int16" -> LTInt16
+  CLMID "Int8" -> LTInt8
+  CLMID "UInt64" -> LTWord64
+  CLMID "UInt32" -> LTWord32
+  CLMID "UInt16" -> LTWord16
+  CLMID "UInt8" -> LTWord8
+  CLMID "Byte" -> LTWord8
+  CLMID "Float64" -> LTFloat64
+  CLMID "Float32" -> LTFloat32
+  CLMID "Bool" -> LTBool
+  CLMID "Char" -> LTChar
+  CLMID "String" -> LTPtr
+  CLMID "Unit" -> LTPtr
+  CLMTYPED _ valueType -> clmBinderTypeToLType valueType
+  CLMEMPTY -> LTInt64
+  _ -> LTPtr
 
 -- ============================================================================
 -- Tail Call Optimization

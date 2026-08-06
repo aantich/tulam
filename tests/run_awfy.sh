@@ -10,7 +10,9 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-TULAM="stack exec tulam --"
+source "$SCRIPT_DIR/test_common.sh"
+resolve_tulam_compiler "$PWD"
+
 NATIVE_BIN="/tmp/tulam_native"
 RESULTS_FILE="${TULAM_RESULTS_FILE:-}"
 RUN_TIMEOUT="${RUN_TIMEOUT:-120}"
@@ -46,6 +48,7 @@ run_with_timeout() {
 }
 
 echo -e "${BOLD}=== AWFY Benchmark Suite: Native LLVM Reference ===${NC}"
+echo "Floating-point contraction: off"
 echo ""
 
 # --- Header ---
@@ -57,11 +60,13 @@ for bench in $BENCHMARKS; do
 
     # --- Native ---
     set +e
-    NAT_COMPILE=$(printf ':load %s\n:compile native main\n:quit\n' "$file" | run_with_timeout "$RUN_TIMEOUT" stack exec tulam -- 2>&1)
+    NAT_COMPILE=$(run_with_timeout "$RUN_TIMEOUT" "$TULAM_BIN" build "$file" \
+        --backend native --entry main --output "$NATIVE_BIN" --color never \
+        --fp-contract=off 2>&1)
     nat_compile_status=$?
     set -e
     nat_run_status=1
-    if echo "$NAT_COMPILE" | grep -q 'Compiled:'; then
+    if [ "$nat_compile_status" -eq 0 ] && [ -x "$NATIVE_BIN" ]; then
         set +e
         NAT_OUT=$(run_with_timeout "$RUN_TIMEOUT" "$NATIVE_BIN" 2>&1)
         nat_run_status=$?
@@ -72,8 +77,10 @@ for bench in $BENCHMARKS; do
         NAT_OUT="$NAT_COMPILE"
         nat_avg=0
     fi
+    nat_failed=0
     if [ "$nat_compile_status" -ne 0 ] || [ "$nat_run_status" -ne 0 ] \
        || [ "$nat_avg" -le 0 ] || echo "$NAT_OUT" | grep -q 'ERROR: verification failed'; then
+        nat_failed=1
         failures=$((failures + 1))
     fi
 
@@ -96,11 +103,20 @@ for bench in $BENCHMARKS; do
     fi
 
     printf "%-14s %14s\n" "$bench" "$nat_str"
+    if [ "$nat_failed" -eq 1 ]; then
+        failure_excerpt=$(printf '%s\n' "$NAT_OUT" \
+            | grep -E 'error\[|ERROR:|failed|timed out|signal|Segmentation fault' \
+            | head -n 8 || true)
+        if [ -z "$failure_excerpt" ]; then
+            failure_excerpt=$(printf '%s\n' "$NAT_OUT" | tail -n 8)
+        fi
+        while IFS= read -r failure_line; do
+            printf "  %s\n" "$failure_line"
+        done <<< "$failure_excerpt"
+    fi
     if [ -n "$RESULTS_FILE" ]; then
         status="pass"
-        if [ "$nat_compile_status" -ne 0 ] || [ "$nat_run_status" -ne 0 ] \
-           || [ "$nat_avg" -le 0 ] \
-           || echo "$NAT_OUT" | grep -q 'ERROR: verification failed'; then
+        if [ "$nat_failed" -eq 1 ]; then
             status="fail"
         fi
         printf '{"suite":"awfy","benchmark":"%s","backend":"native","nativeUs":%s,"status":"%s"}\n' \

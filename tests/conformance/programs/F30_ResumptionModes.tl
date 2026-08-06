@@ -56,13 +56,13 @@ function f30_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f30_assert("abort skips continuation",
-        handle f30_after_abort() with F30AbortNow == 7);
+        (handle f30_after_abort() with F30AbortNow) == 7);
     f30_assert("linear resumes exactly once",
-        handle f30_after_linear() with F30ResumeOnce == 42);
+        (handle f30_after_linear() with F30ResumeOnce) == 42);
     f30_assert("affine may resume once",
-        handle f30_after_affine(True) with F30ResumeMaybe == 42);
+        (handle f30_after_affine(True) with F30ResumeMaybe) == 42);
     f30_assert("affine may abort",
-        handle f30_after_affine(False) with F30ResumeMaybe == 41);
+        (handle f30_after_affine(False) with F30ResumeMaybe) == 41);
     f30_assert("many copies continuation",
-        handle f30_after_many() with F30ResumeTwice == 44);
+        (handle f30_after_many() with F30ResumeTwice) == 44);
 };

@@ -5,19 +5,19 @@ function p40_bool_eq(a:Bool, b:Bool) : Bool = match
     | False, False -> True
     | _, _ -> False;
 
-function p40_assert_int(name:String, actual:Int, expected:Int) : Unit = action {
+function p40_assert_int(name:String, actual:Int, expected:Int) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function p40_assert_bool(name:String, actual:Bool, expected:Bool) : Unit = action {
+function p40_assert_bool(name:String, actual:Bool, expected:Bool) : Eff { console:Console } Unit = action {
     if p40_bool_eq(actual, expected)
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function p40_assert_str(name:String, actual:String, expected:String) : Unit = action {
+function p40_assert_str(name:String, actual:String, expected:String) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -67,7 +67,7 @@ function p40_test_capture() : Int =
     let offset : Int = 30 in p40_apply(fn(x) = x + offset, 12);
 function p40_test_nested() : Bool = p40_choose(True, 1, 0) == 1;
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 1 Closed Elaboration ===");
     p40_assert_int("direct call", p40_test_direct(), 42);
     p40_assert_int("semantic intrinsic call", p40_test_intrinsic(), 42);

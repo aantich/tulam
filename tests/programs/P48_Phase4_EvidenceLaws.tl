@@ -43,13 +43,13 @@ function p48_head[a:Type](items:List(a)) : String
     | Nil -> "empty"
     | Cons * head * tail -> p48_display(head);
 
-function p48_assert(name:String, condition:Bool) : Unit = action {
+function p48_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 4 Evidence and Laws ===");
     p48_assert("canonical evidence", p48_display(42) == "42");
     p48_assert("named evidence", p48_display[alternate](42) == "alt:42");

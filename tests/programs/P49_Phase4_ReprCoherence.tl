@@ -32,13 +32,13 @@ function p49_int_round_trip(item:P49Digit) : P49Digit =
 function p49_string_round_trip(item:P49Digit) : P49Digit =
     (item as String) as P49Digit;
 
-function p49_assert(name:String, condition:Bool) : Unit = action {
+function p49_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 4 Repr Coherence ===");
     p49_assert("default edge forward", (P49Two as Int) == 2);
     p49_assert("default edge backward", (1 as P49Digit) == P49One);

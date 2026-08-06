@@ -588,7 +588,7 @@ containsForbiddenConversion e = case e of
     Action _ -> True
     ActionBlock _ -> True
     HandleWith _ _ -> True
-    EffectDecl _ _ _ -> True
+    EffectDecl _ _ _ _ -> True
     HandlerDecl _ _ _ _ _ -> True
     TargetBlock _ _ -> True
     TargetSwitch _ -> True

@@ -12,10 +12,12 @@ module ElabToCLM
   , LoweredCall(..)
   , ProviderAdapterUse(..)
   , lowerElabLambda
+  , lowerElabLambdaWithHandlers
   , specializeElabLambdaTypes
   ) where
 
-import Control.Monad.State.Strict (State, modify, runState)
+import Control.Monad (foldM)
+import Control.Monad.State.Strict (State, get, modify, runState)
 import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
 import Data.List (find, intercalate, nub, sortOn)
@@ -28,9 +30,16 @@ import ElabCore
 import ElabMetadata
 import ElabObligation
 import Evidence
+import EffectCore
+  ( EffectRequest(..)
+  , EffectOperationId(..)
+  , ResumptionMode(..)
+  , effectTypeHead
+  )
 import ClassNames (staticMethodImplementationName)
 import Logs (SourceInfo(..))
 import Pipeline (lambdaToCLMLambda)
+import Monomorphize (resolveImplicitCalls)
 import State
 import Specialize (parseInstanceKey)
 import Surface
@@ -64,6 +73,7 @@ data ElabCLMResult = ElabCLMResult
 data LowerState = LowerState
   { lowerCalls :: [LoweredCall]
   , lowerProviderAdapters :: [ProviderAdapterUse]
+  , lowerHandlerScopes :: Int
   }
 
 data LowerContext = LowerContext
@@ -77,14 +87,27 @@ data LowerContext = LowerContext
 type LowerM = State LowerState
 
 emptyLowerState :: LowerState
-emptyLowerState = LowerState [] []
+emptyLowerState = LowerState [] [] 0
 
 lowerElabLambda :: Environment
                 -> HashMap Name Lambda
                 -> HashMap Name Lambda
                 -> ElabLambda
                 -> ElabCLMResult
-lowerElabLambda env targetInstances handlerOps lam =
+lowerElabLambda env targetInstances handlerOps =
+  lowerElabLambdaWithHandlers env targetInstances handlerOps []
+
+-- | Lower an artifact entry and install deployment defaults as outer lexical
+-- handlers. Ordinary helper functions use 'lowerElabLambda': installing a
+-- default inside a helper would incorrectly outrank a caller's explicit
+-- handler.
+lowerElabLambdaWithHandlers :: Environment
+                            -> HashMap Name Lambda
+                            -> HashMap Name Lambda
+                            -> [Name]
+                            -> ElabLambda
+                            -> ElabCLMResult
+lowerElabLambdaWithHandlers env targetInstances handlerOps defaultHandlerNames lam =
   let binders = retainedBinders (elabLamBinders lam)
       binderTypes = Map.fromList
         [(elabBinderName binder, elabBinderType binder) | binder <- binders]
@@ -93,17 +116,29 @@ lowerElabLambda env targetInstances handlerOps lam =
       vars = Prelude.map (binderToCLMVar env) binders
       initial = emptyLowerState
       bodyExpr = stripAnn (elabLamBody lam)
+      installDefaults loweredBody = foldM
+        (\current handlerName -> wrapHandlerCLM context scope current
+          (EGlobal (syntheticHandlerRef handlerName)))
+        loweredBody defaultHandlerNames
       action = case bodyExpr of
         ECase alternatives _ -> do
           cases <- mapM (lowerAlternative context scope) alternatives
-          pure (CLMLamCases vars cases)
+          CLMLamCases vars <$> mapM installDefaults cases
         EMarker IntrinsicMarker -> pure (CLMLam [] CLMPRIMCALL)
         EMarker DeriveMarker -> pure (CLMLam [] CLMPRIMCALL)
-        _ -> CLMLam vars <$> lowerExpr context scope (elabLamBody lam)
+        _ -> do
+          loweredBody <- lowerExpr context scope (elabLamBody lam)
+          CLMLam vars <$> installDefaults loweredBody
       (lowered, finalState) = runState action initial
   in ElabCLMResult lowered
        (Prelude.reverse (lowerCalls finalState))
        (Prelude.reverse (lowerProviderAdapters finalState))
+
+syntheticHandlerRef :: Name -> ElabRef
+syntheticHandlerRef handlerName =
+  let source = SourceInteractive
+      semanticId = mkSemanticId DeclarationIdentity Nothing source handlerName 0
+  in ElabRef semanticId handlerName (rootOrigin source)
 
 retainedBinders :: [ElabBinder] -> [ElabBinder]
 retainedBinders = Prelude.filter
@@ -319,6 +354,7 @@ lowerCall context scope callId origin kind headExpr arguments layout retTy = do
       loweredArguments retTy
     EvidenceFailureCall failure -> pure
       (CLMERR (evidenceFailureMessage failure) SourceInteractive)
+    EffectCall request -> pure (CLMEFFECT request loweredArguments)
     SemanticCall obligation -> lowerSemanticCall context scope obligation headExpr arguments loweredArguments retTy
     HandlerCall obligation -> lowerSemanticCall context scope obligation headExpr arguments loweredArguments retTy
     IntrinsicCall functionName ->
@@ -332,6 +368,8 @@ lowerDirectCall context scope headExpr allArguments loweredArguments retTy =
     EProject _ _ _ -> do
       loweredHead <- lowerExpr context scope headExpr
       pure (CLMAPP loweredHead loweredArguments)
+    ELam binders bodyExpr _ -> lowerImmediate binders bodyExpr
+    EAction binders bodyExpr _ -> lowerImmediate binders bodyExpr
     _ -> case elabHeadName headExpr of
       Just functionName
         | functionName == "downcast" -> lowerDowncast context allArguments loweredArguments
@@ -343,6 +381,23 @@ lowerDirectCall context scope headExpr allArguments loweredArguments retTy =
       Nothing -> do
         loweredHead <- lowerExpr context scope headExpr
         pure (CLMAPP loweredHead loweredArguments)
+  where
+    lowerImmediate binders bodyExpr = do
+      let inferredBinders = Prelude.zipWith inferBinder binders allArguments
+            ++ Prelude.drop (Prelude.length allArguments) binders
+      loweredHead <- CLMLAM <$>
+        lowerNestedLambda context scope inferredBinders bodyExpr
+      pure (CLMAPP loweredHead loweredArguments)
+
+    inferBinder binder argument
+      | elabBinderType binder == UNDEFINED = binder
+          { elabBinderType = computationValueType argumentType }
+      | otherwise = binder
+      where
+        expressionType = elabExprType context (elabArgExpr argument)
+        argumentType
+          | expressionType == UNDEFINED = elabBinderType (elabArgBinder argument)
+          | otherwise = expressionType
 
 recursiveInstanceTarget :: LowerContext -> Name -> Maybe Name
 recursiveInstanceTarget context functionName =
@@ -404,9 +459,7 @@ lowerEvidenceCall context _ witness allArguments arguments retTy = case witness 
   InstanceWitness{witnessKey} ->
     case Map.lookup witnessKey (lowerTargetInstances context) of
       Just provider -> inlineProvider context witnessKey provider arguments
-      Nothing -> do
-        evidence <- materializeCallEvidence context witnessKey allArguments retTy
-        pure (CLMAPP (CLMID witnessKey) (evidence ++ arguments))
+      Nothing -> lowerCanonicalCall context witnessKey allArguments arguments retTy
   HandlerWitness{witnessMethod} ->
     case Map.lookup witnessMethod (lowerHandlerOps context) of
       Just provider -> inlineProvider context witnessMethod provider arguments
@@ -440,12 +493,27 @@ lowerSemanticByName context _ functionName maybeObligation allArguments loweredA
   in case exactProvider `orElse` resolveProviderByKey context candidateKeys of
       Just (ResolvedTarget providerKey provider) ->
         inlineProvider context providerKey provider loweredArguments
-      Just (ResolvedCanonical instanceKey) -> do
-        evidence <- materializeCallEvidence context instanceKey allArguments retTy
-        pure (CLMAPP (CLMID instanceKey) (evidence ++ loweredArguments))
+      Just (ResolvedCanonical instanceKey) ->
+        lowerCanonicalCall context instanceKey allArguments loweredArguments retTy
       Nothing -> case Map.lookup functionName (lowerHandlerOps context) of
         Just provider -> inlineProvider context functionName provider loweredArguments
         Nothing -> pure (CLMIAP (CLMID functionName) loweredArguments)
+
+-- A resolved canonical instance may delegate to a target-owned implementation.
+-- Select that implementation before emitting the canonical evidence telescope;
+-- otherwise every arithmetic call allocates a tuple of method closures only to
+-- project one statically known member from it. Calls without an available target
+-- provider retain the ordinary first-class evidence representation.
+lowerCanonicalCall :: LowerContext -> Name -> [ElabArg] -> [CLMExpr] -> Expr
+                   -> LowerM CLMExpr
+lowerCanonicalCall context instanceKey allArguments loweredArguments retTy = do
+  evidence <- materializeCallEvidence context instanceKey allArguments retTy
+  let callArguments = evidence ++ loweredArguments
+  case Map.lookup instanceKey (instanceLambdas (lowerEnvironment context)) >>= \canonical ->
+      directCanonicalTarget context instanceKey canonical callArguments of
+    Just (targetKey, targetProvider, targetArguments) ->
+      inlineProvider context targetKey targetProvider targetArguments
+    Nothing -> pure (CLMAPP (CLMID instanceKey) callArguments)
 
 -- Target selection overlays one exact evidence head. It must not globally
 -- outrank a canonical provider for an earlier, more specific candidate.
@@ -468,7 +536,7 @@ callResolutionKeys context functionName maybeObligation arguments retTy =
       completeObligation = not (Prelude.null declaredTypes)
         && Prelude.length concreteDeclaredTypes == Prelude.length declaredTypes
       argumentTypes = nub $ mapMaybe argumentTypeName arguments
-      resultTypes = maybe [] pure (typeHeadName retTy)
+      resultTypes = maybe [] pure (typeHeadName (computationValueType retTy))
       combinedTypes = nub (argumentTypes ++ resultTypes ++ concreteDeclaredTypes)
       key typeNames = mkInstanceKey functionName typeNames tag
   in nub $ if completeObligation
@@ -478,13 +546,16 @@ callResolutionKeys context functionName maybeObligation arguments retTy =
         ++ [key [typeName] | typeName <- resultTypes]
   where
     argumentTypeName argument =
-      typeHeadName (elabExprType context (elabArgExpr argument))
-        `orElse` typeHeadName (elabBinderType (elabArgBinder argument))
+      typeHeadName (computationValueType
+        (elabExprType context (elabArgExpr argument)))
+        `orElse` typeHeadName (computationValueType
+          (elabBinderType (elabArgBinder argument)))
 
 inlineProvider :: LowerContext -> Name -> Lambda -> [CLMExpr] -> LowerM CLMExpr
 inlineProvider context providerName provider arguments = do
   recordProviderAdapter providerName provider
-  resolveProviderDispatch context (Set.singleton providerName)
+  resolveProviderDispatch context
+    (Set.fromList [providerName, lowerCurrentName context])
     (applyCLMLam (lambdaToCLMLambda (lowerEnvironment context) provider) arguments)
 
 -- Target declarations do not have Stage-R bodies yet. Keep their compatibility
@@ -495,9 +566,54 @@ resolveProviderDispatch context seen expression = case expression of
   CLMLAM lambda -> CLMLAM <$> resolveProviderLambda context seen lambda
   CLMBIND binder value -> CLMBIND binder <$>
     resolveProviderDispatch context seen value
+  CLMAPP (CLMID providerKey) arguments
+    | Just provider <- Map.lookup providerKey (lowerTargetInstances context)
+    , not (Set.member providerKey seen) -> do
+        loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
+        recordProviderAdapter providerKey provider
+        let applied = applyCLMLam
+              (lambdaToCLMLambda (lowerEnvironment context) provider)
+              loweredArguments
+        resolveProviderDispatch context (Set.insert providerKey seen) applied
+    | Just canonical <- Map.lookup providerKey
+        (instanceLambdas (lowerEnvironment context))
+    , body canonical /= Intrinsic
+    , body canonical /= UNDEFINED
+    , not (Set.member providerKey seen) -> do
+        loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
+        case directCanonicalTarget context providerKey canonical loweredArguments of
+          Just (targetKey, targetProvider, targetArguments) -> do
+            recordProviderAdapter targetKey targetProvider
+            let targetApplied = applyCLMLam
+                  (lambdaToCLMLambda (lowerEnvironment context) targetProvider)
+                  targetArguments
+            resolveProviderDispatch context
+              (Set.insert targetKey (Set.insert providerKey seen)) targetApplied
+          Nothing -> do
+            let specialized = specializeCompatibilityLambda context canonical
+                applied = applyCLMLam
+                  (lambdaToCLMLambda (lowerEnvironment context) specialized)
+                  loweredArguments
+            resolveProviderDispatch context (Set.insert providerKey seen) applied
   CLMAPP headExpr arguments -> CLMAPP
     <$> resolveProviderDispatch context seen headExpr
     <*> mapM (resolveProviderDispatch context seen) arguments
+  CLMPAP (CLMID providerKey) arguments
+    | Just canonical <- Map.lookup providerKey
+        (instanceLambdas (lowerEnvironment context))
+    , body canonical /= Intrinsic
+    , body canonical /= UNDEFINED
+    , not (Set.member providerKey seen) -> do
+        loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
+        case directCanonicalTarget context providerKey canonical loweredArguments of
+          Just (targetKey, targetProvider, targetArguments) -> do
+            recordProviderAdapter targetKey targetProvider
+            let targetApplied = applyCLMLam
+                  (lambdaToCLMLambda (lowerEnvironment context) targetProvider)
+                  targetArguments
+            resolveProviderDispatch context
+              (Set.insert targetKey (Set.insert providerKey seen)) targetApplied
+          Nothing -> pure (CLMPAP (CLMID providerKey) loweredArguments)
   CLMPAP headExpr arguments -> CLMPAP
     <$> resolveProviderDispatch context seen headExpr
     <*> mapM (resolveProviderDispatch context seen) arguments
@@ -510,7 +626,9 @@ resolveProviderDispatch context seen expression = case expression of
               (lambdaToCLMLambda (lowerEnvironment context) provider)
               loweredArguments
         resolveProviderDispatch context (Set.insert operationName seen) applied
-      _ -> pure (CLMIAP (CLMID operationName) loweredArguments)
+      _ -> case compatibilityEffectRequest context operationName of
+        Just request -> pure (CLMEFFECT request loweredArguments)
+        Nothing -> pure (CLMIAP (CLMID operationName) loweredArguments)
   CLMIAP headExpr arguments -> CLMIAP
     <$> resolveProviderDispatch context seen headExpr
     <*> mapM (resolveProviderDispatch context seen) arguments
@@ -541,12 +659,54 @@ resolveProviderDispatch context seen expression = case expression of
     <*> mapM (resolveProviderDispatch context seen) arguments
   CLMNEW className arguments -> CLMNEW className <$>
     mapM (resolveProviderDispatch context seen) arguments
-  CLMHANDLE bodyExpr effectName lets operations -> CLMHANDLE
+  CLMEFFECT request arguments -> CLMEFFECT request <$>
+    mapM (resolveProviderDispatch context seen) arguments
+  CLMREQUEST request arguments continuation -> CLMREQUEST request
+    <$> mapM (resolveProviderDispatch context seen) arguments
+    <*> resolveProviderLambda context seen continuation
+  CLMRESUME value -> CLMRESUME <$> resolveProviderDispatch context seen value
+  CLMHANDLE bodyExpr handler -> CLMHANDLE
     <$> resolveProviderDispatch context seen bodyExpr
-    <*> pure effectName
-    <*> mapM (resolveNamedProviderExpr context seen) lets
-    <*> mapM (resolveNamedProviderExpr context seen) operations
+    <*> resolveProviderHandler context seen handler
+  CLMENSURE bodyExpr finalizer -> CLMENSURE
+    <$> resolveProviderDispatch context seen bodyExpr
+    <*> resolveProviderDispatch context seen finalizer
   _ -> pure expression
+
+-- Handler clauses and target providers are the remaining compatibility
+-- declarations whose bodies are stored as Surface lambdas. Preserve generic
+-- effect calls in those bodies as target-neutral requests. Same-name and
+-- parameterized operations require the exact typed Stage-R path; this adapter
+-- deliberately recovers only the unique non-parameterized case.
+compatibilityEffectRequest :: LowerContext -> Name -> Maybe EffectRequest
+compatibilityEffectRequest context sourceName = do
+  operationId <- case Map.lookup sourceName
+      (effectOps (lowerEnvironment context)) of
+    Just [single] -> Just single
+    _ -> Nothing
+  declaration <- Map.lookup (operationEffect operationId)
+    (effectDecls (lowerEnvironment context))
+  if Prelude.null (effectParameters declaration)
+    then do
+      operation <- case [candidate | candidate <- effectOperations declaration,
+                                    lamName candidate == operationName operationId] of
+        [single] -> Just single
+        _ -> Nothing
+      pure EffectRequest
+        { requestOperation = operationId
+        , requestRowLabel = defaultEffectLabel (operationEffect operationId)
+        , requestEffectType = Id (operationEffect operationId)
+        , requestResultType = lamType operation
+        , requestResumption = effectResumptionMode declaration
+        }
+    else Nothing
+  where
+    defaultEffectLabel [] = "effect"
+    defaultEffectLabel (first:rest) = lowerAscii first : rest
+    lowerAscii character
+      | character >= 'A' && character <= 'Z' =
+          toEnum (fromEnum character + fromEnum 'a' - fromEnum 'A')
+      | otherwise = character
 
 resolveProviderLambda :: LowerContext -> Set Name -> CLMLam -> LowerM CLMLam
 resolveProviderLambda context seen lambda = case lambda of
@@ -554,6 +714,25 @@ resolveProviderLambda context seen lambda = case lambda of
     resolveProviderDispatch context seen bodyExpr
   CLMLamCases binders alternatives -> CLMLamCases binders <$>
     mapM (resolveProviderDispatch context seen) alternatives
+
+resolveProviderHandler :: LowerContext -> Set Name -> CLMHandler -> LowerM CLMHandler
+resolveProviderHandler context seen handler = do
+  lets <- mapM (resolveNamedProviderExpr context seen) (clmHandlerLets handler)
+  operations <- mapM (\(operation, value) ->
+    (operation,) <$> resolveProviderDispatch context seen value)
+    (clmHandlerOperations handler)
+  returnClause <- case clmHandlerReturn handler of
+    Nothing -> pure Nothing
+    Just (binder, value) -> Just . (binder,) <$>
+      resolveProviderDispatch context seen value
+  finalizer <- mapM (resolveProviderDispatch context seen)
+    (clmHandlerFinally handler)
+  pure handler
+    { clmHandlerLets = lets
+    , clmHandlerOperations = operations
+    , clmHandlerReturn = returnClause
+    , clmHandlerFinally = finalizer
+    }
 
 resolveProviderCheck :: LowerContext -> Set Name -> CLMPatternCheck
                      -> LowerM CLMPatternCheck
@@ -624,13 +803,15 @@ resolveCompatibleInstanceKey env functionName typeNames tag =
 
 callTypeNames :: Maybe SemanticObligation -> [ElabArg] -> Expr -> [Name]
 callTypeNames maybeObligation arguments retTy =
-  let argumentTypes = mapMaybe (typeHeadName . elabBinderType . elabArgBinder) arguments
+  let argumentTypes = mapMaybe
+        (typeHeadName . computationValueType . elabBinderType . elabArgBinder)
+        arguments
       declaredTypes = maybe [] oblTypeArgs maybeObligation
       concreteDeclaredTypes = Prelude.filter isConcreteTypeName declaredTypes
       hasCompleteObligation = not (Prelude.null declaredTypes)
         && Prelude.length concreteDeclaredTypes == Prelude.length declaredTypes
       inferredBase = nub (argumentTypes ++ concreteDeclaredTypes)
-      inferredWithResult = case typeHeadName retTy of
+      inferredWithResult = case typeHeadName (computationValueType retTy) of
         Just resultType | resultType `Prelude.notElem` inferredBase ->
           inferredBase ++ [resultType]
         _ -> inferredBase
@@ -654,7 +835,7 @@ materializeCallEvidence context functionName arguments retTy =
               (argumentType argument)
           | (binder, argument) <- zip ordinaryBinders arguments
           ] ++ matchEvidenceTypeVariables typeVariables
-            (elabLamType callee) retTy)
+            (elabLamType callee) (computationValueType retTy))
         typeVariables = Prelude.concatMap
           (oblTypeArgs . elabEvidenceObligation) (elabLamEvidence callee)
         materialize evidenceItem =
@@ -706,8 +887,8 @@ materializeCallEvidence context functionName arguments retTy =
         argumentType argument =
           let expressionType = elabExprType context (elabArgExpr argument)
           in if expressionType == UNDEFINED
-              then elabBinderType (elabArgBinder argument)
-              else expressionType
+              then computationValueType (elabBinderType (elabArgBinder argument))
+              else computationValueType expressionType
 
 providerFunctionValue :: LowerContext -> Name -> Lambda -> LowerM CLMExpr
 providerFunctionValue context providerName provider = do
@@ -817,37 +998,266 @@ recordConstructor typeName env =
 lowerHandle :: LowerContext -> Set Name -> ElabExpr -> ElabExpr -> LowerM CLMExpr
 lowerHandle context scope bodyExpr handlerExpr = do
   loweredBody <- lowerExpr context scope bodyExpr
-  wrapHandlerCLM context loweredBody handlerExpr
+  wrapHandlerCLM context scope loweredBody handlerExpr
 
-wrapHandlerCLM :: LowerContext -> CLMExpr -> ElabExpr -> LowerM CLMExpr
-wrapHandlerCLM context loweredBody handlerExpr =
-  case elabHeadName handlerExpr >>= (\handlerName ->
-         (handlerName,) <$> Map.lookup handlerName (effectHandlers (lowerEnvironment context))) of
-    Just (_, (effectName, _, _, implementations)) -> do
-      let operationNames = case Map.lookup effectName (effectDecls (lowerEnvironment context)) of
-            Just (_, operations) -> Prelude.map lamName operations
+wrapHandlerCLM :: LowerContext -> Set Name -> CLMExpr -> ElabExpr -> LowerM CLMExpr
+wrapHandlerCLM context scope loweredBody handlerExpr =
+  case handlerInvocation handlerExpr >>= (\(handlerName, arguments) ->
+         (handlerName, arguments,) <$>
+           Map.lookup handlerName (effectHandlers (lowerEnvironment context))) of
+    Just (handlerName, handlerArguments, handlerInfo) -> do
+      handlerScopeName <- freshHandlerScopeName handlerName
+      loweredHandlerArguments <- mapM (lowerExpr context scope) handlerArguments
+      let declaredEffect = handlerEffectType handlerInfo
+          actualEffect = fromMaybe declaredEffect
+            (handlerEffectFromType (elabExprType context handlerExpr))
+          effectName = maybe "" id (effectTypeHead actualEffect)
+          implementations = handlerMembers handlerInfo
+          effectDeclaration = Map.lookup effectName
+            (effectDecls (lowerEnvironment context))
+      let operationNames = case effectDeclaration of
+            Just effectInfo -> Prelude.map lamName (effectOperations effectInfo)
             Nothing -> []
           operationLambdas =
             [lambda | Function lambda <- implementations,
                       lamName lambda `Prelude.elem` operationNames]
-          localLambdas =
-            [lambda | Function lambda <- implementations,
-                      lamName lambda `Prelude.notElem` operationNames,
-                      body lambda /= UNDEFINED]
-      operations <- mapM (lowerHandlerLambda context) operationLambdas
-      lets <- mapM (\lambda -> (lamName lambda,) <$>
-        inlineProvider context (lamName lambda) lambda []) localLambdas
-      pure (CLMHANDLE loweredBody effectName lets operations)
+          localMembers =
+            [member | member <- implementations, isHandlerLocal operationNames member]
+          returnClauses = [(binder, value) |
+            HandlerReturn binder value <- implementations]
+          finalizers = [value | HandlerFinally value <- implementations]
+          mode = maybe ResumptionAffine effectResumptionMode effectDeclaration
+          handlerBindings = runtimeVars (handlerParameters handlerInfo)
+            ++ [variable | Value variable _ <- localMembers]
+            ++ [Var (lamName helper) UNDEFINED UNDEFINED |
+                  Function helper <- localMembers]
+      operations <- mapM
+        (lowerHandlerLambda context actualEffect handlerBindings) operationLambdas
+      lets <- mapM (lowerLocalMember handlerBindings) localMembers
+      returnClause <- case returnClauses of
+        (binder, value):_ -> do
+          lowered <- lowerHandlerSurfaceBody context
+            (handlerBindings ++ [binder]) value
+          pure (Just (name binder, lowered))
+        [] -> pure Nothing
+      finalizer <- case finalizers of
+        value:_ -> Just <$>
+          lowerHandlerSurfaceBody context handlerBindings value
+        [] -> pure Nothing
+      let bindingRenames = Map.fromList
+            [(name binding, CLMID (handlerScopeName ++ name binding)) |
+              binding <- handlerBindings]
+          renamedBinding binding = case Map.lookup (name binding) bindingRenames of
+            Just (CLMID renamed) -> renamed
+            _ -> name binding
+          renameValue = simultBetaReduce bindingRenames
+          renameReturn (binderName, value) =
+            (binderName, simultBetaReduce
+              (Map.delete binderName bindingRenames) value)
+          handler = CLMHandler
+            { clmHandlerName = handlerName
+            , clmHandlerEffect = actualEffect
+            , clmHandlerMode = mode
+            , clmHandlerLets = Prelude.map
+                (\(bindingName, value) ->
+                  (renameSourceName bindingName bindingRenames, renameValue value)) lets
+            , clmHandlerOperations = Prelude.map
+                (\(operation, value) -> (operation, renameValue value)) operations
+            , clmHandlerReturn = renameReturn <$> returnClause
+            , clmHandlerFinally = renameValue <$> finalizer
+            }
+          handled = CLMHANDLE loweredBody handler
+          runtimeParameters = runtimeVars (handlerParameters handlerInfo)
+          parameterVars = [(renamedBinding parameter,
+            typeToCLM (lowerEnvironment context) (typ parameter)) |
+              parameter <- runtimeParameters]
+      pure $ if Prelude.null parameterVars
+        then handled
+        else CLMAPP (CLMLAM (CLMLam parameterVars handled)) loweredHandlerArguments
     Nothing -> pure loweredBody
+  where
+    isHandlerLocal operationNames (Function helper) =
+      lamName helper `Prelude.notElem` operationNames && body helper /= UNDEFINED
+    isHandlerLocal _ Value{} = True
+    isHandlerLocal _ _ = False
 
-lowerHandlerLambda :: LowerContext -> Lambda -> LowerM (Name, CLMExpr)
-lowerHandlerLambda context lambda = do
+    lowerLocalMember handlerBindings (Function helper) =
+      (lamName helper,) <$> inlineProvider context (lamName helper)
+        (specializeCompatibilityLambdaWithBindings context handlerBindings helper) []
+    lowerLocalMember handlerBindings (Value variable value) =
+      (name variable,) <$>
+        lowerHandlerSurfaceBody context handlerBindings value
+    lowerLocalMember _ _ = pure ("#$invalid_handler_local", CLMEMPTY)
+
+    renameSourceName sourceName renames = case Map.lookup sourceName renames of
+      Just (CLMID renamed) -> renamed
+      _ -> sourceName
+
+freshHandlerScopeName :: Name -> LowerM Name
+freshHandlerScopeName handlerName = do
+  state <- get
+  let serial = lowerHandlerScopes state
+  modify (\current -> current { lowerHandlerScopes = serial + 1 })
+  pure ("#$handler_scope_" ++ show serial ++ "_" ++ handlerName ++ "_")
+
+lowerHandlerLambda :: LowerContext -> Expr -> [Var] -> Lambda
+                   -> LowerM (EffectOperationId, CLMExpr)
+lowerHandlerLambda context actualEffect handlerBindings lambda = do
   modify (\state -> state
     { lowerProviderAdapters = ProviderAdapterUse (lamName lambda) (lamSrcInfo lambda)
         : lowerProviderAdapters state })
-  pure (lamName lambda, if body lambda == Intrinsic || body lambda == UNDEFINED
-    then CLMPRIMCALL
-    else CLMLAM (lambdaToCLMLambda (lowerEnvironment context) lambda))
+  let effectName = fromMaybe "" (effectTypeHead actualEffect)
+      inheritedLambda = inheritHandlerSignature context actualEffect lambda
+      resolvedLambda = specializeCompatibilityLambdaWithBindings
+        context handlerBindings inheritedLambda
+      lowered
+        | body lambda == Intrinsic || body lambda == UNDEFINED = CLMPRIMCALL
+        | otherwise = CLMLAM
+            (lambdaToCLMLambda (lowerEnvironment context) resolvedLambda)
+  resolved <- resolveProviderDispatch context Set.empty lowered
+  pure (EffectOperationId effectName (lamName lambda), markResumeCalls resolved)
+
+specializeCompatibilityLambda :: LowerContext -> Lambda -> Lambda
+specializeCompatibilityLambda context =
+  specializeCompatibilityLambdaWithBindings context []
+
+specializeCompatibilityLambdaWithBindings :: LowerContext -> [Var] -> Lambda -> Lambda
+specializeCompatibilityLambdaWithBindings context ambientBindings lambda =
+  let typeEnvironment = Map.fromList
+        [(name parameter, typeName) |
+          parameter <- runtimeVars (ambientBindings ++ params lambda),
+          Just typeName <- [typeHeadName (typ parameter)]]
+      typedResume expression = case expression of
+        App (Id "resume") arguments
+          | lamType lambda /= UNDEFINED ->
+              Typed (App (Id "resume") arguments) (lamType lambda)
+        other -> other
+      annotatedBody = traverseExpr typedResume (body lambda)
+      resolvedBody = resolveImplicitCalls False MonoFull
+        (lowerEnvironment context)
+        (lowerTargetInstances context)
+        (lowerHandlerOps context)
+        typeEnvironment
+        (typeHeadName (lamType lambda))
+        annotatedBody
+  in lambda { body = resolvedBody }
+
+canonicalTargetProvider
+  :: LowerContext
+  -> Name
+  -> Lambda
+  -> CLMExpr
+  -> Maybe (Name, Lambda, [CLMExpr])
+canonicalTargetProvider context providerKey canonical expression = do
+  (_method, typeNames, keyTag) <- parseInstanceKey providerKey
+  (calledMethod, arguments) <- case expression of
+    CLMIAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
+    CLMAPP (CLMID methodName) callArguments -> Just (methodName, callArguments)
+    CLMPAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
+    CLMTYPED inner _ -> case inner of
+      CLMIAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
+      CLMAPP (CLMID methodName) callArguments -> Just (methodName, callArguments)
+      CLMPAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
+      _ -> Nothing
+    _ -> Nothing
+  let requirementTag = case [tag | NamedRef _ tag <- lamRequires canonical] of
+        tag:_ -> Just tag
+        [] -> keyTag
+      targetKey = mkInstanceKey calledMethod typeNames requirementTag
+  provider <- Map.lookup targetKey (lowerTargetInstances context)
+  pure (targetKey, provider, arguments)
+
+-- Compatibility declarations predate Stage-R evidence arguments. Erase the
+-- canonical requirement binder only while discovering the target operation;
+-- the requirement tag still selects the exact provider below.
+directCanonicalTarget
+  :: LowerContext
+  -> Name
+  -> Lambda
+  -> [CLMExpr]
+  -> Maybe (Name, Lambda, [CLMExpr])
+directCanonicalTarget context providerKey canonical arguments =
+  let specialized = specializeCompatibilityLambda context canonical
+      compatibilityLambda = specialized { lamRequires = [] }
+      -- Stage-R materializes one leading evidence tuple per `requires`
+      -- constraint. The compatibility Surface lambda has no corresponding
+      -- ordinary parameter once those constraints are erased, so do not feed
+      -- evidence into its value binders while discovering the target method.
+      valueArity = Prelude.length (runtimeVars (params compatibilityLambda))
+      suppliedEvidence = min (Prelude.length (lamRequires canonical))
+        (max 0 (Prelude.length arguments - valueArity))
+      valueArguments = Prelude.drop suppliedEvidence arguments
+      applied = applyCLMLam
+        (lambdaToCLMLambda (lowerEnvironment context) compatibilityLambda)
+        valueArguments
+  in canonicalTargetProvider context providerKey canonical applied
+
+inheritHandlerSignature :: LowerContext -> Expr -> Lambda -> Lambda
+inheritHandlerSignature context actualEffect implementation =
+  case Map.lookup effectName (effectDecls (lowerEnvironment context)) >>= findOperation of
+    Nothing -> implementation
+    Just declaration -> implementation
+      { params = mergeParameters
+          (params implementation) (Prelude.map substituteVar (params declaration))
+      , lamType = if lamType implementation == UNDEFINED
+          then substitute (lamType declaration)
+          else lamType implementation
+      }
+  where
+    effectName = fromMaybe "" (effectTypeHead actualEffect)
+    effectArguments = case actualEffect of
+      App (Id _) arguments -> arguments
+      _ -> []
+    effectParameters' = maybe [] effectParameters
+      (Map.lookup effectName (effectDecls (lowerEnvironment context)))
+    substitutions = Prelude.zip (Prelude.map name effectParameters') effectArguments
+    substitute value = Prelude.foldl
+      (\current (binder, argument) -> substTyVar binder argument current)
+      value substitutions
+    substituteVar parameter = parameter { typ = substitute (typ parameter) }
+    findOperation declaration = find
+      ((== lamName implementation) . lamName) (effectOperations declaration)
+    mergeParameters [] expected = expected
+    mergeParameters actual [] = actual
+    mergeParameters (actual:rest) (expected:expectedRest) =
+      let merged = if typ actual == UNDEFINED
+            then actual { typ = typ expected }
+            else actual
+      in merged : mergeParameters rest expectedRest
+
+lowerHandlerSurfaceBody :: LowerContext -> [Var] -> Expr -> LowerM CLMExpr
+lowerHandlerSurfaceBody context parameters expression = do
+  let synthetic = mkLambda "#$handler_clause" parameters expression UNDEFINED
+      specialized = specializeCompatibilityLambda context synthetic
+      lowered = case lambdaToCLMLambda (lowerEnvironment context) specialized of
+        CLMLam _ value -> markResumeCalls value
+        CLMLamCases _ alternatives -> markResumeCalls
+          (CLMAPP (CLMLAM (CLMLamCases [] alternatives)) [])
+  resolveProviderDispatch context Set.empty lowered
+
+markResumeCalls :: CLMExpr -> CLMExpr
+markResumeCalls = traverseCLMExpr mark
+  where
+    mark (CLMAPP (CLMID "resume") [value]) = CLMRESUME value
+    mark (CLMIAP (CLMID "resume") [value]) = CLMRESUME value
+    mark expression = expression
+
+handlerInvocation :: ElabExpr -> Maybe (Name, [ElabExpr])
+handlerInvocation expression = case expression of
+  EAnn inner _ -> handlerInvocation inner
+  EGlobal ref -> Just (elabRefName ref, [])
+  EVar ref -> Just (elabRefName ref, [])
+  ECall _ _ _ headExpr arguments _ _ -> do
+    handlerName <- elabHeadName headExpr
+    pure (handlerName, Prelude.map elabArgExpr arguments)
+  _ -> Nothing
+
+handlerEffectFromType :: Expr -> Maybe Expr
+handlerEffectFromType (App (Id "__EffectHandler") [effectType]) = Just effectType
+handlerEffectFromType (EffType _ valueType) = handlerEffectFromType valueType
+handlerEffectFromType (Typed _ valueType) = handlerEffectFromType valueType
+handlerEffectFromType (LevelConstrained _ valueType) = handlerEffectFromType valueType
+handlerEffectFromType _ = Nothing
 
 lowerActionBlock :: LowerContext -> Set Name -> [ElabActionStmt] -> LowerM CLMExpr
 lowerActionBlock context scope statements = case statements of
@@ -858,18 +1268,21 @@ lowerActionBlock context scope statements = case statements of
   EActionBind binderName expression : rest -> do
     first <- lowerExpr context scope expression
     let binder = syntheticBinder binderName
+          (computationValueType (elabExprType context expression))
     continuation <- lowerNestedLambda context scope [binder]
       (EActionBlock rest UNDEFINED)
     pure (CLMIAP (CLMID "effectBind") [first, CLMLAM continuation])
   EActionLet binderName expression : rest -> do
     first <- lowerExpr context scope expression
     let binder = syntheticBinder binderName
+          (computationValueType (elabExprType context expression))
     continuation <- lowerNestedLambda context scope [binder]
       (EActionBlock rest UNDEFINED)
     pure (CLMAPP (CLMLAM continuation) [first])
   EActionExpr expression : rest -> do
     first <- lowerExpr context scope expression
     let binder = syntheticBinder "_"
+          (computationValueType (elabExprType context expression))
     continuation <- lowerNestedLambda context scope [binder]
       (EActionBlock rest UNDEFINED)
     pure (CLMIAP (CLMID "effectSeq") [first, CLMLAM continuation])
@@ -886,7 +1299,7 @@ lowerOverrideCall context scope headExpr overrides arguments layout retTy = do
   where
     wrap (_, handlerExpr) accumulated = do
       bodyExpr <- accumulated
-      wrapHandlerCLM context bodyExpr handlerExpr
+      wrapHandlerCLM context scope bodyExpr handlerExpr
 
 lowerDowncast :: LowerContext -> [ElabArg] -> [CLMExpr] -> LowerM CLMExpr
 lowerDowncast context sourceArguments loweredArguments = pure $
@@ -915,7 +1328,8 @@ elabExprType :: LowerContext -> ElabExpr -> Expr
 elabExprType context expression = case expression of
   EAnn _ ty -> ty
   EVar ref -> fromMaybe UNDEFINED (Map.lookup (elabRefName ref) (lowerBinderTypes context))
-  EGlobal ref -> globalType (elabRefName ref)
+  EGlobal ref -> fromMaybe (globalType (elabRefName ref))
+    (Map.lookup (elabRefName ref) (lowerBinderTypes context))
   EProject _ _ ty -> ty
   EIf _ _ _ ty -> ty
   ECase _ ty -> ty
@@ -985,6 +1399,16 @@ typeHeadName typeExpr = case typeExpr of
   LevelConstrained _ ty -> typeHeadName ty
   _ -> Nothing
 
+-- Effects belong to evaluation, not to the carrier selected for structure
+-- evidence. A call such as @read() + 1@ therefore dispatches Num/Eq for Int,
+-- while preserving the read effect on the enclosing computation.
+computationValueType :: Expr -> Expr
+computationValueType typeExpr = case typeExpr of
+  EffType _ valueType -> computationValueType valueType
+  Typed _ ty -> computationValueType ty
+  LevelConstrained _ ty -> computationValueType ty
+  _ -> typeExpr
+
 runtimeArity :: LowerContext -> Name -> Maybe Int
 runtimeArity context functionName =
   case lookupStageRLambda context functionName of
@@ -1033,10 +1457,10 @@ orElse :: Maybe a -> Maybe a -> Maybe a
 orElse (Just value) _ = Just value
 orElse Nothing fallback = fallback
 
-syntheticBinder :: Name -> ElabBinder
-syntheticBinder binderName = ElabBinder
+syntheticBinder :: Name -> Expr -> ElabBinder
+syntheticBinder binderName binderType = ElabBinder
   (obligationSemanticId binderName "action" Nothing [])
-  binderName UNDEFINED defaultExplicitBinderInfo
+  binderName binderType defaultExplicitBinderInfo
   (rootOrigin SourceInteractive)
 
 -- | Apply a specialization signature to an already checked Stage-R body.
@@ -1092,6 +1516,10 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
       substKind kind = case kind of
         SemanticCall obligation -> SemanticCall (substObligation obligation)
         HandlerCall obligation -> HandlerCall (substObligation obligation)
+        EffectCall request -> EffectCall request
+          { requestEffectType = substType (requestEffectType request)
+          , requestResultType = substType (requestResultType request)
+          }
         EvidenceCall witness -> EvidenceCall (substWitness witness)
         EvidenceFailureCall failure -> EvidenceFailureCall (failure
           { evidenceFailureObligation =

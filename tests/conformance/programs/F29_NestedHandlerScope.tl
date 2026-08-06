@@ -32,9 +32,9 @@ function f29_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f29_assert("nearest lexical handler wins",
-        handle (handle f29_step(1) with F29AddTen) with F29AddOne == 11);
+        (handle (handle f29_step(1) with F29AddTen) with F29AddOne) == 11);
     f29_assert("outer handler is restored",
-        handle f29_scoped() with F29AddOne == 12);
+        (handle f29_scoped() with F29AddOne) == 12);
     f29_assert("resume reinstalls handler deeply",
-        handle f29_twice() with F29AddOne == 3);
+        (handle f29_twice() with F29AddOne) == 3);
 };

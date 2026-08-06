@@ -14,12 +14,12 @@ function f07_transaction(cell:TVar(Int)) : Int =
         let ignored = writeTVar(tx, cell, changed) in
         changed);
 
-function f07_assert(name:String, condition:Bool) : Unit = action {
+function f07_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     f07_assert("structured task scope", f07_parallel() == 42);
 };

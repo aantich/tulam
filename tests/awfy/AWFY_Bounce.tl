@@ -6,7 +6,8 @@ import Harness;
 // 100 balls bouncing in a 500x500 space, counting boundary collisions.
 // Uses flat MutArray(Int) for ball state: 4 ints per ball (x, y, xVel, yVel).
 
-function initBalls(balls:MutArray(Int), i:Int, n:Int, seed:Ref(Int)) : Unit =
+function initBalls(balls:MutArray(Int), i:Int, n:Int, seed:Ref(Int))
+    : Eff { mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let {
@@ -44,7 +45,8 @@ function bounceWallHit(pos:Int, limit:Int) : Bool =
 
 function abs(x:Int) : Int = if x < 0 then 0 - x else x;
 
-function bounceBall(balls:MutArray(Int), idx:Int) : Int =
+function bounceBall(balls:MutArray(Int), idx:Int)
+    : Eff { mutableArray:MutableArray(Int) } Int =
     let {
         base = idx * 4;
         x = mutRead(balls, base);
@@ -67,19 +69,22 @@ function bounceBall(balls:MutArray(Int), idx:Int) : Int =
         u4 = mutWrite(balls, base + 3, nyv);
     } in bounced;
 
-function bounceBalls(balls:MutArray(Int), i:Int, n:Int, bounceCount:Ref(Int)) : Unit =
+function bounceBalls(balls:MutArray(Int), i:Int, n:Int, bounceCount:Ref(Int))
+    : Eff { mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let { b = bounceBall(balls, i); u = modifyRef(bounceCount, fn(c) = c + b) } in
         bounceBalls(balls, i + 1, n, bounceCount);
 
-function simulate(balls:MutArray(Int), step:Int, steps:Int, n:Int, bounceCount:Ref(Int)) : Int =
+function simulate(balls:MutArray(Int), step:Int, steps:Int, n:Int, bounceCount:Ref(Int))
+    : Eff { mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Int =
     if step >= steps then readRef(bounceCount)
     else
         let u = bounceBalls(balls, 0, n, bounceCount) in
         simulate(balls, step + 1, steps, n, bounceCount);
 
-function benchBounce() : Int =
+function benchBounce()
+    : Eff { mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Int =
     let {
         n = 100;
         steps = 50;
@@ -90,11 +95,14 @@ function benchBounce() : Int =
     } in
     simulate(balls, 0, steps, n, bounceCount);
 
-function verifyBounce() : Bool =
+function verifyBounce()
+    : Eff { mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Bool =
     let result = benchBounce() in
-    result > 0;
+    result == 1331;
 
-function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
+function benchIter(name:String, n:Int, i:Int, total:Ref(Int))
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let {
@@ -102,13 +110,15 @@ function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
             result = benchBounce();
             end = clockNanos();
             elapsed = div(end - start, 1000);
-            ok = result > 0;
+            ok = result == 1331;
             u1 = if ok then Unit else putStrLn("ERROR: verification failed");
             u2 = benchOnce(name, result, elapsed, i);
             u3 = modifyRef(total, fn(t) = t + elapsed)
         } in benchIter(name, n, i + 1, total);
 
-function main() : Unit =
+function main()
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Unit =
     let {
         u1 = putStrLn("Starting Bounce benchmark ...");
         total = newRef(0);

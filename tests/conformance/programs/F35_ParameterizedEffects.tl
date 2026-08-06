@@ -21,10 +21,10 @@ function f35_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f35_assert("parameterized Int effect",
-        handle f35_read_int() with F35Constant(42) == 42);
+        (handle f35_read_int() with F35Constant(42)) == 42);
     f35_assert("parameterized String effect",
-        handle f35_read_string() with F35Constant("typed") == "typed");
+        (handle f35_read_string() with F35Constant("typed")) == "typed");
     f35_assert("nearest parameterized installation",
-        handle (handle f35_read_int() with F35Constant(42))
-            with F35Constant(0) == 42);
+        (handle (handle f35_read_int() with F35Constant(42))
+            with F35Constant(0)) == 42);
 };

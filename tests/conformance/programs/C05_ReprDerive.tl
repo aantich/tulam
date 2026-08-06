@@ -14,13 +14,13 @@ repr C05Digit as Int default where {
     invariant(encoded:Int) = encoded >= 0
 };
 
-function c05_assert(name:String, condition:Bool) : Unit = action {
+function c05_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     c05_assert("derived equality", C05One == C05One);
     c05_assert("derived inequality", C05One != C05Two);
     c05_assert("derived show", show(C05Two) == "C05Two");

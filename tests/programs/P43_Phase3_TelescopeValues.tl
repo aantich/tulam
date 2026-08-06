@@ -1,12 +1,12 @@
 /// Phase 3 source acceptance: flat finite tuple values and labelled telescopes.
 
-function p43_assert_int(name:String, actual:Int, expected:Int) : Unit = action {
+function p43_assert_int(name:String, actual:Int, expected:Int) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function p43_assert_str(name:String, actual:String, expected:String) : Unit = action {
+function p43_assert_str(name:String, actual:String, expected:String) : Eff { console:Console } Unit = action {
     if actual == expected
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -38,7 +38,7 @@ function p43_sum(tuple:(x:Int) * (y:Int) * (z:Int)) : Int =
 function p43_sum_reordered(tuple:(z:Int) * (x:Int) * (y:Int)) : Int =
     tuple.z + tuple.x + tuple.y;
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 3 Telescope Values ===");
     p43_assert_int("anonymous flat arity", p43_accept_anonymous({1, "two", True}), 3);
     p43_assert_int("first labelled projection", p43_number(p43_make_named()), 42);

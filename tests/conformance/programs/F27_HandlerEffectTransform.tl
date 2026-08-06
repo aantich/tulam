@@ -24,7 +24,7 @@ handler F27AbortRead : F27Read = {
 };
 
 handler F27SilentTrace : F27Trace = {
-    function f27_trace(message:String) = Unit
+    function f27_trace(message:String) = resume(Unit)
 };
 
 function f27_program() : Eff { read:F27Read } Int = f27_read();
@@ -44,7 +44,7 @@ function f27_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f27_assert("handler effect transformation",
-        handle f27_traced() with F27SilentTrace == 41);
+        (handle f27_traced() with F27SilentTrace) == 41);
     f27_assert("abortive handler retains introduced effect",
-        handle f27_aborted() with F27SilentTrace == 42);
+        (handle f27_aborted() with F27SilentTrace) == 42);
 };

@@ -378,6 +378,14 @@ Handlers are deep by default: resumed computation remains under the handler.
 The continuation is represented explicitly in typed core and is available in a
 handler clause as an ordinary scoped `resume` binding.
 
+A handler has an identity-by-default normal-return arm and may transform the
+handled result type explicitly. It may also own a deep finalizer. The finalizer
+is part of the dynamic handler scope, contributes its effects to the residual
+row, and runs once on every language-observable unwind. Catastrophic target
+loss that the runtime cannot observe is outside this guarantee. Resource-bearing
+finalized scopes remain affine unless their resource contract supplies explicit
+duplication evidence.
+
 Resumption usage is qualified:
 
 | Qualifier | Continuation use |
@@ -410,7 +418,11 @@ that target `t` can implement effect `e`. Placement checks the relationship but
 does not rewrite effects into capabilities or capabilities into effects.
 
 Target-specific handlers must satisfy the same operation types and resumption
-contract as the canonical effect declaration.
+contract as the canonical effect declaration. They must also preserve normal
+return transformation, deep finalization, residual effects, and observable
+unwind behavior. A provider may map these semantics to native exceptions,
+tasks/promises, direct calls, CPS, or runtime frames, but that representation is
+not part of the surface language or semantic effect identity.
 
 ## 9. Classes and Nominal Subtyping
 

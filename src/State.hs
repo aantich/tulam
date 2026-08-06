@@ -21,6 +21,7 @@ import CLM
 import qualified ElabMetadata as EM
 import ElabMetadata (BinderInfo, BinderInfo(..), isSemanticRole)
 import ElabCore (ElabLambda)
+import EffectCore
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
 import qualified Data.List
@@ -137,6 +138,17 @@ data ModuleEnv = ModuleEnv {
     loadedModules  :: HashMap String ModuleEnv            -- loaded sub-modules
 } deriving Show
 
+instance Binary ModuleEnv where
+    put menv = do
+        Bin.put (moduleName menv)
+        Bin.put (publicNames menv)
+        Bin.put (privateNames menv)
+        Bin.put (moduleImports menv)
+        Bin.put (moduleExports menv)
+        Bin.put (Map.toList (loadedModules menv))
+    get = ModuleEnv <$> Bin.get <*> Bin.get <*> Bin.get <*> Bin.get <*> Bin.get
+                    <*> (Map.fromList <$> Bin.get)
+
 emptyModuleEnv :: ModuleEnv
 emptyModuleEnv = ModuleEnv {
     moduleName    = [],
@@ -153,7 +165,12 @@ allEnvNames env = Set.unions
     [ Set.fromList (Map.keys (types env))
     , Set.fromList (Map.keys (constructors env))
     , Set.fromList (Map.keys (topLambdas env))
+    , Set.fromList (Map.keys (topBindings env))
     , Set.fromList (Map.keys (instanceLambdas env))
+    , Set.fromList (Map.keys (effectDecls env))
+    , Set.fromList (Map.keys (effectHandlers env))
+    , Set.fromList (Map.keys (effectOps env))
+    , Set.fromList (Map.keys (classDecls env))
     ]
 
 -- | Remove names from the environment (for visibility enforcement)
@@ -171,6 +188,14 @@ removeNames names env = env
     , evidenceDecls = Map.filterWithKey
         (\k _ -> not (instanceKeyMatches k names)) (evidenceDecls env)
     , lawDecls = Map.filterWithKey (\k _ -> not (Set.member k names)) (lawDecls env)
+    , effectDecls = Map.filterWithKey (\k _ -> not (Set.member k names)) (effectDecls env)
+    , effectHandlers = Map.filterWithKey (\k _ -> not (Set.member k names)) (effectHandlers env)
+    , effectOps = Map.filterWithKey (\k _ -> not (Set.member k names)) (effectOps env)
+    , defaultHandlers = Map.filterWithKey
+        (\effectName handlerName -> not (Set.member effectName names)
+          && not (Set.member handlerName names))
+        (defaultHandlers env)
+    , classDecls = Map.filterWithKey (\k _ -> not (Set.member k names)) (classDecls env)
     }
 
 -- | Slice environment to keep only the given names (inverse of removeNames).
@@ -260,7 +285,8 @@ mergeEnvironment base overlay = Environment
     , reprMap = Map.unionWith (uniqueOn reprEvidenceId) (reprMap overlay) (reprMap base)
     , effectDecls = Map.union (effectDecls overlay) (effectDecls base)
     , effectHandlers = Map.union (effectHandlers overlay) (effectHandlers base)
-    , effectOps = Map.union (effectOps overlay) (effectOps base)
+    , effectOps = Map.unionWith (\left right -> Data.List.nub (left ++ right))
+        (effectOps overlay) (effectOps base)
     , defaultHandlers = Map.union (defaultHandlers overlay) (defaultHandlers base)
     , classDecls = Map.union (classDecls overlay) (classDecls base)
     , classTagCounter = max (classTagCounter overlay) (classTagCounter base)
@@ -292,6 +318,24 @@ data ClassMeta = ClassMeta {
 } deriving (Show, Eq, Generic)
 
 -- structure keeping our current environment
+data EffectDeclInfo = EffectDeclInfo
+  { effectParameters :: [Var]
+  , effectRequirements :: [Expr]
+  , effectOperations :: [Lambda]
+  , effectResumptionMode :: ResumptionMode
+  } deriving (Show, Generic)
+
+instance Binary EffectDeclInfo
+
+data HandlerDeclInfo = HandlerDeclInfo
+  { handlerEffectType :: Expr
+  , handlerIsDefault :: Bool
+  , handlerParameters :: [Var]
+  , handlerMembers :: [Expr]
+  } deriving (Show, Generic)
+
+instance Binary HandlerDeclInfo
+
 data Environment = Environment {
     -- Map that keeps all our TypeReps in the current environment
     types        :: NameMap Expr,
@@ -331,12 +375,12 @@ data Environment = Environment {
     structInheritance :: NameMap [(Name, Maybe Name)],
     -- representation evidence by semantic user type
     reprMap :: NameMap [ReprEvidence],
-    -- effect declarations: effect name -> (params, operations)
-    effectDecls :: NameMap ([Var], [Lambda]),
-    -- effect handlers: handler name -> (effect name, isDefault, params, implementations)
-    effectHandlers :: NameMap (Name, Bool, [Var], [Expr]),
-    -- Reverse map: operation name -> effect name (e.g., "putStrLn" -> "Console")
-    effectOps :: NameMap Name,
+    -- Canonical effect declarations and handler contracts.
+    effectDecls :: NameMap EffectDeclInfo,
+    effectHandlers :: NameMap HandlerDeclInfo,
+    -- Reverse map retains every owner. Same-name operations never overwrite
+    -- one another; source resolution must choose one stable identity.
+    effectOps :: NameMap [EffectOperationId],
     -- Default handler for each effect: effect name -> handler name
     defaultHandlers :: NameMap Name,
     -- Class hierarchy
@@ -601,6 +645,23 @@ data OptFlags = OptFlags {
 defaultOptFlags :: OptFlags
 defaultOptFlags = OptFlags True True True True True True
 
+-- | Whether a backend may contract a floating multiply followed by an add.
+-- This is intentionally narrower than a general fast-math switch: neither
+-- mode permits reassociation or relaxed NaN/infinity behavior.
+data FPContractMode
+    = FPContractOff
+    | FPContractFast
+    deriving (Show, Eq)
+
+fpContractModeName :: FPContractMode -> String
+fpContractModeName FPContractOff = "off"
+fpContractModeName FPContractFast = "fast"
+
+parseFPContractMode :: String -> Maybe FPContractMode
+parseFPContractMode "off" = Just FPContractOff
+parseFPContractMode "fast" = Just FPContractFast
+parseFPContractMode _ = Nothing
+
 defaultFlags :: CurrentFlags
 defaultFlags = CurrentFlags
     { strict = False
@@ -634,6 +695,7 @@ defaultFlags = CurrentFlags
     , remarkLevel = RemarksOff
     , maxErrors = 100
     , aggregateSARIF = False
+    , fpContractMode = FPContractOff
     }
 
 -- | Compiler output verbosity levels (ordered: Silent < Errors < ... < Verbose)
@@ -700,6 +762,7 @@ data CurrentFlags = CurrentFlags {
   , remarkLevel :: RemarkLevel -- optimization and missed-optimization feedback
   , maxErrors :: Int -- maximum errors rendered per flush (0 means unlimited)
   , aggregateSARIF :: Bool -- defer SARIF records for one valid batch document
+  , fpContractMode :: FPContractMode -- implicit floating multiply-add contraction policy
 } deriving Show
 
 -- Safety limits for evaluation
@@ -966,8 +1029,10 @@ traverseExprM f (RecordPattern nm fields) = RecordPattern nm <$> mapM (\(n,e) ->
 -- Fixity declarations (leaf node)
 traverseExprM _ e@(FixityDecl _ _ _) = pure e
 -- Effect system nodes
-traverseExprM _ e@(EffectDecl _ _ _) = pure e
+traverseExprM _ e@(EffectDecl _ _ _ _) = pure e
 traverseExprM _ e@(HandlerDecl _ _ _ _ _) = pure e
+traverseExprM f (HandlerReturn binder ex) = HandlerReturn binder <$> f ex
+traverseExprM f (HandlerFinally ex) = HandlerFinally <$> f ex
 traverseExprM f (OverrideApp func overrides args) =
     OverrideApp <$> f func <*> mapM (\(mn, e) -> (,) mn <$> f e) overrides <*> mapM f args
 traverseExprM f (HandleWith e h) = HandleWith <$> f e <*> f h
@@ -1598,7 +1663,7 @@ verboseLog msg = do
 -- Pure variant for use outside IntState (e.g. in monomorphizer).
 debugLogPure :: CurrentFlags -> String -> IO ()
 debugLogPure flags msg =
-    when (debugTrace flags) $ hPutStrLn stderr $
+    when (debugTrace flags || verbosity flags >= Trace) $ hPutStrLn stderr $
       renderDiagnostic (diagnosticRenderOptions flags) Nothing $
         mkDiagnostic "TLC-DEBUG-0001" stageInternal SeverityDebug InternalDiagnostic
           SourceInteractive "compiler debug trace" msg

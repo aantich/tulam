@@ -17,13 +17,13 @@ class C15Item(code:Int) implements C15Named(C15Item) = {
 function c15_apply(operation:(Int * Bool) -> Int,
                    pair:Int * Bool) : Int = operation(pair);
 
-function c15_assert(name:String, condition:Bool) : Unit = action {
+function c15_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     c15_assert("literal composition", concat("answer:", show(42)) == "answer:42");
     c15_assert("type precedence", c15_apply(fn(pair:Int * Bool) : Int = pair.0, {7, True}) == 7);
     c15_assert("field spread", C15Point3(2, 3, 4).x == 2);

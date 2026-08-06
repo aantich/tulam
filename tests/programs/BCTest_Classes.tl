@@ -1,13 +1,15 @@
 /// Cross-backend class construction, inheritance, and dispatch tests.
 
-function class_assert_int(name:String, actual:Int, expected:Int) : Unit =
+function class_assert_int(name:String, actual:Int, expected:Int)
+    : Eff { console:Console } Unit =
     action {
         if actual == expected
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", show(actual))))
         else putStrLn(concat(concat(concat(concat("  FAIL: ", name), " expected "), show(expected)), concat(" got ", show(actual))));
     };
 
-function class_assert_str(name:String, actual:String, expected:String) : Unit =
+function class_assert_str(name:String, actual:String, expected:String)
+    : Eff { console:Console } Unit =
     action {
         if actual == expected
         then putStrLn(concat(concat("  PASS: ", name), concat(" = ", actual)))
@@ -46,7 +48,7 @@ function downcast_breed(m:Maybe(TestDog)) : String = match
     | Just(dog) -> dog.breed
     | Nothing -> "not a dog";
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Class Backend Tests ===");
     class_assert_str("base field", TestAnimal.new("Rex", 5).name, "Rex");
     class_assert_int("base int field", TestAnimal.new("Rex", 5).age, 5);

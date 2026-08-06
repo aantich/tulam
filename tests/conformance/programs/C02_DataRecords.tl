@@ -1,6 +1,6 @@
 /// ADTs, products, field spread, named construction, update, and GADTs.
 
-function c02_assert(name:String, condition:Bool) : Unit = action {
+function c02_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -31,7 +31,7 @@ function c02_vec_size(vector:C02Vec(a, n)) : Int = match vector
     | C02VNil -> 0
     | C02VCons * head * tail -> 1 + c02_vec_size(tail);
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     c02_assert("enumeration", c02_color_code(C02Green) == 2);
     c02_assert("sum field", c02_maybe_value(C02Just(9)) == 9);
     c02_assert("implicit constructor", C02Point(3, 4).x == 3);

@@ -72,6 +72,11 @@ def parse_args() -> argparse.Namespace:
         action="store_true",
         help=argparse.SUPPRESS,
     )
+    parser.add_argument(
+        "--focused-phase-programs",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--no-build", action="store_true", help="do not run stack build")
     parser.add_argument("--tulam-bin", type=Path, help="use an existing compiler binary")
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
@@ -79,8 +84,8 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--jobs",
         type=int,
-        default=min(2, os.cpu_count() or 1),
-        help="parallel compiler jobs (default: up to 2)",
+        default=min(8, os.cpu_count() or 1),
+        help="parallel compiler jobs (default: up to 8)",
     )
     return parser.parse_args()
 
@@ -127,6 +132,18 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
             gap = case["knownGap"]
             if not gap.get("observedStage") or not gap.get("observedPattern"):
                 raise ValueError(f"xfail case lacks an observed stage/diagnostic pin: {case['id']}")
+        output_sequence = case.get("outputSequence", [])
+        if (not isinstance(output_sequence, list)
+                or any(not isinstance(pattern, str) or not pattern
+                       for pattern in output_sequence)):
+            raise ValueError(f"invalid output sequence for {case['id']}")
+        for pattern in output_sequence:
+            try:
+                re.compile(pattern)
+            except re.error as error:
+                raise ValueError(
+                    f"invalid output regex for {case['id']}: {error}"
+                ) from error
         for feature_id in case["features"]:
             if feature_id not in features:
                 raise ValueError(f"unknown feature {feature_id} in {case['id']}")
@@ -135,8 +152,15 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
 
     focused_cases = [case for case in cases if "focusedPhase" in case]
     focused_phases = {case["focusedPhase"] for case in focused_cases}
-    if focused_phases != set(range(5)):
-        raise ValueError("focused phase programs must cover completed Phases 0 through 4")
+    completed_through = max(
+        gate["phase"] for gate in catalog.get("completedPhaseGates", [])
+    )
+    expected_focused_phases = set(range(completed_through + 1))
+    if focused_phases != expected_focused_phases:
+        raise ValueError(
+            "focused phase programs must cover completed Phases 0 through "
+            f"{completed_through}"
+        )
     for case in focused_cases:
         if (case["baseline"] != "pass" or case["expectation"] != "execute"
                 or "llvm" not in case["targets"]
@@ -360,7 +384,8 @@ def resolve_compiler(args: argparse.Namespace) -> Path:
         flush=True,
     )
     status, output, duration = run_process(
-        ["stack", "build"], timeout=max(args.timeout, 600)
+        ["stack", "build"],
+        timeout=max(args.timeout, 600),
     )
     if status != 0:
         raise RuntimeError("stack build failed:\n" + tail(output, 30))
@@ -428,10 +453,14 @@ def compiler_command(
         "--verbosity", "normal",
         "--color", "never",
     ]
+    # The suite already parallelizes independent compiler processes. The
+    # executable defaults to -N, so leaving it unchanged multiplies every
+    # worker by the host core count and makes the suite slower under load.
+    worker_rts = ["+RTS", "-N1", "-RTS"]
     if target == "frontend":
-        return [str(compiler), "check", case["file"], *feedback]
+        return [str(compiler), "check", case["file"], *feedback, *worker_rts]
     if target == "bytecode":
-        return [str(compiler)]
+        return [str(compiler), *worker_rts]
     if target == "llvm" and native_binary is not None:
         return [
             str(compiler),
@@ -439,7 +468,9 @@ def compiler_command(
             "--backend", "native",
             "--entry", case.get("entry", "run_all"),
             "--output", str(native_binary),
+            "--fp-contract=off",
             *feedback,
+            *worker_rts,
         ]
     raise ValueError(target)
 
@@ -510,21 +541,37 @@ def normative_success(case: dict[str, Any], target: str, observed: dict[str, Any
     if target == "frontend":
         success = observed["loaded"] and not observed["fatal"]
         return success, "loaded and checked" if success else "front end rejected the program"
+    output_sequence_matches = matches_output_sequence(
+        case.get("outputSequence", []), observed["output"]
+    )
     success = (
         not observed["fatal"]
         and observed["failAssertions"] == 0
         and expected_assertions is not None
         and observed["passAssertions"] == expected_assertions
+        and output_sequence_matches
         and (target != "llvm" or observed["runStatus"] == 0)
     )
     if success:
         return True, f"{expected_assertions} assertions passed"
     if observed["fatal"]:
         return False, f"failed during {observed['stage']}"
+    if not output_sequence_matches:
+        return False, "runtime output did not match the required sequence"
     return False, (
         f"expected {expected_assertions} PASS and 0 FAIL; observed "
         f"{observed['passAssertions']} PASS and {observed['failAssertions']} FAIL"
     )
+
+
+def matches_output_sequence(patterns: list[str], output: str) -> bool:
+    offset = 0
+    for pattern in patterns:
+        match = re.search(pattern, output[offset:], re.MULTILINE)
+        if match is None:
+            return False
+        offset += match.end()
+    return True
 
 
 def result_status(case: dict[str, Any], met_normative: bool, observed: dict[str, Any]) -> tuple[str, str | None]:
@@ -689,6 +736,8 @@ def main() -> int:
 
     cases = []
     for case in catalog["cases"]:
+        if args.focused_phase_programs and "focusedPhase" not in case:
+            continue
         if not fnmatch.fnmatch(case["id"], args.case):
             continue
         if not any(fnmatch.fnmatch(family, args.family) for family in case_families(case, feature_map)):
@@ -721,6 +770,7 @@ def main() -> int:
         return 2
 
     print(f"Compiler: {compiler}")
+    print(f"Workers:  {max(1, args.jobs)} compiler processes, 1 RTS capability each")
     print("\n=== Cases ===", flush=True)
 
     results: list[dict[str, Any]] = []

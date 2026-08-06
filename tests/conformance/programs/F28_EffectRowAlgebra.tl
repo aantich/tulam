@@ -42,11 +42,11 @@ function f28_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f28_assert("closed rows normalize by label",
-        handle (handle f28_declared_left_first(40) with F28LeftOne)
-            with F28RightOne == 42);
+        (handle (handle f28_declared_left_first(40) with F28LeftOne)
+            with F28RightOne) == 42);
     f28_assert("branch rows use their union",
-        handle (handle f28_branch(True, 41) with F28LeftOne)
-            with F28RightOne == 42);
+        (handle (handle f28_branch(True, 41) with F28LeftOne)
+            with F28RightOne) == 42);
     f28_assert("pure computation widens into effect context",
-        handle f28_widen_pure(42) with F28LeftOne == 42);
+        (handle f28_widen_pure(42) with F28LeftOne) == 42);
 };

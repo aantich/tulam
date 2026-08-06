@@ -52,13 +52,13 @@ function p50_bool_text() : String = p50_forward(True);
 function p50_compose[a:Type](item:a, consumer:String -> String) : String
     requires P50Describe(a) = consumer(p50_describe(item));
 
-function p50_assert(name:String, condition:Bool) : Unit = action {
+function p50_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 4 Evidence Resolution ===");
     p50_assert("specific head wins", p50_describe(Cons(1, Nil)) == "int-list");
     p50_assert("generic head remains available", p50_describe(Cons(True, Nil)) == "generic-list");

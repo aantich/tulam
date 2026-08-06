@@ -64,6 +64,7 @@ import ElabMetadata (binderInfoFromVar,
 import qualified ElabMetadata as EM
 import ElabCore
 import ElabObligation
+import EffectCore
 import Evidence
 import TypeElaborate (elaborateLambda)
 import CLM (CLMExpr(..), CLMLam(..), CLMPatternCheck(..), evalCLMPure, inferTypePure)
@@ -77,6 +78,7 @@ import qualified Data.IntSet as IntSet
 import qualified Data.Set as Set
 import Data.List (intercalate, nub, sortOn, isPrefixOf, isSuffixOf, (\\))
 import qualified Data.Maybe as Maybe
+import qualified Data.Char
 
 mkLogPayload :: SourceInfo -> String -> LogPayload
 mkLogPayload origin body = mkDiagnostic "TLC-TYPE-0001" stageTypeCheck
@@ -97,6 +99,7 @@ data TCError
   | ConstraintUnsolved Constraint  -- ^ Unresolved structure constraint
   | AmbiguousEvidence Name (Maybe Name) [Expr] [String]
                                     -- ^ Multiple incomparable evidence heads match
+  | EffectError String String       -- ^ Stable effect diagnostic code and message
   | OtherError String              -- ^ Generic error
   | WithContext String TCError     -- ^ Error with location context
   | WithSource SourceInfo TCError  -- ^ Error with source location (Phase 5)
@@ -127,6 +130,7 @@ data TCState = TCState
 data TCEnv = TCEnv
   { varTypes    :: HashMap Name Expr            -- ^ Local variable types (gamma context)
   , tyVarScope  :: [Name]                       -- ^ In-scope type variables
+  , effectLabelTypes :: HashMap Name Expr       -- ^ Ambient row label -> effect contract
   , envCompiler :: Maybe Environment            -- ^ Compiler environment for lookups
   , tcContext   :: [String]                      -- ^ Error context stack
   , tcSourceInfo :: Maybe SourceInfo            -- ^ Current source location for error messages (Phase 5)
@@ -361,6 +365,7 @@ emptyTCEnv :: TCEnv
 emptyTCEnv = TCEnv
   { varTypes    = Map.empty
   , tyVarScope  = []
+  , effectLabelTypes = Map.empty
   , envCompiler = Nothing
   , tcContext   = []
   , tcSourceInfo = Nothing
@@ -448,6 +453,11 @@ tcMapM f (x:xs) = f x `tcBind` \b -> tcMapM f xs `tcBind` \bs -> tcPure (b:bs)
 tcMapM_ :: (a -> TC ()) -> [a] -> TC ()
 tcMapM_ _ [] = tcPure ()
 tcMapM_ f (x:xs) = f x `tcBind` \_ -> tcMapM_ f xs
+
+tcFoldM :: (a -> b -> TC a) -> a -> [b] -> TC a
+tcFoldM _ accumulator [] = tcPure accumulator
+tcFoldM step accumulator (value:rest) =
+  step accumulator value `tcBind` \next -> tcFoldM step next rest
 
 -- | Access the compiler environment, applying a function if available.
 -- Returns the default action when no compiler environment is set (e.g., in unit tests).
@@ -593,8 +603,10 @@ normalizeTypeExpr (TargetSwitch _) = freshMeta
 normalizeTypeExpr (RecordConstruct _ _) = freshMeta
 normalizeTypeExpr (RecordUpdate _ _) = freshMeta
 normalizeTypeExpr (RecordPattern _ _) = freshMeta
-normalizeTypeExpr (EffectDecl _ _ _) = freshMeta
+normalizeTypeExpr (EffectDecl _ _ _ _) = freshMeta
 normalizeTypeExpr (HandlerDecl _ _ _ _ _) = freshMeta
+normalizeTypeExpr (HandlerReturn _ _) = freshMeta
+normalizeTypeExpr (HandlerFinally _) = freshMeta
 normalizeTypeExpr (HandleWith _ _) = freshMeta
 normalizeTypeExpr (OverrideApp _ _ _) = freshMeta
 normalizeTypeExpr (FixityDecl _ _ _) = freshMeta
@@ -605,11 +617,147 @@ normalizeTypeExpr (ERROR msg) =
 -- Effect rows always use the row solver, including syntactically closed rows.
 normalizeEffRow :: Expr -> TC Expr
 normalizeEffRow (RecordType fields isOpen) =
-  tcMapM (\(n, tpExpr) -> normalizeTypeExpr tpExpr `tcBind` \ty -> tcPure (n, ty)) fields `tcBind` \typedFields ->
-    if isOpen
-    then freshMeta `tcBind` \rv -> tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) rv typedFields)
-    else tcPure (Prelude.foldr (\(n,t) r -> RowExtend n t r) RowEmpty typedFields)
+  let (ordinaryFields, sourceTail) =
+        case Prelude.reverse fields of
+          (tailName, UNDEFINED):rest | isOpen -> (Prelude.reverse rest, Just tailName)
+          _ -> (fields, Nothing)
+      labels = Prelude.map fst ordinaryFields
+      duplicates = labels Data.List.\\ Data.List.nub labels
+      checkDuplicates = if Prelude.null duplicates
+        then tcPure ()
+        else tcWarnOrFail (EffectError "TLC-EFFECT-0002"
+          ("duplicate effect row label(s): " ++ intercalate ", " (Data.List.nub duplicates)))
+  in checkDuplicates `tcBind` \_ ->
+    tcMapM (\(n, tpExpr) -> normalizeTypeExpr tpExpr `tcBind` \ty -> tcPure (n, ty))
+      ordinaryFields `tcBind` \typedFields ->
+        let sortedFields = Data.List.sortOn fst typedFields
+            build tailRow = Prelude.foldr (\(n,t) r -> RowExtend n t r) tailRow sortedFields
+        in case (isOpen, sourceTail) of
+          (False, _) -> tcPure (build RowEmpty)
+          (True, Just tailName) -> tcPure (build (Id tailName))
+          (True, Nothing) -> freshMeta `tcBind` \tailRow -> tcPure (build tailRow)
 normalizeEffRow _ = freshMeta
+
+effectLabelsFromType :: Expr -> HashMap Name Expr
+effectLabelsFromType (EffType row _) = effectLabelsFromRow row
+effectLabelsFromType _ = Map.empty
+
+effectLabelsFromRow :: Expr -> HashMap Name Expr
+effectLabelsFromRow (RowExtend label effectType rest) =
+  Map.insert label effectType (effectLabelsFromRow rest)
+effectLabelsFromRow _ = Map.empty
+
+splitComputationType :: Expr -> (Expr, Expr)
+splitComputationType (EffType row resultTy) = (row, resultTy)
+splitComputationType resultTy = (RowEmpty, resultTy)
+
+mkComputationType :: Expr -> Expr -> Expr
+mkComputationType RowEmpty resultTy = resultTy
+mkComputationType row resultTy = EffType row resultTy
+
+combineBranchComputationTypes :: [Expr] -> TC Expr
+combineBranchComputationTypes [] = freshMeta
+combineBranchComputationTypes (firstTy:branchTypes) =
+  let (firstRow, firstValueTy) = splitComputationType firstTy
+  in tcFoldM (\combinedRow branchTy ->
+       let (branchRow, branchValueTy) = splitComputationType branchTy
+       in tcWithContext "pattern match branches must have same value type"
+            (subtype branchValueTy firstValueTy) `tcBind` \_ ->
+              rowUnion combinedRow branchRow
+     ) firstRow branchTypes `tcBind` \combinedRow ->
+       applySubst firstValueTy `tcBind` \valueTy ->
+         tcPure (mkComputationType combinedRow valueTy)
+
+combineSequentialComputationTypes :: [Expr] -> TC Expr
+combineSequentialComputationTypes [] = tcPure (Id "Unit")
+combineSequentialComputationTypes computationTypes =
+  tcFoldM (\combined computationTy ->
+    rowUnion combined (fst (splitComputationType computationTy)))
+    RowEmpty computationTypes `tcBind` \combinedRow ->
+      tcPure (mkComputationType combinedRow
+        (snd (splitComputationType (Prelude.last computationTypes))))
+
+combineConditionalComputationTypes :: Expr -> Expr -> Expr -> TC Expr
+combineConditionalComputationTypes conditionTy thenTy elseTy =
+  let (conditionRow, conditionValueTy) = splitComputationType conditionTy
+      (thenRow, thenValueTy) = splitComputationType thenTy
+      (elseRow, elseValueTy) = splitComputationType elseTy
+  in subtype conditionValueTy (Id "Bool") `tcBind` \_ ->
+       subtype elseValueTy thenValueTy `tcBind` \_ ->
+         rowUnion conditionRow thenRow `tcBind` \partial ->
+           rowUnion partial elseRow `tcBind` \combined ->
+             tcPure (mkComputationType combined thenValueTy)
+
+rowUnion :: Expr -> Expr -> TC Expr
+rowUnion left right =
+  let (leftFields, leftTail) = flattenRow left
+      (rightFields, rightTail) = flattenRow right
+      labels = Data.List.sortOn id (Data.List.nub
+        (Prelude.map fst leftFields ++ Prelude.map fst rightFields))
+      mergeField label = case (Prelude.lookup label leftFields, Prelude.lookup label rightFields) of
+        (Just leftTy, Just rightTy) ->
+          unify leftTy rightTy `tcBind` \_ -> applySubst leftTy `tcBind` \ty -> tcPure (label, ty)
+        (Just ty, Nothing) -> tcPure (label, ty)
+        (Nothing, Just ty) -> tcPure (label, ty)
+        (Nothing, Nothing) -> tcFail (OtherError "internal effect-row union failure")
+      mergeTail = case (leftTail, rightTail) of
+        (RowEmpty, tailRow) -> tcPure tailRow
+        (tailRow, RowEmpty) -> tcPure tailRow
+        _ -> tcTry (definitionallyEqual leftTail rightTail) `tcBind` \same ->
+          case same of
+            Just _ -> applySubst leftTail
+            Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0002"
+              ("cannot form a precise union of unrelated open effect rows "
+                ++ showRow leftTail ++ " and " ++ showRow rightTail)) `tcBind` \_ ->
+                  freshMeta
+  in tcMapM mergeField labels `tcBind` \fields ->
+       mergeTail `tcBind` \tailRow ->
+         tcPure (Prelude.foldr (\(label, effectTy) rest ->
+           RowExtend label effectTy rest) tailRow fields)
+  where
+    flattenRow (RowExtend label effectTy rest) =
+      let (fields, tailRow) = flattenRow rest
+      in ((label, effectTy) : fields, tailRow)
+    flattenRow RowEmpty = ([], RowEmpty)
+    flattenRow tailRow = ([], tailRow)
+
+rowIncludes :: Expr -> Expr -> TC ()
+rowIncludes RowEmpty _ = tcPure ()
+rowIncludes (RowExtend label effectTy rest) expected =
+  rowExtract label expected `tcBind` \(expectedTy, expectedRest) ->
+    definitionallyEqual effectTy expectedTy `tcBind` \_ ->
+      rowIncludes rest expectedRest
+rowIncludes actualTail expectedTail =
+  tcTry (definitionallyEqual actualTail expectedTail) `tcBind` \same ->
+    case same of
+      Just _ -> tcPure ()
+      Nothing -> tcFail (EffectError "TLC-EFFECT-0002"
+        ("cannot discard open effect row tail " ++ showRow actualTail))
+
+rowSubtractEffect :: Expr -> Expr -> TC (Name, Expr)
+rowSubtractEffect row handledType =
+  findMatches row `tcBind` \matches ->
+    case matches of
+      [(label, residual)] -> tcPure (label, residual)
+      [] -> tcFail (EffectError "TLC-EFFECT-0003"
+        ("handler effect " ++ showTy handledType ++ " is not present in computation row "
+          ++ showRow row))
+      _ -> tcFail (EffectError "TLC-EFFECT-0003"
+        ("handler effect " ++ showTy handledType
+          ++ " matches more than one row label; qualify the operation instance"))
+  where
+    findMatches RowEmpty = tcPure []
+    findMatches (RowExtend label effectTy rest) =
+      tcTry (definitionallyEqual effectTy handledType) `tcBind` \matchesHere ->
+        findMatches rest `tcBind` \later ->
+          let residual = rest
+              rebuild (foundLabel, foundResidual) =
+                (foundLabel, RowExtend label effectTy foundResidual)
+          in case matchesHere of
+            Just _ -> tcPure ((label, residual) : Prelude.map rebuild later)
+            Nothing -> tcPure (Prelude.map rebuild later)
+    findMatches tailRow = tcFail (EffectError "TLC-EFFECT-0002"
+      ("cannot select a unique handled effect from unresolved row tail " ++ showRow tailRow))
 
 -- ============================================================================
 -- Generic Type-Expr Traversal Infrastructure (Phase 1)
@@ -984,6 +1132,30 @@ subtype t1 t2 =
           Nothing -> subtype' t1' t2'
 
 subtype' :: Expr -> Expr -> TC ()
+subtype' (EffType actualRow actualTy) (EffType expectedRow expectedTy) =
+  rowIncludes actualRow expectedRow `tcBind` \_ -> subtype actualTy expectedTy
+subtype' actualTy (EffType _expectedRow expectedTy) = subtype actualTy expectedTy
+subtype' (EffType RowEmpty actualTy) expectedTy = subtype actualTy expectedTy
+subtype' (EffType actualRow _) expectedTy =
+  tcFail (EffectError "TLC-EFFECT-0006"
+    ("unhandled effect row " ++ showRow actualRow
+      ++ " cannot inhabit pure result type " ++ showTy expectedTy))
+subtype' (Pi actualBinder actualDomain actualCodomain)
+         (Pi expectedBinder expectedDomain expectedCodomain) =
+  -- Function inputs are contravariant; results are covariant.  Compare
+  -- dependent codomains under one rigid term so binder spelling is irrelevant.
+  subtype expectedDomain actualDomain `tcBind` \_ ->
+    case (actualBinder, expectedBinder) of
+      (Nothing, Nothing) -> subtype actualCodomain expectedCodomain
+      _ -> tcGet `tcBind` \st ->
+        let rigidName = "#$sk_sub_" ++ show (nextMeta st)
+            rigid = Id rigidName
+            actualResult = maybe actualCodomain
+              (\binder -> substTyVar binder rigid actualCodomain) actualBinder
+            expectedResult = maybe expectedCodomain
+              (\binder -> substTyVar binder rigid expectedCodomain) expectedBinder
+        in tcModify (\state -> state { nextMeta = nextMeta state + 1 }) `tcBind` \_ ->
+             subtype actualResult expectedResult
 subtype' (Id a) (Id b) =
   tcAsk `tcBind` \env ->
     case envCompiler env of
@@ -1757,6 +1929,115 @@ lookupVarType name =
         Nothing -> tcPure Nothing
         Just cenv -> lookupFromCompilerEnv name cenv
 
+lookupEffectOperationType :: Maybe Name -> Name -> TC (Maybe Expr)
+lookupEffectOperationType qualifier operation =
+  tcAsk `tcBind` \tcEnv ->
+    case envCompiler tcEnv of
+      Nothing -> tcPure Nothing
+      Just cenv -> case Map.lookup operation (effectOps cenv) of
+        Nothing -> tcPure Nothing
+        Just operationIds ->
+          resolveCandidates tcEnv cenv operationIds `tcBind` \candidates ->
+            case candidates of
+              [] -> tcPure Nothing
+              [(_, rowLabel, effectTy, declaration, operationDecl)] ->
+                operationType declaration effectTy operationDecl `tcBind` \functionTy ->
+                  let row = RowExtend rowLabel effectTy RowEmpty
+                  in tcPure (Just (mapResultType (mkComputationType row) functionTy))
+              _ -> tcWarnOrFail (EffectError "TLC-EFFECT-0001"
+                     (ambiguityMessage candidates)) `tcBind` \_ ->
+                     tcPure Nothing
+  where
+    resolveCandidates tcEnv cenv operationIds =
+      let ambient = Map.toList (effectLabelTypes tcEnv)
+          declared =
+            [ (operationId, label, effectTy, declaration, operationDecl)
+            | operationId <- operationIds
+            , Just declaration <- [Map.lookup (operationEffect operationId) (effectDecls cenv)]
+            , operationDecl <- effectOperations declaration
+            , lamName operationDecl == operationName operationId
+            , (label, effectTy) <- ambient
+            , effectTypeHead effectTy == Just (operationEffect operationId)
+            ]
+      in case qualifier of
+        Just label ->
+          case Map.lookup label (effectLabelTypes tcEnv) of
+            Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0001"
+              ("unknown effect row label '" ++ label ++ "' for operation " ++ operation))
+                `tcBind` \_ -> tcPure []
+            Just effectTy ->
+              let matches =
+                    [ (operationId, label, effectTy, declaration, operationDecl)
+                    | operationId <- operationIds
+                    , operationEffect operationId == maybe "" id (effectTypeHead effectTy)
+                    , Just declaration <- [Map.lookup (operationEffect operationId) (effectDecls cenv)]
+                    , operationDecl <- effectOperations declaration
+                    , lamName operationDecl == operationName operationId
+                    ]
+              in tcPure matches
+        Nothing | not (Prelude.null declared) -> tcPure declared
+        Nothing -> tcMapM (freshCandidate cenv) operationIds `tcBind` \fresh ->
+          tcPure (Maybe.mapMaybe id fresh)
+
+    freshCandidate cenv operationId =
+      case Map.lookup (operationEffect operationId) (effectDecls cenv) of
+        Nothing -> tcPure Nothing
+        Just declaration ->
+          case [op | op <- effectOperations declaration,
+                     lamName op == operationName operationId] of
+            operationDecl:_ ->
+              tcMapM (const freshMeta) (effectParameters declaration) `tcBind` \arguments ->
+                let effectTy = case arguments of
+                      [] -> Id (operationEffect operationId)
+                      _ -> App (Id (operationEffect operationId)) arguments
+                    label = defaultEffectLabel (operationEffect operationId)
+                in tcPure (Just (operationId, label, effectTy, declaration, operationDecl))
+            [] -> tcPure Nothing
+
+    operationType declaration effectTy operationDecl =
+      let effectArguments = case effectTy of
+            App (Id _) arguments -> arguments
+            _ -> []
+          mapping = Prelude.zip (Prelude.map name (effectParameters declaration)) effectArguments
+          substitute value = Prelude.foldl
+            (\current (binder, argument) -> substTyVar binder argument current) value mapping
+          instantiated = operationDecl
+            { params = Prelude.map (\v -> v { typ = substitute (typ v) }) (params operationDecl)
+            , lamType = substitute (lamType operationDecl)
+            }
+      in inferLamType instantiated `tcBind` \ty -> instantiate ty
+
+    mapResultType transform (Pi binder domain codomain) =
+      Pi binder domain (mapResultType transform codomain)
+    mapResultType transform resultTy = transform resultTy
+
+    defaultEffectLabel [] = "effect"
+    defaultEffectLabel (first:rest) = Data.Char.toLower first : rest
+
+    ambiguityMessage candidates =
+      "operation '" ++ operation ++ "' is ambiguous; qualify it with one of: "
+        ++ intercalate ", "
+          [label ++ "." ++ operation | (_, label, _, _, _) <- candidates]
+
+lookupHandlerType :: Name -> TC (Maybe Expr)
+lookupHandlerType handlerName =
+  tcAsk `tcBind` \tcEnv -> case envCompiler tcEnv of
+    Nothing -> tcPure Nothing
+    Just cenv -> case Map.lookup handlerName (effectHandlers cenv) of
+      Nothing -> tcPure Nothing
+      Just handlerInfo ->
+        let resultTy = App (Id "__EffectHandler") [handlerEffectType handlerInfo]
+            signature = Prelude.foldr
+              (\parameter result -> Pi (Just (name parameter)) (typ parameter) result)
+              resultTy (handlerParameters handlerInfo)
+        in instantiateFreeTypeVars cenv signature `tcBind` \instantiated ->
+             tcPure (Just instantiated)
+
+handlerEffectFromType :: Expr -> Maybe Expr
+handlerEffectFromType (App (Id "__EffectHandler") [effectTy]) = Just effectTy
+handlerEffectFromType (EffType _ valueTy) = handlerEffectFromType valueTy
+handlerEffectFromType _ = Nothing
+
 -- | Look up a name's type from the compiler environment
 lookupFromCompilerEnv :: Name -> Environment -> TC (Maybe Expr)
 lookupFromCompilerEnv name cenv =
@@ -1807,8 +2088,10 @@ lookupFromCompilerEnv name cenv =
 emitEffectConstraint :: Name -> Environment -> TC ()
 emitEffectConstraint funcName cenv =
   case Map.lookup funcName (effectOps cenv) of
-    Just effName -> tcModify (\st -> st { constraints = CEffect effName : constraints st })
+    Just (operation:_) -> tcModify (\st -> st
+      { constraints = CEffect (operationEffect operation) : constraints st })
     Nothing -> tcPure ()
+    Just [] -> tcPure ()
 
 -- | Emit a structure constraint for an implicit-param function
 emitStructConstraint :: Name -> Lambda -> TC ()
@@ -2195,13 +2478,30 @@ infer (Lit (LList (x:_))) = infer x `tcBind` \ty -> tcPure (App (Id "List") [ty]
 
 -- Variables / Identifiers
 infer (Id name) =
-  lookupVarType name `tcBind` \mty ->
-    case mty of
+  tcAsk `tcBind` \tcEnv ->
+    case Map.lookup name (varTypes tcEnv) of
       Just ty -> instantiate ty
-      -- Unbound vars are soft warnings (not fatal even in strict mode) because
-      -- in a multi-module system, a name may reference an algebra method or
-      -- function from a module that hasn't been type-checked yet.
-      Nothing -> tcWarn (UnboundVar name) `tcBind` \_ -> freshMeta
+      Nothing -> lookupHandlerType name `tcBind` \handlerTy ->
+        case handlerTy of
+          Just ty -> tcPure ty
+          Nothing -> lookupEffectOperationType Nothing name `tcBind` \effectTy ->
+            case effectTy of
+              Just ty -> tcPure ty
+              Nothing -> lookupFromCompiler name tcEnv
+  where
+    lookupFromCompiler name' tcEnv = case envCompiler tcEnv of
+      Just cenv -> lookupFromCompilerEnv name' cenv `tcBind` \mty ->
+        case mty of
+          Just ty -> instantiate ty
+          Nothing -> unbound
+      Nothing -> unbound
+    -- Module loading remains tolerant here; strict artifact checks reject any
+    -- unresolved operation or ordinary identifier later in the pass.
+    unbound
+      | name == "resume" = tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+          "resume is only available inside a resumable handler operation clause")
+          `tcBind` \_ -> freshMeta
+      | otherwise = tcWarn (UnboundVar name) `tcBind` \_ -> freshMeta
 
 -- Typed expression: e : T
 infer (Typed e tExpr) =
@@ -2230,6 +2530,30 @@ infer (App (RecFieldAccess ("new", _) (Id className)) args) =
                 tcPure (Id className)
 
 -- Function application: f(args)
+infer (App (Id sequencing) [value, Function continuation])
+  | sequencing == "effectBind" || sequencing == "effectSeq" =
+      infer value `tcBind` \valueComputation ->
+        let (valueRow, valueTy) = splitComputationType valueComputation
+            binders = params continuation
+        in case binders of
+          [binder] ->
+            let extend env = env
+                  { varTypes = Map.insert (name binder) valueTy (varTypes env) }
+            in tcLocal extend (infer (body continuation)) `tcBind` \restComputation ->
+                 let (restRow, restTy) = splitComputationType restComputation
+                 in rowUnion valueRow restRow `tcBind` \combined ->
+                      tcPure (mkComputationType combined restTy)
+          _ -> tcWarnOrFail (ArityMismatch 1 (Prelude.length binders)) `tcBind` \_ -> freshMeta
+infer (App qualified@(RecFieldAccess (operation, _) (Id label)) args) =
+  tcAsk `tcBind` \tcEnv ->
+    if Map.member label (varTypes tcEnv)
+    then infer qualified `tcBind` \functionTy ->
+      applySubst functionTy `tcBind` \functionTy' -> inferApp functionTy' args
+    else lookupEffectOperationType (Just label) operation `tcBind` \resolved ->
+      case resolved of
+        Just functionTy -> inferApp functionTy args
+        Nothing -> infer qualified `tcBind` \functionTy ->
+          applySubst functionTy `tcBind` \functionTy' -> inferApp functionTy' args
 infer (App (Id "downcast") [targetExpr, valueExpr]) =
   normalizeTypeExpr targetExpr `tcBind` \targetTy ->
     infer valueExpr `tcBind` \sourceTy ->
@@ -2289,24 +2613,11 @@ infer (NTuple fields) =
 
 -- Function definition (source info set inside inferLambda)
 infer (Function lam) = inferLambda lam
+infer (Action lam) = inferLambda lam
 
--- Pattern matches: infer ALL branches and unify their types
+-- Pattern matches: infer every branch, require one value type, and union rows.
 infer (PatternMatches cases) =
-  case cases of
-    [] -> freshMeta
-    (c:cs) ->
-      infer c `tcBind` \firstTy ->
-        tcMapM_ (\c' ->
-          infer c' `tcBind` \branchTy ->
-            applySubst firstTy `tcBind` \firstTy' ->
-              applySubst branchTy `tcBind` \branchTy' ->
-                tcWithContext "pattern match branches must have same type"
-                  (tcTry (unify branchTy' firstTy') `tcBind` \result ->
-                    case result of
-                      Just _  -> tcPure ()
-                      Nothing -> tcHardWarn (Mismatch firstTy' branchTy'))
-        ) cs `tcBind` \_ ->
-          applySubst firstTy
+  tcMapM infer cases `tcBind` combineBranchComputationTypes
 
 -- CaseOf: bind pattern variables before inferring body
 infer (CaseOf pats bodyExpr _si) =
@@ -2331,9 +2642,7 @@ infer (ExpandedCase checks bodyExpr si) =
 
 -- Statements
 infer (Statements stmts) =
-  case stmts of
-    [] -> tcPure (Id "Unit")
-    _  -> infer (Prelude.last stmts)
+  tcMapM infer stmts `tcBind` combineSequentialComputationTypes
 
 -- Unary/Binary ops
 infer (UnaryOp name e) = infer (App (Id name) [e])
@@ -2400,10 +2709,10 @@ infer (Sigma mn a b) = infer (Telescope [(mn, a), (Nothing, b)])
 
 -- If-then-else
 infer (IfThenElse cond thenE elseE) =
-  check cond (Id "Bool") `tcBind` \_ ->
-    infer thenE `tcBind` \tTy ->
-      check elseE tTy `tcBind` \_ ->
-        tcPure tTy
+  infer cond `tcBind` \conditionTy ->
+    infer thenE `tcBind` \thenTy ->
+      infer elseE `tcBind` \elseTy ->
+        combineConditionalComputationTypes conditionTy thenTy elseTy
 
 -- Let-in
 infer (LetIn binds bodyExpr) = inferLetBindsAndBody binds bodyExpr
@@ -2508,20 +2817,41 @@ infer (TargetBlock _ _) = tcPure (Id "Unit")
 infer (TargetSwitch _) = tcPure (Id "Unit")
 
 -- Effect system nodes
-infer (EffectDecl _ _ _) = tcPure (Id "Unit")
+infer (EffectDecl _ _ _ _) = tcPure (Id "Unit")
 infer (HandlerDecl _ _ _ _ _) = tcPure (Id "Unit")
-infer (HandleWith computation _handler) =
-  infer computation `tcBind` \compTy ->
-    applySubst compTy `tcBind` \compTy' ->
-      case compTy' of
-        EffType _row resTy -> tcPure resTy
-        _ -> tcPure compTy'
+infer (HandlerReturn _ _) = tcPure (Id "Unit")
+infer (HandlerFinally _) = tcPure (Id "Unit")
+infer (HandleWith computation handler) =
+  infer handler `tcBind` \handlerComputation ->
+    let (handlerRow, handlerValueTy) = splitComputationType handlerComputation
+    in case handlerEffectFromType handlerValueTy of
+      Nothing -> tcWarnOrFail (OtherError
+        ("handle expects an effect handler, got " ++ showTy handlerValueTy)) `tcBind` \_ ->
+          freshMeta
+      Just handledEffect ->
+        tcLocal (withHandledEffect handledEffect) (infer computation) `tcBind` \compTy ->
+          applySubst compTy `tcBind` \compTy' ->
+            let (computationRow, resultTy) = splitComputationType compTy'
+            in subtractIfPresent computationRow handledEffect `tcBind` \residual ->
+                 rowUnion handlerRow residual `tcBind` \combined ->
+                   inferHandlerReturnType handler handledEffect resultTy combined
+  where
+    withHandledEffect effectTy env =
+      let matching = [label | (label, candidate) <- Map.toList (effectLabelTypes env),
+                              effectTypeHead candidate == effectTypeHead effectTy]
+          label = case matching of
+            existing:_ -> existing
+            [] -> maybe "effect" defaultLabel (effectTypeHead effectTy)
+      in env { effectLabelTypes = Map.insert label effectTy (effectLabelTypes env) }
+    defaultLabel [] = "effect"
+    defaultLabel (first:rest) = Data.Char.toLower first : rest
+    subtractIfPresent RowEmpty _ = tcPure RowEmpty
+    subtractIfPresent row effectTy =
+      rowSubtractEffect row effectTy `tcBind` \(_, residual) -> tcPure residual
 -- Handler override at call site: func [overrides] (args) — infer the inner call
 infer (OverrideApp func _overrides args) = infer (App func args)
 infer (ActionBlock stmts) =
-  case stmts of
-    [] -> tcPure (Id "Unit")
-    _ -> inferActionStmt (Prelude.last stmts)
+  tcMapM inferActionStmt stmts `tcBind` combineSequentialComputationTypes
 infer (EffType rowExpr resExpr) = tcPure (U (LConst 0))
 
 -- Implicit, Binding, Constructors, etc.
@@ -2535,61 +2865,218 @@ infer e =
   tcWarnOrFail (OtherError $ "Cannot infer type: " ++ showExprBrief e)
     `tcBind` \_ -> freshMeta
 
+inferHandlerReturnType :: Expr -> Expr -> Expr -> Expr -> TC Expr
+inferHandlerReturnType handlerExpr handledEffect inputTy residualRow =
+  tcAsk `tcBind` \tcEnv -> case envCompiler tcEnv >>= resolveSource of
+    Nothing -> tcPure (mkComputationType residualRow inputTy)
+    Just (handlerInfo, substitutions) ->
+      let members = Prelude.map (substituteTerms substitutions) (handlerMembers handlerInfo)
+          returns = [(binder, value) | HandlerReturn binder value <- members]
+          finalizers = [value | HandlerFinally value <- members]
+          effectName = Maybe.fromMaybe "" (effectTypeHead handledEffect)
+          declaration = envCompiler tcEnv >>= \compilerEnv ->
+            Map.lookup effectName (effectDecls compilerEnv)
+          operationNames = maybe [] (Prelude.map lamName . effectOperations) declaration
+          helpers = [member | member <- members, isHandlerLocal operationNames member]
+          operationMembers = [operation | Function operation <- members,
+            lamName operation `Prelude.elem` operationNames]
+          inferReturn = case returns of
+            [] -> tcPure (RowEmpty, inputTy)
+            [(binder, value)] ->
+              tcLocal (\env -> env
+                { varTypes = Map.insert (name binder) inputTy (varTypes env) })
+                (infer value) `tcBind` \returnTy ->
+                  tcPure (splitComputationType returnTy)
+            _ -> tcWarnOrFail (EffectError "TLC-EFFECT-0005"
+                "handler declares return more than once")
+              `tcBind` \_ -> tcPure (RowEmpty, inputTy)
+          inferFinalizers [] = tcPure RowEmpty
+          inferFinalizers [value] = infer value `tcBind` \finalizerTy ->
+            let (row, valueTy) = splitComputationType finalizerTy
+            in subtype valueTy (Id "Unit") `tcBind` \_ -> tcPure row
+          inferFinalizers _ = tcWarnOrFail (EffectError "TLC-EFFECT-0005"
+            "handler declares finally more than once") `tcBind` \_ -> tcPure RowEmpty
+      in inferHandlerLocals helpers RowEmpty $ \localRow ->
+           inferReturn `tcBind` \(returnRow, outputTy) ->
+             inferFinalizers finalizers `tcBind` \finalizerRow ->
+               inferOperationRows declaration operationMembers outputTy `tcBind` \operationRow ->
+                 tcFoldM rowUnion residualRow
+                   [localRow, returnRow, finalizerRow, operationRow] `tcBind` \combined ->
+                     tcPure (mkComputationType combined outputTy)
+  where
+    resolveSource cenv = case handlerExpr of
+      Id handlerName -> case Map.lookup handlerName (effectHandlers cenv) of
+        Just info -> Just (info, [])
+        Nothing -> Nothing
+      App (Id handlerName) arguments -> do
+        info <- Map.lookup handlerName (effectHandlers cenv)
+        pure (info, Prelude.zip (Prelude.map name (handlerParameters info)) arguments)
+      Typed value _ -> case value of
+        Id handlerName -> case Map.lookup handlerName (effectHandlers cenv) of
+          Just info -> Just (info, [])
+          Nothing -> Nothing
+        App (Id handlerName) arguments -> do
+          info <- Map.lookup handlerName (effectHandlers cenv)
+          pure (info, Prelude.zip (Prelude.map name (handlerParameters info)) arguments)
+        _ -> Nothing
+      _ -> Nothing
+
+    substituteTerms substitutions expression = Prelude.foldl
+      (\current (binder, replacement) ->
+        traverseExpr (\node -> case node of
+          Id candidate | candidate == binder -> replacement
+          other -> other) current)
+      expression substitutions
+
+    inferHandlerLocals [] accumulated continuation = continuation accumulated
+    inferHandlerLocals (Function helper:rest) accumulated continuation
+      | Prelude.null (params helper) =
+          infer (body helper) `tcBind` \helperComputation ->
+            let (helperRow, helperType) = splitComputationType helperComputation
+            in rowUnion accumulated helperRow `tcBind` \combined ->
+                 tcLocal (insertValueBinding (lamName helper) helperType)
+                   (inferHandlerLocals rest combined continuation)
+      | otherwise = inferLambda helper `tcBind` \helperType ->
+          tcLocal (insertValueBinding (lamName helper) helperType)
+            (inferHandlerLocals rest accumulated continuation)
+    inferHandlerLocals (Value variable value:rest) accumulated continuation =
+      infer value `tcBind` \localComputation ->
+        let (localRow, localType) = splitComputationType localComputation
+        in rowUnion accumulated localRow `tcBind` \combined ->
+             tcLocal (insertValueBinding (name variable) localType)
+               (inferHandlerLocals rest combined continuation)
+    inferHandlerLocals (_:rest) accumulated continuation =
+      inferHandlerLocals rest accumulated continuation
+
+    isHandlerLocal operationNames (Function helper) =
+      lamName helper `Prelude.notElem` operationNames
+    isHandlerLocal _ Value{} = True
+    isHandlerLocal _ _ = False
+
+    inferOperationRows Nothing _ _ = tcPure RowEmpty
+    inferOperationRows (Just declaration) implementations outputType =
+      let effectArguments = case effectTypeApplication handledEffect of
+            Just (_, arguments) -> arguments
+            Nothing -> []
+          effectMapping = Prelude.zip
+            (Prelude.map name (effectParameters declaration)) effectArguments
+      in tcMapM (inferOperationRow declaration effectMapping outputType)
+           implementations `tcBind` \rows -> tcFoldM rowUnion RowEmpty rows
+
+    inferOperationRow declaration effectMapping outputType implementation =
+      case [operation | operation <- effectOperations declaration,
+                        lamName operation == lamName implementation] of
+        [] -> tcPure RowEmpty
+        operation:_ ->
+          withOperationBindings effectMapping operation implementation $ \mapping ->
+            let expectedOperationResult = substituteEffectTerms mapping
+                  (lamType operation)
+                resumeType = Pi Nothing expectedOperationResult outputType
+                inferBody = case body implementation of
+                  Intrinsic -> tcPure RowEmpty
+                  UNDEFINED -> tcPure RowEmpty
+                  implementationBody -> infer implementationBody `tcBind` \bodyComputation ->
+                    let (bodyRow, bodyType) = splitComputationType bodyComputation
+                    in tcTry (subtype bodyType outputType) `tcBind` \accepted ->
+                      case accepted of
+                        Just _ -> tcPure bodyRow
+                        Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+                          ("handler operation " ++ lamName implementation
+                            ++ " returns " ++ showTy bodyType
+                            ++ ", but this installation returns "
+                            ++ showTy outputType)) `tcBind` \_ -> tcPure bodyRow
+            in case effectResumptionMode declaration of
+                ResumptionAbort -> inferBody
+                _ -> tcLocal (insertValueBinding "resume" resumeType) inferBody
+
+    withOperationBindings initialMapping operation implementation continuation =
+      if Prelude.length (params operation) /= Prelude.length (params implementation)
+      then tcFail (EffectError "TLC-EFFECT-0003"
+        ("handler operation " ++ lamName implementation
+          ++ " has incompatible parameter arity"))
+      else go initialMapping (params operation) (params implementation)
+      where
+        go mapping [] [] = continuation mapping
+        go mapping (expected:expectedRest) (actual:actualRest) =
+          let expectedType = substituteEffectTerms mapping
+                (unwrapImplicit (typ expected))
+              nextMapping
+                | name expected == "" || name expected == "_" = mapping
+                | otherwise = (name expected, Id (name actual)) : mapping
+          in normalizeTypeExpr expectedType `tcBind` \normalizedExpected ->
+               tcLocal (insertValueBinding (name actual) normalizedExpected)
+                 (go nextMapping expectedRest actualRest)
+        go _ _ _ = tcFail (EffectError "TLC-EFFECT-0003"
+          "internal handler operation arity mismatch")
+
 -- | Apply a function type to arguments
 inferApp :: Expr -> [Expr] -> TC Expr
-inferApp fTy [] = tcPure fTy
--- Dependent Pi: substitute the bound variable in return type.
--- Uses subsumption: if unify fails, try subtype (e.g., Dog <: Animal).
--- On subtype success, bind the variable to paramTy (the declared static type),
--- not argTy — this matches OOP semantics where the function body sees only
--- the declared parameter type, preserving 1:1 mapping to target platforms.
-inferApp (Pi (Just name) paramTy retTy) (arg:rest) =
-  -- Dependent binders still require bidirectional argument checking. In
-  -- particular, a higher-rank lambda cannot synthesize its quantified type;
-  -- it must be checked against the Pi domain first.
-  tcTry (checkElab arg paramTy) `tcBind` \checkedResult ->
-    let stripAccepted (Typed e _) = stripAccepted e
-        stripAccepted e = e
-        proceed acceptedTerm =
-            withCompilerEnv (tcPure (substituteDependentTail (Just name) acceptedTerm retTy)) (\env ->
-              let retTy' = normalizeTy env (substituteDependentTail (Just name) acceptedTerm retTy)
-              in tcPure retTy') `tcBind` \retTy'' ->
-                applySubst retTy'' `tcBind` \retTy''' ->
-                   inferApp retTy''' rest
-    in case checkedResult of
-      Just accepted -> proceed (stripAccepted accepted)
-      Nothing ->
-        infer arg `tcBind` \argTy ->
-          tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ -> proceed arg
--- Non-dependent arrow
-inferApp (Pi Nothing paramTy retTy) (arg:rest) =
-  tcWithContext "argument of application" (check arg paramTy) `tcBind` \_ ->
-    applySubst retTy `tcBind` \retTy' ->
-      inferApp retTy' rest
--- Unknown function type: create fresh vars
-inferApp (Meta v) args =
-  tcMapM (\arg -> infer arg) args `tcBind` \argTys ->
-    freshMeta `tcBind` \retTy ->
-      let fnTy = Prelude.foldr (\a b -> Pi Nothing a b) retTy argTys
-      in bind v fnTy `tcBind` \_ -> tcPure retTy
--- Type variable (Id "a") — might be a function type, constrain it
-inferApp ty@(Id n) args | not (Prelude.null n) && Prelude.head n >= 'a' && Prelude.head n <= 'z' =
-  tcMapM infer args `tcBind` \argTys ->
-    freshMeta `tcBind` \retTy ->
-      let fnTy = Prelude.foldr (\a b -> Pi Nothing a b) retTy argTys
-      in tcTry (unify ty fnTy) `tcBind` \_ -> tcPure retTy
+inferApp functionTy arguments = go RowEmpty functionTy arguments
+  where
+    go accumulated ty [] =
+      let (resultRow, resultTy) = splitComputationType ty
+      in rowUnion accumulated resultRow `tcBind` \combined ->
+           tcPure (mkComputationType combined resultTy)
+    go accumulated (Pi binder paramTy retTy) (argument:rest) =
+      inferArgument argument paramTy `tcBind` \(argumentRow, acceptedTy, acceptedTerm) ->
+        tcWithContext "argument of application" (subtype acceptedTy paramTy) `tcBind` \_ ->
+          rowUnion accumulated argumentRow `tcBind` \accumulated' ->
+            let substituted = substituteDependentTail binder acceptedTerm retTy
+            in withCompilerEnv (tcPure substituted)
+                (\env -> tcPure (normalizeTy env substituted)) `tcBind` \retTy' ->
+                  applySubst retTy' `tcBind` \retTy'' ->
+                    go accumulated' retTy'' rest
+    go accumulated (Meta variable) remaining =
+      inferArguments remaining `tcBind` \(argumentRows, argumentTypes) ->
+        freshMeta `tcBind` \retTy ->
+          let inferredFunction = Prelude.foldr (\a b -> Pi Nothing a b) retTy argumentTypes
+          in bind variable inferredFunction `tcBind` \_ ->
+               rowUnion accumulated argumentRows `tcBind` \combined ->
+                 tcPure (mkComputationType combined retTy)
+    go accumulated ty@(Id n) remaining
+      | not (Prelude.null n) && Data.Char.isLower (Prelude.head n) =
+          inferArguments remaining `tcBind` \(argumentRows, argumentTypes) ->
+            freshMeta `tcBind` \retTy ->
+              let inferredFunction = Prelude.foldr (\a b -> Pi Nothing a b) retTy argumentTypes
+              in tcTry (unify ty inferredFunction) `tcBind` \_ ->
+                   rowUnion accumulated argumentRows `tcBind` \combined ->
+                     tcPure (mkComputationType combined retTy)
+    go accumulated ty remaining =
+      inferArguments remaining `tcBind` \(argumentRows, _) ->
+        let isConcrete = case ty of
+              Id n -> not (Prelude.null n) && Data.Char.isUpper (Prelude.head n)
+              App (Id n) _ -> not (Prelude.null n) && Data.Char.isUpper (Prelude.head n)
+              U _ -> True
+              _ -> False
+            problem = OtherError $ "Cannot apply non-function type '" ++ showTy ty
+              ++ "' to " ++ show (Prelude.length remaining) ++ " argument(s)"
+            report = if isConcrete then tcHardWarn problem else tcWarnOrFail problem
+        in report `tcBind` \_ -> freshMeta `tcBind` \retTy ->
+             rowUnion accumulated argumentRows `tcBind` \combined ->
+               tcPure (mkComputationType combined retTy)
 
--- Not an arrow type — error (always reported, even in permissive mode for concrete types)
-inferApp ty args =
-  let isConcrete = case ty of
-        Id n -> not (Prelude.null n) && (Prelude.head n >= 'A' && Prelude.head n <= 'Z')
-        App (Id n) _ -> not (Prelude.null n) && (Prelude.head n >= 'A' && Prelude.head n <= 'Z')
-        U _ -> True
-        _ -> False
-      errMsg = OtherError $ "Cannot apply non-function type '" ++ showTy ty ++ "' to " ++ show (Prelude.length args) ++ " argument(s)"
-      reportErr = if isConcrete then tcHardWarn errMsg else tcWarnOrFail errMsg
-  in tcMapM infer args `tcBind` \_ ->
-       reportErr `tcBind` \_ -> freshMeta
+    inferArgument argument@(Function _) expectedTy
+      | expectsPolymorphicValue expectedTy =
+          check argument expectedTy `tcBind` \_ ->
+            tcPure (RowEmpty, expectedTy, argument)
+    inferArgument argument expectedTy =
+      tcTry (infer argument) `tcBind` \inferred ->
+        case inferred of
+          Just computationTy ->
+            let (row, valueTy) = splitComputationType computationTy
+            in tcPure (row, valueTy, argument)
+          Nothing -> checkElab argument expectedTy `tcBind` \accepted ->
+            tcPure (RowEmpty, expectedTy, stripAccepted accepted)
+
+    inferArguments values =
+      tcMapM (\value -> infer value `tcBind` \computationTy ->
+        let (row, valueTy) = splitComputationType computationTy
+        in tcPure (row, valueTy)) values `tcBind` \parts ->
+          tcFoldM (\combined (row, _) -> rowUnion combined row) RowEmpty parts `tcBind` \rows ->
+            tcPure (rows, Prelude.map snd parts)
+
+    stripAccepted (Typed value _) = stripAccepted value
+    stripAccepted value = value
 
 -- | Infer type of a Lambda definition
 inferLambda :: Lambda -> TC Expr
@@ -2630,7 +3117,9 @@ inferLambda lam =
      let extendEnv env = env { varTypes =
            (if selfName /= "" && selfName `Prelude.notElem` paramNames && not nameInGlobalEnv
             then Map.insert selfName selfTy else id) $
-           Prelude.foldl (\m (n,t) -> Map.insert n t m) (varTypes env) paramBindings }
+           Prelude.foldl (\m (n,t) -> Map.insert n t m) (varTypes env) paramBindings
+          , effectLabelTypes = Map.union (effectLabelsFromType retTy)
+              (effectLabelTypes env) }
      in tcLocal extendEnv (
             case retTy of
               Meta _ -> infer (body lam)
@@ -2651,6 +3140,8 @@ collectFreeTypeVarIds (Pi _ a b) = collectFreeTypeVarIds a <> collectFreeTypeVar
 collectFreeTypeVarIds (Sigma _ a b) = collectFreeTypeVarIds a <> collectFreeTypeVarIds b
 collectFreeTypeVarIds (Telescope fields) = Set.unions (Prelude.map (collectFreeTypeVarIds . snd) fields)
 collectFreeTypeVarIds (RowExtend _ t r) = collectFreeTypeVarIds t <> collectFreeTypeVarIds r
+collectFreeTypeVarIds (EffType row resultTy) =
+  collectFreeTypeVarIds row <> collectFreeTypeVarIds resultTy
 collectFreeTypeVarIds _ = Set.empty
 
 -- | Check if a name looks like a type variable (lowercase start, short).
@@ -2680,8 +3171,9 @@ inferActionStmt (ActionExpr expr) = infer expr
 inferLetBinds :: [(Var, Expr)] -> TC ()
 inferLetBinds [] = tcPure ()
 inferLetBinds ((v, e):rest) =
-  infer e `tcBind` \ty ->
-    generalize ty `tcBind` \genTy ->
+  infer e `tcBind` \computationTy ->
+    let (_, valueTy) = splitComputationType computationTy
+    in generalize valueTy `tcBind` \genTy ->
       tcLocal (\env -> env { varTypes = Map.insert (name v) genTy (varTypes env) }) (
         inferLetBinds rest
       )
@@ -2690,11 +3182,15 @@ inferLetBinds ((v, e):rest) =
 inferLetBindsAndBody :: [(Var, Expr)] -> Expr -> TC Expr
 inferLetBindsAndBody [] bodyExpr = infer bodyExpr
 inferLetBindsAndBody ((v, e):rest) bodyExpr =
-  infer e `tcBind` \ty ->
-    generalize ty `tcBind` \genTy ->
+  infer e `tcBind` \bindingComputation ->
+    let (bindingRow, valueTy) = splitComputationType bindingComputation
+    in generalize valueTy `tcBind` \genTy ->
       tcLocal (\env -> env { varTypes = Map.insert (name v) genTy (varTypes env) }) (
         inferLetBindsAndBody rest bodyExpr
-      )
+      ) `tcBind` \bodyComputation ->
+        let (bodyRow, bodyTy) = splitComputationType bodyComputation
+        in rowUnion bindingRow bodyRow `tcBind` \combined ->
+             tcPure (mkComputationType combined bodyTy)
 
 -- Constructor names may be qualified by module loading, and expected types may
 -- retain internal wrappers. Keep equality introduction recognition independent
@@ -2817,7 +3313,7 @@ check expr expectedTy =
 
 checkByInference :: Expr -> Expr -> TC ()
 checkByInference expr expectedTy =
-  infer expr `tcBind` \inferredTy ->
+  tcLocal (withExpectedEffectLabels expectedTy) (infer expr) `tcBind` \inferredTy ->
     tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \result ->
       case result of
         Just _  -> tcPure ()
@@ -2825,7 +3321,9 @@ checkByInference expr expectedTy =
           tcTry (subtype inferredTy expectedTy) `tcBind` \subResult ->
             case subResult of
               Just _  -> tcPure ()
-              Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy)
+              Nothing -> case effectCheckMismatch expectedTy inferredTy of
+                Just effectError -> tcWarnOrFail effectError
+                Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy)
 
 checkLambdaAgainst :: Lambda -> Expr -> TC ()
 checkLambdaAgainst lam expectedTy =
@@ -2948,6 +3446,68 @@ inferElab (App (Id "downcast") [targetExpr, valueExpr]) =
             targetExpr' = Typed targetExpr (U (LConst 0))
         in tcPure (Typed (App (Id "downcast") [targetExpr', valueExpr']) resultTy, resultTy)
 
+inferElab (App (Id sequencing) [value, Function continuation])
+  | sequencing == "effectBind" || sequencing == "effectSeq" =
+      inferElab value `tcBind` \(value', valueComputation) ->
+        let (valueRow, valueTy) = splitComputationType valueComputation
+        in case params continuation of
+          [binder] ->
+            let typedBinder = binder { typ = valueTy }
+                extend env = env
+                  { varTypes = Map.insert (name binder) valueTy (varTypes env) }
+            in tcLocal extend (inferElab (body continuation)) `tcBind` \(rest', restComputation) ->
+                 let (restRow, restTy) = splitComputationType restComputation
+                     continuation' = continuation
+                       { params = [typedBinder], body = rest', lamType = restComputation }
+                 in rowUnion valueRow restRow `tcBind` \combined ->
+                      let resultTy = mkComputationType combined restTy
+                      in tcPure (Typed (App (Function continuation') [value']) resultTy, resultTy)
+          binders -> tcWarnOrFail (ArityMismatch 1 (Prelude.length binders)) `tcBind` \_ ->
+            freshMeta `tcBind` \ty -> tcPure (Typed value' ty, ty)
+
+-- Immediate unary lambdas are the checked core form of action-local `x = e`
+-- bindings as well as ordinary IIFEs. Infer the argument first so an omitted
+-- binder annotation is closed before Stage-R and evidence selection.
+inferElab (App (Function continuation) [value]) =
+  inferElab value `tcBind` \(value', valueComputation) ->
+    let (valueRow, valueTy) = splitComputationType valueComputation
+    in case params continuation of
+      [binder] ->
+        let binderTy = if typ binder == UNDEFINED then valueTy else typ binder
+            typedBinder = binder { typ = binderTy }
+            extend env = env
+              { varTypes = Map.insert (name binder) binderTy (varTypes env) }
+        in tcWithContext "argument of immediate lambda"
+             (subtype valueTy binderTy) `tcBind` \_ ->
+             tcLocal extend (inferElab (body continuation))
+               `tcBind` \(body', bodyComputation) ->
+                 let (bodyRow, bodyTy) = splitComputationType bodyComputation
+                     continuation' = continuation
+                       { params = [typedBinder]
+                       , body = body'
+                       , lamType = bodyComputation
+                       }
+                 in rowUnion valueRow bodyRow `tcBind` \combined ->
+                      let resultTy = mkComputationType combined bodyTy
+                      in tcPure
+                        (Typed (App (Function continuation') [value']) resultTy,
+                         resultTy)
+      binders -> tcWarnOrFail (ArityMismatch 1 (Prelude.length binders)) `tcBind` \_ ->
+        freshMeta `tcBind` \ty -> tcPure (Typed value' ty, ty)
+
+inferElab (App qualified@(RecFieldAccess (operation, _) (Id label)) args) =
+  tcAsk `tcBind` \tcEnv ->
+    if Map.member label (varTypes tcEnv)
+    then inferElab qualified `tcBind` \(qualified', functionTy) ->
+      applySubst functionTy `tcBind` \functionTy' ->
+        inferAppElab qualified' functionTy' args
+    else lookupEffectOperationType (Just label) operation `tcBind` \resolved ->
+      case resolved of
+        Just functionTy -> inferAppElab (Typed qualified functionTy) functionTy args
+        Nothing -> inferElab qualified `tcBind` \(qualified', functionTy) ->
+          applySubst functionTy `tcBind` \functionTy' ->
+            inferAppElab qualified' functionTy' args
+
 -- Function application: f(args)
 inferElab (App f args) =
   inferElab f `tcBind` \(f', fTy) ->
@@ -2969,26 +3529,15 @@ inferElab (NTuple fields) =
 
 -- Function definition
 inferElab (Function lam) = inferLambdaElab lam
+inferElab (Action lam) = inferLambdaElab lam
 
--- Pattern matches: infer ALL branches and unify their types
+-- Pattern matches: elaborate every branch, require one value type, and union rows.
 inferElab (PatternMatches cases) =
   case cases of
     [] -> freshMeta `tcBind` \ty -> tcPure (Typed (PatternMatches []) ty, ty)
-    (c:cs) ->
-      inferElab c `tcBind` \(c', firstTy) ->
-        tcMapM (\ci ->
-          inferElab ci `tcBind` \(ci', branchTy) ->
-            applySubst firstTy `tcBind` \firstTy' ->
-              applySubst branchTy `tcBind` \branchTy' ->
-                tcWithContext "pattern match branches must have same type"
-                  (tcTry (unify branchTy' firstTy') `tcBind` \result ->
-                    case result of
-                      Just _  -> tcPure ()
-                      Nothing -> tcHardWarn (Mismatch firstTy' branchTy'))
-                `tcBind` \_ -> tcPure ci'
-        ) cs `tcBind` \cs' ->
-          applySubst firstTy `tcBind` \resTy ->
-            tcPure (Typed (PatternMatches (c':cs')) resTy, resTy)
+    _ -> tcMapM inferElab cases `tcBind` \elabPairs ->
+      combineBranchComputationTypes (Prelude.map snd elabPairs) `tcBind` \resultTy ->
+        tcPure (Typed (PatternMatches (Prelude.map fst elabPairs)) resultTy, resultTy)
 
 -- CaseOf: bind pattern variables before inferring body
 inferElab (CaseOf pats bodyExpr si) =
@@ -3014,12 +3563,9 @@ inferElab (ExpandedCase checks bodyExpr si) =
 
 -- Statements
 inferElab (Statements stmts) =
-  case stmts of
-    [] -> tcPure (Typed (Statements []) (Id "Unit"), Id "Unit")
-    _ -> tcMapM inferElab stmts `tcBind` \elabPairs ->
-           let stmts' = Prelude.map fst elabPairs
-               lastTy = snd (Prelude.last elabPairs)
-           in tcPure (Typed (Statements stmts') lastTy, lastTy)
+  tcMapM inferElab stmts `tcBind` \elabPairs ->
+    combineSequentialComputationTypes (Prelude.map snd elabPairs) `tcBind` \resultTy ->
+      tcPure (Typed (Statements (Prelude.map fst elabPairs)) resultTy, resultTy)
 
 -- Unary/Binary ops: delegate to App elaboration
 inferElab (UnaryOp opName e) = inferElab (App (Id opName) [e])
@@ -3030,10 +3576,11 @@ inferElab e@(U l) = tcPure (Typed e (U (levelSucc l)), U (levelSucc l))
 
 -- If-then-else
 inferElab (IfThenElse cond thenE elseE) =
-  checkElab cond (Id "Bool") `tcBind` \cond' ->
+  inferElab cond `tcBind` \(cond', conditionTy) ->
     inferElab thenE `tcBind` \(then', tTy) ->
-      checkElab elseE tTy `tcBind` \else' ->
-        tcPure (Typed (IfThenElse cond' then' else') tTy, tTy)
+      inferElab elseE `tcBind` \(else', elseTy) ->
+        combineConditionalComputationTypes conditionTy tTy elseTy `tcBind` \resultTy ->
+          tcPure (Typed (IfThenElse cond' then' else') resultTy, resultTy)
 
 -- Let-in
 inferElab (LetIn binds bodyExpr) = inferLetBindsElabAndBody binds bodyExpr
@@ -3086,12 +3633,9 @@ inferElab (ArrayLit es) =
 
 -- ActionBlock
 inferElab (ActionBlock stmts) =
-  case stmts of
-    [] -> tcPure (Typed (ActionBlock []) (Id "Unit"), Id "Unit")
-    _ -> tcMapM inferActionStmtElab stmts `tcBind` \elabPairs ->
-           let stmts' = Prelude.map fst elabPairs
-               lastTy = snd (Prelude.last elabPairs)
-           in tcPure (Typed (ActionBlock stmts') lastTy, lastTy)
+  tcMapM inferActionStmtElab stmts `tcBind` \elabPairs ->
+    combineSequentialComputationTypes (Prelude.map snd elabPairs) `tcBind` \resultTy ->
+      tcPure (Typed (ActionBlock (Prelude.map fst elabPairs)) resultTy, resultTy)
 
 -- ReprCast
 inferElab (ReprCast e tp) =
@@ -3106,13 +3650,35 @@ inferElab (SubtypeCoerce e fromTy toTy) =
 
 -- HandleWith
 inferElab (HandleWith comp handler) =
-  inferElab comp `tcBind` \(comp', compTy) ->
-    inferElab handler `tcBind` \(handler', _) ->
-      applySubst compTy `tcBind` \compTy' ->
-        let resTy = case compTy' of
-              EffType _row resTy' -> resTy'
-              _ -> compTy'
-        in tcPure (Typed (HandleWith comp' handler') resTy, resTy)
+  inferElab handler `tcBind` \(handler', handlerComputation) ->
+    let (handlerRow, handlerValueTy) = splitComputationType handlerComputation
+    in case handlerEffectFromType handlerValueTy of
+      Nothing -> tcWarnOrFail (OtherError
+        ("handle expects an effect handler, got " ++ showTy handlerValueTy)) `tcBind` \_ ->
+          freshMeta `tcBind` \ty -> tcPure (Typed (HandleWith comp handler') ty, ty)
+      Just handledEffect ->
+        tcLocal (addHandledEffectLabel handledEffect) (inferElab comp)
+          `tcBind` \(comp', compTy) ->
+            applySubst compTy `tcBind` \compTy' ->
+              let (computationRow, inputTy) = splitComputationType compTy'
+                  subtract RowEmpty = tcPure RowEmpty
+                  subtract row = rowSubtractEffect row handledEffect `tcBind`
+                    \(_, residual) -> tcPure residual
+              in subtract computationRow `tcBind` \residual ->
+                   rowUnion handlerRow residual `tcBind` \combined ->
+                     inferHandlerReturnType handler handledEffect inputTy combined `tcBind` \resTy ->
+                       tcPure (Typed (HandleWith comp' handler') resTy, resTy)
+  where
+    addHandledEffectLabel effectTy env =
+      let matching = [label | (label, candidate) <- Map.toList (effectLabelTypes env),
+                              effectTypeHead candidate == effectTypeHead effectTy]
+          fallback = case effectTypeHead effectTy of
+            Just (first:rest) -> Data.Char.toLower first : rest
+            _ -> "effect"
+          label = case matching of
+            existing:_ -> existing
+            [] -> fallback
+      in env { effectLabelTypes = Map.insert label effectTy (effectLabelTypes env) }
 
 -- OverrideApp: infer the inner call
 inferElab (OverrideApp func overrides args) =
@@ -3157,8 +3723,10 @@ inferElab e@(PrivateDecl _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(OpaqueTy _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(TargetBlock _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(TargetSwitch _) = infer e `tcBind` \ty -> tcPure (e, ty)
-inferElab e@(EffectDecl _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
+inferElab e@(EffectDecl _ _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(HandlerDecl _ _ _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
+inferElab e@(HandlerReturn _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
+inferElab e@(HandlerFinally _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(EffType _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Repr _ _ _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(FixityDecl _ _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
@@ -3170,8 +3738,6 @@ inferElab e@(Telescope _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(Exists _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(RecordType _ _) = infer e `tcBind` \ty -> tcPure (e, ty)
 inferElab e@(DeclBlock _) = infer e `tcBind` \ty -> tcPure (e, ty)
-inferElab e@(Action _) = infer e `tcBind` \ty -> tcPure (e, ty)
-
 -- Catch-all: delegate to infer
 inferElab e = infer e `tcBind` \ty -> tcPure (e, ty)
 
@@ -3254,7 +3820,7 @@ checkElab expr expectedTy =
 
 checkElabByInference :: Expr -> Expr -> TC Expr
 checkElabByInference expr expectedTy =
-  inferElab expr `tcBind` \(elab, inferredTy) ->
+  tcLocal (withExpectedEffectLabels expectedTy) (inferElab expr) `tcBind` \(elab, inferredTy) ->
     tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \result ->
       case result of
         Just _  -> tcPure (Typed elab expectedTy)
@@ -3262,8 +3828,28 @@ checkElabByInference expr expectedTy =
           tcTry (subtype inferredTy expectedTy) `tcBind` \subResult ->
             case subResult of
               Just _  -> tcPure (Typed (SubtypeCoerce elab inferredTy expectedTy) expectedTy)
-              Nothing -> tcWarnOrFail (Mismatch expectedTy inferredTy) `tcBind` \_ ->
-                tcPure elab  -- keep untyped on error
+              Nothing ->
+                let mismatch = Maybe.fromMaybe (Mismatch expectedTy inferredTy)
+                      (effectCheckMismatch expectedTy inferredTy)
+                in tcWarnOrFail mismatch `tcBind` \_ ->
+                     tcPure elab  -- keep untyped on error
+
+effectCheckMismatch :: Expr -> Expr -> Maybe TCError
+effectCheckMismatch expectedTy (EffType actualRow actualTy) =
+  case expectedTy of
+    EffType expectedRow _ -> Just (EffectError "TLC-EFFECT-0002"
+      ("effect row " ++ showRow actualRow ++ " is not compatible with expected row "
+        ++ showRow expectedRow))
+    _ -> Just (EffectError "TLC-EFFECT-0006"
+      ("unhandled effect row " ++ showRow actualRow
+        ++ " cannot inhabit pure result type " ++ showTy expectedTy
+        ++ " (computed value type " ++ showTy actualTy ++ ")"))
+effectCheckMismatch _ _ = Nothing
+
+withExpectedEffectLabels :: Expr -> TCEnv -> TCEnv
+withExpectedEffectLabels expectedTy env = env
+  { effectLabelTypes = Map.union (effectLabelsFromType expectedTy)
+      (effectLabelTypes env) }
 
 checkMatchApplicationElab :: Lambda -> Expr -> Expr -> TC Expr
 checkMatchApplicationElab lam scrutinee expectedTy =
@@ -3336,7 +3922,7 @@ checkRowLiteralElab actual expectedRow =
 inferAppElab :: Expr -> Expr -> [Expr] -> TC (Expr, Expr)
 inferAppElab f' fTy args =
     emitCalleeConstraint f' `tcBind` \_ ->
-      goApp fTy args [] `tcBind` \(elabArgs, retTy) ->
+      goApp RowEmpty fTy args [] `tcBind` \(elabArgs, retTy) ->
         -- Parentheses are semantically significant even when the argument list
         -- is empty: f is a function value, while f() invokes a nullary
         -- function. Dropping App here made downstream codegen emit a closure
@@ -3358,48 +3944,50 @@ inferAppElab f' fTy args =
               Nothing -> tcPure ()
         Nothing -> tcPure ()
 
-    goApp ty [] acc = tcPure (acc, ty)
-    -- Non-dependent arrow
-    goApp (Pi Nothing paramTy retTy) (arg:rest) acc =
-      checkElab arg paramTy `tcBind` \arg' ->
-        applySubst retTy `tcBind` \retTy' -> goApp retTy' rest (arg':acc)
-    -- Dependent Pi: substitute the accepted elaborated term. Nominal
-    -- subsumption is explicit, and that coercion term enters the codomain.
-    goApp (Pi (Just pname) paramTy retTy) (arg:rest) acc =
-      tcTry (tcWithContext "argument of dependent application"
-        (checkElab arg paramTy)) `tcBind` \checkedResult ->
-        let proceed acceptedArg acceptedTerm =
-                withCompilerEnv (tcPure (substituteDependentTail (Just pname) acceptedTerm retTy)) (\env ->
-                  let retTy' = normalizeTy env (substituteDependentTail (Just pname) acceptedTerm retTy)
-                  in tcPure retTy') `tcBind` \retTy'' ->
-                    applySubst retTy'' `tcBind` \retTy''' ->
-                      goApp retTy''' rest (acceptedArg:acc)
-        in case checkedResult of
-          Just acceptedArg -> proceed acceptedArg (stripOuterType acceptedArg)
-          Nothing ->
-            inferElab arg `tcBind` \(arg', argTy) ->
-              tcWarnOrFail (Mismatch paramTy argTy) `tcBind` \_ ->
-                proceed arg' (stripOuterType arg')
+    goApp accumulated ty [] acc =
+      let (resultRow, resultTy) = splitComputationType ty
+      in rowUnion accumulated resultRow `tcBind` \combined ->
+           tcPure (acc, mkComputationType combined resultTy)
+    goApp accumulated (Pi binder paramTy retTy) (arg:rest) acc =
+      elaborateArgument arg paramTy `tcBind` \(acceptedArg, argumentRow) ->
+        rowUnion accumulated argumentRow `tcBind` \accumulated' ->
+          let acceptedTerm = stripOuterType acceptedArg
+              substituted = substituteDependentTail binder acceptedTerm retTy
+          in withCompilerEnv (tcPure substituted)
+               (\env -> tcPure (normalizeTy env substituted)) `tcBind` \retTy' ->
+                 applySubst retTy' `tcBind` \retTy'' ->
+                   goApp accumulated' retTy'' rest (acceptedArg:acc)
     -- Unknown function type: create fresh vars
-    goApp (Meta v) remaining acc =
+    goApp accumulated (Meta v) remaining acc =
       tcMapM inferElab remaining `tcBind` \pairs ->
-        let args' = Prelude.map fst pairs
-            argTys = Prelude.map snd pairs
-        in freshMeta `tcBind` \retTy ->
-          let fnTy = Prelude.foldr (\a b -> Pi Nothing a b) retTy argTys
-          in bind v fnTy `tcBind` \_ ->
-            tcPure (Prelude.reverse acc ++ args', retTy)
+        let parts = Prelude.map (splitComputationType . snd) pairs
+            args' = Prelude.zipWith
+              (\(expression, _) (_, valueTy) -> annotateValue valueTy expression)
+              pairs parts
+            argTys = Prelude.map snd parts
+        in tcFoldM (\row (nextRow, _) -> rowUnion row nextRow)
+             accumulated parts `tcBind` \combined ->
+               freshMeta `tcBind` \retTy ->
+                 let fnTy = Prelude.foldr (\a b -> Pi Nothing a b) retTy argTys
+                 in bind v fnTy `tcBind` \_ ->
+                      tcPure (Prelude.reverse acc ++ args', mkComputationType combined retTy)
     -- Type variable (Id "a") — might be a function type
-    goApp ty@(Id n) remaining acc | not (Prelude.null n) && Prelude.head n >= 'a' && Prelude.head n <= 'z' =
+    goApp accumulated ty@(Id n) remaining acc
+      | not (Prelude.null n) && Data.Char.isLower (Prelude.head n) =
       tcMapM inferElab remaining `tcBind` \pairs ->
-        let args' = Prelude.map fst pairs
-            argTys = Prelude.map snd pairs
-        in freshMeta `tcBind` \retTy ->
-          let fnTy = Prelude.foldr (\a b -> Pi Nothing a b) retTy argTys
-          in tcTry (unify ty fnTy) `tcBind` \_ ->
-            tcPure (Prelude.reverse acc ++ args', retTy)
+        let parts = Prelude.map (splitComputationType . snd) pairs
+            args' = Prelude.zipWith
+              (\(expression, _) (_, valueTy) -> annotateValue valueTy expression)
+              pairs parts
+            argTys = Prelude.map snd parts
+        in tcFoldM (\row (nextRow, _) -> rowUnion row nextRow)
+             accumulated parts `tcBind` \combined ->
+               freshMeta `tcBind` \retTy ->
+                 let fnTy = Prelude.foldr (\a b -> Pi Nothing a b) retTy argTys
+                 in tcTry (unify ty fnTy) `tcBind` \_ ->
+                      tcPure (Prelude.reverse acc ++ args', mkComputationType combined retTy)
     -- Not an arrow type — error
-    goApp ty remaining acc =
+    goApp accumulated ty remaining acc =
       let isConcrete = case ty of
             Id n -> not (Prelude.null n) && (Prelude.head n >= 'A' && Prelude.head n <= 'Z')
             App (Id n) _ -> not (Prelude.null n) && (Prelude.head n >= 'A' && Prelude.head n <= 'Z')
@@ -3409,12 +3997,49 @@ inferAppElab f' fTy args =
           reportErr = if isConcrete then tcHardWarn errMsg else tcWarnOrFail errMsg
       in tcMapM inferElab remaining `tcBind` \pairs ->
            let args' = Prelude.map fst pairs
-           in reportErr `tcBind` \_ ->
-             freshMeta `tcBind` \retTy ->
-               tcPure (Prelude.reverse acc ++ args', retTy)
+               parts = Prelude.map (splitComputationType . snd) pairs
+           in tcFoldM (\row (nextRow, _) -> rowUnion row nextRow)
+                accumulated parts `tcBind` \combined ->
+                  reportErr `tcBind` \_ ->
+                    freshMeta `tcBind` \retTy ->
+                      tcPure (Prelude.reverse acc ++ args', mkComputationType combined retTy)
 
     stripOuterType (Typed e _) = stripOuterType e
     stripOuterType e = e
+
+    elaborateArgument argument@(Function _) expectedTy
+      | expectsPolymorphicValue expectedTy =
+          checkElab argument expectedTy `tcBind` \accepted ->
+            tcPure (accepted, RowEmpty)
+    elaborateArgument argument expectedTy =
+      inferElab argument `tcBind` \(argument', argumentTy) ->
+        let (argumentRow, argumentValueTy) = splitComputationType argumentTy
+        in acceptArgument argument' argumentValueTy expectedTy `tcBind` \accepted ->
+             tcPure (accepted, argumentRow)
+
+    acceptArgument elaborated inferredTy expectedTy =
+      tcTry (definitionallyEqual inferredTy expectedTy) `tcBind` \equal ->
+        case equal of
+          Just _ -> tcPure (annotateValue expectedTy elaborated)
+          Nothing -> tcWithContext "argument of elaborated application"
+            (subtype inferredTy expectedTy) `tcBind` \_ ->
+              tcPure (Typed
+                (SubtypeCoerce (stripOuterType elaborated) inferredTy expectedTy)
+                expectedTy)
+
+    annotateValue valueTy typed@(Typed _ computationTy)
+      | computationTy == valueTy = typed
+      | otherwise = Typed typed valueTy
+    annotateValue valueTy expression = Typed expression valueTy
+
+expectsPolymorphicValue :: Expr -> Bool
+expectsPolymorphicValue (Pi (Just _) binderTy _) =
+  isTypeLevelBinderType binderTy
+expectsPolymorphicValue (LevelConstrained _ valueTy) =
+  expectsPolymorphicValue valueTy
+expectsPolymorphicValue (Typed valueTy _) =
+  expectsPolymorphicValue valueTy
+expectsPolymorphicValue _ = False
 
 -- | Infer type of a Lambda definition and return elaborated form.
 -- Returns (Function elaboratedLam, funcType).
@@ -3457,6 +4082,21 @@ callKindForHead :: Environment -> Maybe SemanticWitness -> Name -> [Expr] -> Exp
 callKindForHead cenv mWitness fname exprArgs fTy =
   case mWitness of
     Just w -> EvidenceCall w
+    Nothing | Just request <- effectRequestFor cenv Nothing fname fTy ->
+      EffectCall request
+    Nothing | Just operationIds <- Map.lookup fname (effectOps cenv) ->
+      let effectName = case operationIds of
+            operation:_ -> operationEffect operation
+            [] -> ""
+      in HandlerCall HandlerObligation
+          { oblMethod = fname
+          , oblId = obligationSemanticId fname effectName Nothing []
+          , oblClass = effectName
+          , oblTag = Nothing
+          , oblTypeArgs = []
+          , oblExprArgs = exprArgs
+          , oblOrigin = OriginCallSite
+          }
     Nothing ->
       case lookupLambda fname cenv of
         Just lam ->
@@ -3469,19 +4109,7 @@ callKindForHead cenv mWitness fname exprArgs fTy =
                     Just obl -> SemanticCall obl
                     Nothing -> maybe DirectCall SemanticCall
                       (obligationFromStructureMethod cenv fname exprArgs)
-                _ ->
-                  if Map.member fname (effectOps cenv)
-                    then let effectName = maybe "" id (Map.lookup fname (effectOps cenv))
-                         in HandlerCall HandlerObligation
-                              { oblMethod = fname
-                              , oblId = obligationSemanticId fname effectName Nothing []
-                              , oblClass = effectName
-                              , oblTag = Nothing
-                              , oblTypeArgs = []
-                              , oblExprArgs = exprArgs
-                              , oblOrigin = OriginCallSite
-                              }
-                    else DirectCall
+                _ -> DirectCall
         Nothing -> DirectCall
 
 -- Structure method wrappers retain the structure's implicit type binders, but
@@ -3515,8 +4143,30 @@ structureMethodOwners env methodName =
 structureMethodSignatures :: Lambda -> Name -> [Lambda]
 structureMethodSignatures structureLambda methodName = case body structureLambda of
   DeclBlock members ->
-    [signature | Function signature <- members, lamName signature == methodName]
+    [signature
+    | member <- members
+    , Just signature <- [structureMemberSignature member]
+    , lamName signature == methodName
+    ]
   _ -> []
+
+structureMemberSignature :: Expr -> Maybe Lambda
+structureMemberSignature (Function signature) = Just signature
+structureMemberSignature (Value value valueBody) =
+  Just (mkLambda (Surface.name value) [] valueBody (typ value))
+structureMemberSignature _ = Nothing
+
+isStructureValueMember :: Environment -> Name -> Bool
+isStructureValueMember env memberName = Prelude.any ownsValue
+  [structureLambda
+  | Structure structureLambda _ <- Map.elems (types env)
+  ]
+  where
+    ownsValue structureLambda = case body structureLambda of
+      DeclBlock members -> Prelude.any isNamedValue members
+      _ -> False
+    isNamedValue (Value value _) = Surface.name value == memberName
+    isNamedValue _ = False
 
 callKindForExpr :: Environment -> Maybe SemanticWitness -> Expr -> [Expr] -> Expr -> ElabCallKind
 callKindForExpr env mWitness callee exprArgs fTy =
@@ -3525,6 +4175,9 @@ callKindForExpr env mWitness callee exprArgs fTy =
       | isSuperReceiver receiver -> SuperCall methodName
     RecFieldAccess ("new", _) (Id className)
       | Map.member className (classDecls env) -> MethodCall "new"
+    RecFieldAccess (operationName', _) (Id rowLabel)
+      | Just request <- effectRequestFor env (Just rowLabel) operationName' fTy ->
+          EffectCall request
     RecFieldAccess (methodName, _) receiver
       | Just className <- classReceiverName receiver
       , Just classMeta <- Map.lookup className (classDecls env)
@@ -3550,6 +4203,55 @@ callKindForExpr env mWitness callee exprArgs fTy =
     expressionType (Typed _ ty) = Just ty
     expressionType (SubtypeCoerce _ _ toTy) = Just toTy
     expressionType _ = Nothing
+
+effectRequestFor :: Environment -> Maybe Name -> Name -> Expr -> Maybe EffectRequest
+effectRequestFor env requestedLabel operationName' computationTy = do
+  operationIds <- Map.lookup operationName' (effectOps env)
+  let (row, resultTy) = splitComputationType computationTy
+      matches =
+        [ (operationId, label, effectTy, declaration)
+        | operationId <- operationIds
+        , (label, effectTy) <- rowFields row
+        , maybe True (== label) requestedLabel
+        , effectTypeHead effectTy == Just (operationEffect operationId)
+        , Just declaration <- [Map.lookup (operationEffect operationId) (effectDecls env)]
+        ]
+  (operationId, label, effectTy, declaration) <- case matches of
+    [single] -> Just single
+    [] -> recoverUniqueOperation operationIds
+    _ -> Nothing
+  pure EffectRequest
+    { requestOperation = operationId
+    , requestRowLabel = label
+    , requestEffectType = effectTy
+    , requestResultType = resultTy
+    , requestResumption = effectResumptionMode declaration
+    }
+  where
+    rowFields (RowExtend label effectTy rest) =
+      (label, effectTy) : rowFields rest
+    rowFields _ = []
+
+    -- Sequencing checks an effectful expression and then presents its value to
+    -- an immediate continuation. That value-only annotation can surround the
+    -- original computation annotation by the time Stage-R is constructed.
+    -- Static checking has already resolved the call; recover only the
+    -- unambiguous, non-parameterized case here. Qualified and same-name calls
+    -- must retain an exact row match above.
+    recoverUniqueOperation [operationId]
+      | requestedLabel == Nothing
+      , Just declaration <- Map.lookup (operationEffect operationId) (effectDecls env)
+      , Prelude.null (effectParameters declaration) =
+          Just ( operationId
+               , defaultEffectLabel (operationEffect operationId)
+               , Id (operationEffect operationId)
+               , declaration
+               )
+      | otherwise = Nothing
+    recoverUniqueOperation _ = Nothing
+
+    defaultEffectLabel [] = "effect"
+    defaultEffectLabel (first:rest) = Data.Char.toLower first : rest
 
 hasSemanticImplicitLambda :: Lambda -> Bool
 hasSemanticImplicitLambda lam =
@@ -3610,15 +4312,21 @@ inferLambdaElab lam =
 
 -- | Infer let bindings with elaboration and body (with let-polymorphism).
 inferLetBindsElabAndBody :: [(Var, Expr)] -> Expr -> TC (Expr, Expr)
-inferLetBindsElabAndBody binds bodyExpr = goLet binds [] `tcBind` \(elabBinds, body', bodyTy) ->
+inferLetBindsElabAndBody binds bodyExpr = goLet binds [] RowEmpty `tcBind` \(elabBinds, body', bodyTy) ->
   tcPure (Typed (LetIn (Prelude.reverse elabBinds) body') bodyTy, bodyTy)
   where
-    goLet [] acc = inferElab bodyExpr `tcBind` \(body', bodyTy) -> tcPure (acc, body', bodyTy)
-    goLet ((v, e):rest) acc =
-      inferElab e `tcBind` \(e', ty) ->
-        generalize ty `tcBind` \genTy ->
-          tcLocal (\env -> env { varTypes = Map.insert (Surface.name v) genTy (varTypes env) })
-            (goLet rest ((v, e'):acc))
+    goLet [] acc accumulatedRow =
+      inferElab bodyExpr `tcBind` \(body', bodyComputation) ->
+        let (bodyRow, bodyTy) = splitComputationType bodyComputation
+        in rowUnion accumulatedRow bodyRow `tcBind` \combined ->
+             tcPure (acc, body', mkComputationType combined bodyTy)
+    goLet ((v, e):rest) acc accumulatedRow =
+      inferElab e `tcBind` \(e', computationTy) ->
+        let (bindingRow, valueTy) = splitComputationType computationTy
+        in generalize valueTy `tcBind` \genTy ->
+          rowUnion accumulatedRow bindingRow `tcBind` \combined ->
+            tcLocal (\env -> env { varTypes = Map.insert (Surface.name v) genTy (varTypes env) })
+              (goLet rest ((v, e'):acc) combined)
 
 -- | Infer the type of an action statement with elaboration.
 inferActionStmtElab :: ActionStmt -> TC (ActionStmt, Expr)
@@ -4407,7 +5115,7 @@ toStageRExpr env wmap expr = case expr of
             -- valid evidence here. Keep call-site intent and resolve semantic
             -- obligations from this call's argument and return types.
             callKind0 = callKindForExpr env
-              (lexicalWitnessFor wmap f args ty) f args UNDEFINED
+              (lexicalWitnessFor wmap f args ty) f args ty
             -- Enrich obligation type args: resolve type variables using concrete arg/return types
             callKind = enrichCallKindTypeArgs env callKind0 args ty
             callOrigin = rootOrigin SourceInteractive
@@ -4542,8 +5250,10 @@ toStageRExpr env wmap expr = case expr of
   PrivateDecl _ -> EDeclaration expr
   OpaqueTy _ _ -> EDeclaration expr
   TargetBlock _ _ -> EDeclaration expr
-  EffectDecl _ _ _ -> EDeclaration expr
+  EffectDecl _ _ _ _ -> EDeclaration expr
   HandlerDecl _ _ _ _ _ -> EDeclaration expr
+  HandlerReturn _ _ -> EDeclaration expr
+  HandlerFinally _ -> EDeclaration expr
   ClassDecl _ _ -> EDeclaration expr
   FixityDecl _ _ _ -> EDeclaration expr
   ExternFunc _ _ _ _ -> EDeclaration expr
@@ -4636,8 +5346,9 @@ toStageRExpr env wmap expr = case expr of
 -- | Resolve lexical references and assign deterministic structural identities
 -- after checking. Paths are local to the owning declaration, so target
 -- selection and backend artifacts cannot perturb semantic identity.
-scopeStageR :: SemanticId -> ElabOrigin -> HashMap Name ElabRef -> ElabExpr -> ElabExpr
-scopeStageR owner origin initialLocals = go initialLocals []
+scopeStageR :: Environment -> SemanticId -> ElabOrigin -> HashMap Name ElabRef
+            -> ElabExpr -> ElabExpr
+scopeStageR env owner origin initialLocals = go initialLocals []
   where
     source = EM.originSource origin
     pathName path = concatMap (('.' :) . show) path
@@ -4650,7 +5361,17 @@ scopeStageR owner origin initialLocals = go initialLocals []
       EEvidenceMember witness ty -> EEvidenceMember witness ty
       ELit lit -> ELit lit
       EType ty -> EType ty
-      EAnn e ty -> EAnn (go locals (child path 0) e) ty
+      EAnn e ty ->
+        let scoped = go locals (child path 0) e
+        in case scoped of
+          EGlobal ref | isStructureValueMember env (elabRefName ref) ->
+            let valueName = elabRefName ref
+                surfaceHead = Id valueName
+                callKind0 = callKindForExpr env Nothing surfaceHead [] ty
+                callKind = enrichCallKindTypeArgs env callKind0 [] ty
+            in ECall (at path CallSiteIdentity ("value:" ++ valueName)) origin
+                 callKind scoped [] (mkTelescopeLayout []) ty
+          _ -> EAnn scoped ty
       ELam binders bodyExpr retTy ->
         let (binders', locals') = scopedBinders locals path binders
         in ELam binders' (go locals' (child path (Prelude.length binders + 1)) bodyExpr) retTy
@@ -5063,7 +5784,7 @@ toStageRLambda env wmap (n, lam) =
       bodyR = resolveStageREvidenceFrom env
         (Map.fromList [(elabBinderName binder, elabBinderType binder)
           | binder <- binders]) $
-        scopeStageR declId origin localRefs
+        scopeStageR env declId origin localRefs
           (toStageRExpr env (Map.union localWitnesses wmap) (body lam))
   in Just (n, ElabLambda declId n binders evidence bodyR (lamType lam) lam origin)
   where
@@ -5242,6 +5963,485 @@ instantiateClassSelf className method = method
       (substTyVar "Self" (Id className)) (lamRequires method)
   }
 
+-- Effect declarations and handlers are validated before any target lowering.
+-- These checks operate only on canonical effect identities and source terms;
+-- native, managed, and JavaScript providers consume the same result.
+checkEffectDeclaration :: Name -> [Var] -> [Expr] -> [Lambda] -> TC ()
+checkEffectDeclaration effectName parameters requirements operations =
+  tcWithContext ("effect " ++ effectName) $
+    rejectDuplicateNames "TLC-EFFECT-0001" "effect operation"
+      (Prelude.map lamName operations) `tcBind` \_ ->
+    validateResumptionRequirements requirements `tcBind` \_ ->
+    withNormalizedBindings parameters $
+      tcMapM_ checkOperation operations `tcBind` \_ -> resolveConstraints
+  where
+    checkOperation operation =
+      tcWithContext ("operation " ++ lamName operation) $
+        rejectDuplicateNames "TLC-EFFECT-0001" "operation parameter"
+          (Prelude.map name (params operation)) `tcBind` \_ ->
+        (if lamType operation == UNDEFINED
+         then tcWarnOrFail (EffectError "TLC-EFFECT-0001"
+           ("effect operation '" ++ lamName operation
+             ++ "' requires an explicit result type"))
+         else tcPure ()) `tcBind` \_ ->
+        inferLamType operation `tcBind` \_ -> tcPure ()
+
+validateResumptionRequirements :: [Expr] -> TC ()
+validateResumptionRequirements requirements =
+  let resumptionRequirements = Prelude.filter isResumption requirements
+      invalid = Prelude.filter (Maybe.isNothing . resumptionRequirementMode)
+        resumptionRequirements
+  in case invalid of
+      requirement:_ -> tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+        ("unknown resumption qualifier " ++ showExprBrief requirement
+          ++ "; expected Resumption(Abort), Resumption(Linear), "
+          ++ "Resumption(Affine), or Resumption(Many)"))
+      [] | Prelude.length resumptionRequirements > 1 ->
+        tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+          "an effect may declare at most one Resumption requirement")
+      [] -> tcPure ()
+  where
+    isResumption (App (Id "Resumption") _) = True
+    isResumption _ = False
+    resumptionRequirementMode (App (Id "Resumption") [Id "Abort"]) =
+      Just ResumptionAbort
+    resumptionRequirementMode (App (Id "Resumption") [Id "Linear"]) =
+      Just ResumptionLinear
+    resumptionRequirementMode (App (Id "Resumption") [Id "Affine"]) =
+      Just ResumptionAffine
+    resumptionRequirementMode (App (Id "Resumption") [Id "Many"]) =
+      Just ResumptionMany
+    resumptionRequirementMode _ = Nothing
+
+checkHandlerDeclaration :: Name -> Expr -> Bool -> [Var] -> [Expr] -> TC ()
+checkHandlerDeclaration handlerName effectType isDefault parameters members =
+  tcWithContext ("handler " ++ handlerName) $
+    tcAsk `tcBind` \tcEnv -> case envCompiler tcEnv of
+      Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+        ("cannot validate handler '" ++ handlerName
+          ++ "' without the compiler effect environment"))
+      Just compilerEnv -> case effectTypeApplication effectType of
+        Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+          ("handler '" ++ handlerName ++ "' names an invalid effect type "
+            ++ showTy effectType))
+        Just (effectName, effectArguments) ->
+          case Map.lookup effectName (effectDecls compilerEnv) of
+            Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+              ("handler '" ++ handlerName ++ "' refers to unknown effect "
+                ++ effectName))
+            Just declaration ->
+              validateHandlerAgainst compilerEnv effectName effectArguments declaration
+  where
+    validateHandlerAgainst compilerEnv effectName effectArguments declaration =
+      let expectedArity = Prelude.length (effectParameters declaration)
+          actualArity = Prelude.length effectArguments
+          operationNames = Prelude.map lamName (effectOperations declaration)
+          operationMembers =
+            [ operation | Function operation <- members
+            , lamName operation `Prelude.elem` operationNames
+            ]
+          implementedNames = Prelude.map lamName operationMembers
+          missingNames = operationNames Data.List.\\ Data.List.nub implementedNames
+          returns = [clause | clause@(HandlerReturn _ _) <- members]
+          finalizers = [clause | clause@(HandlerFinally _) <- members]
+          helpers =
+            [ helper | helper <- members, isHandlerLocal operationNames helper ]
+          effectMapping = Prelude.zip
+            (Prelude.map name (effectParameters declaration)) effectArguments
+          freeTypeNames = Set.toList $ Set.filter isLowercaseTypeVar $
+            Set.unions (collectFreeTypeVarIds effectType
+              : Prelude.map (collectFreeTypeVarIds . typ) parameters)
+          freeTypeBindings = Prelude.map (\typeName -> (typeName, U (LConst 0)))
+            freeTypeNames
+          checkArity
+            | expectedArity == actualArity = tcPure ()
+            | otherwise = tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+                ("handler '" ++ handlerName ++ "' supplies " ++ show actualArity
+                  ++ " effect argument(s) to " ++ effectName ++ ", expected "
+                  ++ show expectedArity))
+          checkMissing
+            | Prelude.null missingNames = tcPure ()
+            | otherwise = tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+                ("handler " ++ handlerName ++ " is missing operation(s): "
+                  ++ intercalate ", " missingNames))
+          checkReturnCount
+            | Prelude.length returns <= 1 = tcPure ()
+            | otherwise = tcWarnOrFail (EffectError "TLC-EFFECT-0005"
+                ("handler " ++ handlerName ++ " declares return more than once"))
+          checkFinalizerCount
+            | Prelude.length finalizers <= 1 = tcPure ()
+            | otherwise = tcWarnOrFail (EffectError "TLC-EFFECT-0005"
+                ("handler " ++ handlerName ++ " declares finally more than once"))
+          checkDefault =
+            if not isDefault then tcPure () else
+              let conflicts =
+                    [ candidateName
+                    | (candidateName, candidate) <- Map.toList
+                        (effectHandlers compilerEnv)
+                    , candidateName /= handlerName
+                    , handlerIsDefault candidate
+                    , sameEffectType effectType (handlerEffectType candidate)
+                    ]
+              in if Prelude.null conflicts then tcPure ()
+                 else tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+                   ("multiple default handlers conflict for " ++ showTy effectType
+                     ++ ": " ++ intercalate ", "
+                       (Data.List.sortOn id (handlerName : conflicts))))
+      in checkArity `tcBind` \_ ->
+         rejectDuplicateNames "TLC-EFFECT-0003" "handler operation"
+           implementedNames `tcBind` \_ ->
+         checkMissing `tcBind` \_ ->
+         checkReturnCount `tcBind` \_ ->
+         checkFinalizerCount `tcBind` \_ ->
+         checkDefault `tcBind` \_ ->
+         withConcreteBindings freeTypeBindings $
+         withNormalizedBindings parameters $
+         withHandlerHelpers helpers $
+           checkHandlerLifecycle returns finalizers `tcBind` \_ ->
+           tcMapM_ (checkHandlerOperation effectMapping declaration)
+             operationMembers `tcBind` \_ -> resolveConstraints
+
+    checkHandlerLifecycle returns finalizers =
+      checkReturns returns `tcBind` \_ -> checkFinalizers finalizers
+
+    checkReturns [] = tcPure ()
+    checkReturns [HandlerReturn binder value] =
+      freshMeta `tcBind` \inputType ->
+        let summary = summarizeResumeUse value
+        in (if summaryHasResume summary
+            then tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+              "resume is not available in a handler return clause")
+            else tcPure ()) `tcBind` \_ ->
+           tcLocal (insertValueBinding (name binder) inputType)
+             (infer value `tcBind` \_ -> tcPure ())
+    checkReturns _ = tcPure ()
+
+    checkFinalizers [] = tcPure ()
+    checkFinalizers [HandlerFinally value] =
+      let summary = summarizeResumeUse value
+      in (if summaryHasResume summary
+          then tcWarnOrFail (EffectError "TLC-EFFECT-0005"
+            "a handler finalizer cannot use resume")
+          else tcPure ()) `tcBind` \_ ->
+         infer value `tcBind` \computationType ->
+           let (_, valueType) = splitComputationType computationType
+           in tcTry (subtype valueType (Id "Unit")) `tcBind` \valid ->
+             case valid of
+               Just _ -> tcPure ()
+               Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0005"
+                 ("handler " ++ handlerName ++ " finalizer must return Unit, got "
+                   ++ showTy valueType))
+    checkFinalizers _ = tcPure ()
+
+    checkHandlerOperation effectMapping declaration implementation =
+      case [operation | operation <- effectOperations declaration,
+                        lamName operation == lamName implementation] of
+        [] -> tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+          ("handler " ++ handlerName ++ " implements unknown operation "
+            ++ lamName implementation))
+        operation:_ -> tcWithContext ("operation " ++ lamName implementation) $
+          checkOperationBinders effectMapping operation implementation $ \mapping ->
+            let expectedResult = substituteEffectTerms mapping (lamType operation)
+                mode = effectResumptionMode declaration
+                summary = summarizeResumeUse (body implementation)
+            in validateResumeUse mode (lamName implementation) summary `tcBind` \_ ->
+               validateResumeArguments (lamName implementation)
+                 expectedResult summary `tcBind` \_ ->
+               freshMeta `tcBind` \handlerResult ->
+                 let resumeType = Pi Nothing expectedResult handlerResult
+                     inferBody = infer (body implementation) `tcBind` \_ -> tcPure ()
+                 in case mode of
+                      ResumptionAbort -> inferBody
+                      _ -> tcLocal (insertValueBinding "resume" resumeType) inferBody
+
+    checkOperationBinders initialMapping operation implementation continuation =
+      let expectedImplicit = Prelude.takeWhile isImplicitVar (params operation)
+          actualImplicit = Prelude.takeWhile isImplicitVar (params implementation)
+          expectedParameters = params operation
+          actualParameters = params implementation
+      in if Prelude.length expectedImplicit /= Prelude.length actualImplicit
+         then tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+           ("handler operation " ++ lamName implementation ++ " declares "
+             ++ show (Prelude.length actualImplicit) ++ " type parameter(s), expected "
+             ++ show (Prelude.length expectedImplicit)))
+         else if Prelude.length expectedParameters /= Prelude.length actualParameters
+         then tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+           ("handler operation " ++ lamName implementation ++ " accepts "
+             ++ show (Prelude.length actualParameters) ++ " parameter(s), expected "
+             ++ show (Prelude.length expectedParameters)))
+         else go initialMapping expectedParameters actualParameters
+      where
+        go mapping [] [] = continuation mapping
+        go mapping (expected:expectedRest) (actual:actualRest) =
+          let expectedType = substituteEffectTerms mapping (unwrapImplicit (typ expected))
+              actualAnnotation = unwrapImplicit (typ actual)
+              nextMapping = if name expected == "" || name expected == "_"
+                then mapping
+                else (name expected, Id (name actual)) : mapping
+              checkAnnotation
+                | typ actual == UNDEFINED = tcPure ()
+                | otherwise = normalizeTypeExpr actualAnnotation `tcBind` \actualType ->
+                    tcTry (definitionallyEqual actualType expectedType) `tcBind` \matches ->
+                      case matches of
+                        Just _ -> tcPure ()
+                        Nothing -> tcWarnOrFail (EffectError "TLC-EFFECT-0003"
+                          ("handler operation " ++ lamName implementation
+                            ++ " parameter '" ++ name actual ++ "' has type "
+                            ++ showTy actualType ++ ", expected " ++ showTy expectedType))
+          in normalizeTypeExpr expectedType `tcBind` \normalizedExpected ->
+               checkAnnotation `tcBind` \_ ->
+                 tcLocal (insertValueBinding (name actual) normalizedExpected)
+                   (go nextMapping expectedRest actualRest)
+        go _ _ _ = tcFail (EffectError "TLC-EFFECT-0003"
+          "internal handler parameter arity mismatch")
+
+    validateResumeArguments operationName expectedResult summary =
+      tcMapM_ checkCall (resumeCallArguments summary)
+      where
+        checkCall [argument] =
+          tcTry (check argument expectedResult) `tcBind` \accepted ->
+            case accepted of
+              Just _ -> tcPure ()
+              Nothing -> infer argument `tcBind` \actualComputation ->
+                let (_, actualType) = splitComputationType actualComputation
+                in tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+                  ("resume in operation " ++ operationName
+                    ++ " expects " ++ showTy expectedResult ++ ", got "
+                    ++ showTy actualType))
+        checkCall arguments = tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+          ("resume expects exactly one value, got "
+            ++ show (Prelude.length arguments)))
+
+    withHandlerHelpers helpers action = go helpers
+      where
+        go [] = action
+        go (Function helper:rest)
+          | Prelude.null (params helper) =
+              infer (body helper) `tcBind` \computationType ->
+                let (_, valueType) = splitComputationType computationType
+                in tcLocal (insertValueBinding (lamName helper) valueType) (go rest)
+          | otherwise = inferLambda helper `tcBind` \functionType ->
+              tcLocal (insertValueBinding (lamName helper) functionType) (go rest)
+        go (Value variable value:rest) =
+          infer value `tcBind` \computationType ->
+            let (_, valueType) = splitComputationType computationType
+            in tcLocal (insertValueBinding (name variable) valueType) (go rest)
+        go (_:rest) = go rest
+
+    isHandlerLocal operationNames (Function helper) =
+      lamName helper `Prelude.notElem` operationNames
+    isHandlerLocal _ Value{} = True
+    isHandlerLocal _ _ = False
+
+    sameEffectType left right = strip left == strip right
+      where
+        strip (Typed value _) = strip value
+        strip (LevelConstrained _ value) = strip value
+        strip value = value
+
+effectTypeApplication :: Expr -> Maybe (Name, [Expr])
+effectTypeApplication (Id effectName) = Just (effectName, [])
+effectTypeApplication (App (Id effectName) arguments) =
+  Just (effectName, arguments)
+effectTypeApplication (Typed value _) = effectTypeApplication value
+effectTypeApplication (LevelConstrained _ value) = effectTypeApplication value
+effectTypeApplication _ = Nothing
+
+unwrapImplicit :: Expr -> Expr
+unwrapImplicit (Implicit value) = value
+unwrapImplicit value = value
+
+substituteEffectTerms :: [(Name, Expr)] -> Expr -> Expr
+substituteEffectTerms substitutions expression = Prelude.foldl
+  (\current (binder, replacement) -> substTyVar binder replacement current)
+  expression substitutions
+
+withNormalizedBindings :: [Var] -> TC a -> TC a
+withNormalizedBindings [] action = action
+withNormalizedBindings (binding:rest) action =
+  normalizeTypeExpr (unwrapImplicit (typ binding)) `tcBind` \bindingType ->
+    tcLocal (insertValueBinding (name binding) bindingType)
+      (withNormalizedBindings rest action)
+
+withConcreteBindings :: [(Name, Expr)] -> TC a -> TC a
+withConcreteBindings bindings action =
+  tcLocal (\environment -> environment
+    { varTypes = Prelude.foldl
+        (\types' (bindingName, bindingType) ->
+          Map.insert bindingName bindingType types')
+        (varTypes environment) bindings
+    , tyVarScope = Prelude.map fst bindings ++ tyVarScope environment
+    }) action
+
+insertValueBinding :: Name -> Expr -> TCEnv -> TCEnv
+insertValueBinding bindingName bindingType environment
+  | bindingName == "" || bindingName == "_" = environment
+  | otherwise = environment
+      { varTypes = Map.insert bindingName bindingType (varTypes environment) }
+
+rejectDuplicateNames :: String -> String -> [Name] -> TC ()
+rejectDuplicateNames diagnosticCode subject names =
+  case Data.List.sortOn id (names Data.List.\\ Data.List.nub names) of
+    [] -> tcPure ()
+    duplicates -> tcWarnOrFail (EffectError diagnosticCode
+      ("duplicate " ++ subject ++ " declaration(s): "
+        ++ intercalate ", " (Data.List.nub duplicates)))
+
+data ResumeUseSummary = ResumeUseSummary
+  { minimumResumeUses :: !Int
+  , maximumResumeUses :: !Int
+  , resumeEscapesScope :: !Bool
+  , resumeCallArguments :: [[Expr]]
+  }
+
+emptyResumeUse :: ResumeUseSummary
+emptyResumeUse = ResumeUseSummary 0 0 False []
+
+sequentialResumeUse :: [ResumeUseSummary] -> ResumeUseSummary
+sequentialResumeUse = Prelude.foldl combine emptyResumeUse
+  where
+    combine left right = ResumeUseSummary
+      (minimumResumeUses left + minimumResumeUses right)
+      (maximumResumeUses left + maximumResumeUses right)
+      (resumeEscapesScope left || resumeEscapesScope right)
+      (resumeCallArguments left ++ resumeCallArguments right)
+
+alternativeResumeUse :: [ResumeUseSummary] -> ResumeUseSummary
+alternativeResumeUse [] = emptyResumeUse
+alternativeResumeUse alternatives = ResumeUseSummary
+  (Prelude.minimum (Prelude.map minimumResumeUses alternatives))
+  (Prelude.maximum (Prelude.map maximumResumeUses alternatives))
+  (Prelude.any resumeEscapesScope alternatives)
+  (Prelude.concatMap resumeCallArguments alternatives)
+
+summaryHasResume :: ResumeUseSummary -> Bool
+summaryHasResume summary = maximumResumeUses summary > 0
+  || resumeEscapesScope summary
+
+summarizeResumeUse :: Expr -> ResumeUseSummary
+summarizeResumeUse expression = case expression of
+  App callee arguments | isResumeCallee callee ->
+    let argumentUse = sequentialResumeUse (Prelude.map summarizeResumeUse arguments)
+    in argumentUse
+      { minimumResumeUses = minimumResumeUses argumentUse + 1
+      , maximumResumeUses = maximumResumeUses argumentUse + 1
+      , resumeCallArguments = arguments : resumeCallArguments argumentUse
+      }
+  App (Id sequencing) [value, Function continuation]
+    | sequencing == "effectBind" || sequencing == "effectSeq" ->
+        sequentialResumeUse
+          [summarizeResumeUse value, summarizeResumeUse (body continuation)]
+  App (Function lambda) arguments -> sequentialResumeUse
+    (Prelude.map summarizeResumeUse arguments ++ [summarizeResumeUse (body lambda)])
+  App callee arguments -> sequentialResumeUse
+    (summarizeResumeUse callee : Prelude.map summarizeResumeUse arguments)
+  Function lambda -> escapingFunctionUse (summarizeResumeUse (body lambda))
+  Action lambda -> escapingFunctionUse (summarizeResumeUse (body lambda))
+  PatternMatches alternatives -> alternativeResumeUse
+    (Prelude.map summarizeResumeUse alternatives)
+  CaseOf _ value _ -> summarizeResumeUse value
+  ExpandedCase checks value _ -> sequentialResumeUse
+    (Prelude.map summarizeResumeUse checks ++ [summarizeResumeUse value])
+  IfThenElse condition whenTrue whenFalse -> sequentialResumeUse
+    [summarizeResumeUse condition, alternativeResumeUse
+      [summarizeResumeUse whenTrue, summarizeResumeUse whenFalse]]
+  LetIn bindings value -> sequentialResumeUse
+    (Prelude.map (summarizeResumeUse . snd) bindings ++ [summarizeResumeUse value])
+  TargetSwitch alternatives -> alternativeResumeUse
+    (Prelude.map (summarizeResumeUse . snd) alternatives)
+  Typed value _ -> summarizeResumeUse value
+  Statements values -> sequentialResumeUse (Prelude.map summarizeResumeUse values)
+  ActionBlock statements -> sequentialResumeUse
+    (Prelude.map summarizeActionResumeUse statements)
+  NTuple fields -> sequentialResumeUse (Prelude.map (summarizeResumeUse . snd) fields)
+  ConTuple _ values -> sequentialResumeUse (Prelude.map summarizeResumeUse values)
+  Lit (LList values) -> sequentialResumeUse (Prelude.map summarizeResumeUse values)
+  Lit (LVec values) -> sequentialResumeUse (Prelude.map summarizeResumeUse values)
+  Lit (LNTuple fields) -> sequentialResumeUse
+    (Prelude.map (summarizeResumeUse . snd) fields)
+  ArrayLit values -> sequentialResumeUse (Prelude.map summarizeResumeUse values)
+  RecFieldAccess _ value -> summarizeResumeUse value
+  PatternGuard _ value -> summarizeResumeUse value
+  UnaryOp _ value -> summarizeResumeUse value
+  BinaryOp _ left right -> sequentialResumeUse
+    [summarizeResumeUse left, summarizeResumeUse right]
+  Binding variable -> summarizeResumeUse (val variable)
+  Value _ value -> summarizeResumeUse value
+  ReprCast value _ -> summarizeResumeUse value
+  SubtypeCoerce value _ _ -> summarizeResumeUse value
+  RecordConstruct _ fields -> sequentialResumeUse
+    (Prelude.map (summarizeResumeUse . snd) fields)
+  RecordUpdate value fields -> sequentialResumeUse
+    (summarizeResumeUse value : Prelude.map (summarizeResumeUse . snd) fields)
+  RecordPattern _ fields -> sequentialResumeUse
+    (Prelude.map (summarizeResumeUse . snd) fields)
+  HandleWith value handler -> sequentialResumeUse
+    [summarizeResumeUse value, summarizeResumeUse handler]
+  OverrideApp callee overrides arguments -> sequentialResumeUse
+    (summarizeResumeUse callee
+      : Prelude.map (summarizeResumeUse . snd) overrides
+      ++ Prelude.map summarizeResumeUse arguments)
+  Unpack package _ _ value -> sequentialResumeUse
+    [summarizeResumeUse package, summarizeResumeUse value]
+  ExistentialPack witnesses payload _ -> sequentialResumeUse
+    (Prelude.map summarizeResumeUse witnesses ++ [summarizeResumeUse payload])
+  HandlerReturn _ value -> summarizeResumeUse value
+  HandlerFinally value -> summarizeResumeUse value
+  _ -> emptyResumeUse
+  where
+    isResumeCallee (Id "resume") = True
+    isResumeCallee (Typed value _) = isResumeCallee value
+    isResumeCallee (LevelConstrained _ value) = isResumeCallee value
+    isResumeCallee _ = False
+    escapingFunctionUse nested
+      | summaryHasResume nested = nested
+          { minimumResumeUses = 0
+          , maximumResumeUses = 0
+          , resumeEscapesScope = True
+          }
+      | otherwise = emptyResumeUse
+
+summarizeActionResumeUse :: ActionStmt -> ResumeUseSummary
+summarizeActionResumeUse (ActionBind _ value) = summarizeResumeUse value
+summarizeActionResumeUse (ActionLet _ value) = summarizeResumeUse value
+summarizeActionResumeUse (ActionExpr value) = summarizeResumeUse value
+
+validateResumeUse :: ResumptionMode -> Name -> ResumeUseSummary -> TC ()
+validateResumeUse mode operation summary
+  | resumeEscapesScope summary = tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+      ("resume escapes the lexical scope of handler operation " ++ operation))
+  | mode == ResumptionAbort && maximumResumeUses summary /= 0 =
+      tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+        ("abortive operation " ++ operation ++ " cannot resume"))
+  | mode == ResumptionLinear
+      && (minimumResumeUses summary /= 1 || maximumResumeUses summary /= 1) =
+      tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+        ("linear operation " ++ operation
+          ++ " must resume exactly once on every control-flow path; observed "
+          ++ show (minimumResumeUses summary) ++ ".."
+          ++ show (maximumResumeUses summary)))
+  | mode == ResumptionAffine && maximumResumeUses summary > 1 =
+      tcWarnOrFail (EffectError "TLC-EFFECT-0004"
+        ("affine operation " ++ operation ++ " may resume at most once; observed "
+          ++ show (maximumResumeUses summary)))
+  | otherwise = tcPure ()
+
+ensurePureIntrinsicValue :: String -> Expr -> TC Expr
+ensurePureIntrinsicValue owner declaredType =
+  normalizeTypeExpr declaredType `tcBind` \normalizedType ->
+    if isEffectComputationType normalizedType
+      then tcWarnOrFail (EffectError "TLC-EFFECT-0002"
+        (owner ++ " is an intrinsic value and therefore must be pure; "
+          ++ "use an intrinsic function or action for Eff-typed retrieval"))
+        `tcBind` \_ -> tcPure normalizedType
+      else tcPure normalizedType
+  where
+    isEffectComputationType (EffType _ _) = True
+    isEffectComputationType (Typed _ valueType) = isEffectComputationType valueType
+    isEffectComputationType (LevelConstrained _ valueType) =
+      isEffectComputationType valueType
+    isEffectComputationType _ = False
+
 -- | Check a top-level declaration
 checkTopLevel :: Expr -> TC ()
 checkTopLevel (Function lam) =
@@ -5251,6 +6451,10 @@ checkTopLevel (Function lam) =
   in tcLocal setSrcInfo (inferLambda lam `tcBind` \_ ->
       dischargeRequiredConstraints (lamRequires lam) `tcBind` \_ -> resolveConstraints)
 
+checkTopLevel (Value value Intrinsic) =
+  ensurePureIntrinsicValue ("value '" ++ Surface.name value ++ "'") (typ value)
+    `tcBind` \_ -> resolveConstraints
+
 checkTopLevel (Instance structName _mTag targs impls _reqs) =
   tcAsk `tcBind` \env ->
     case envCompiler env of
@@ -5259,7 +6463,8 @@ checkTopLevel (Instance structName _mTag targs impls _reqs) =
         tcWithContext ("instance " ++ structName ++ "(" ++ intercalate "," (Prelude.map showExprBrief targs) ++ ")") $
           case lookupType structName cenv of
             Just (Structure structLam si) ->
-              let sigFuncs = [l | Function l <- case body structLam of DeclBlock exs -> exs; _ -> []]
+              let sigFuncs = Maybe.mapMaybe structureMemberSignature
+                    (case body structLam of DeclBlock exs -> exs; _ -> [])
                   typeVars = Prelude.map Surface.name (Prelude.filter isImplicitVar (params structLam))
                   -- Check superclass instances exist
                   checkParents = tcMapM_ (\parentExpr ->
@@ -5322,7 +6527,31 @@ checkTopLevel (Instance structName _mTag targs impls _reqs) =
         case [sf | sf <- sigFuncs, lamName sf == lamName implLam] of
           (sigLam:_) -> checkImplAgainstSig typeVars targs' implLam sigLam
           [] -> infer impl `tcBind` \_ -> tcPure ()  -- no matching sig, just infer
+      Value value Intrinsic ->
+        case [sf | sf <- sigFuncs, lamName sf == Surface.name value] of
+          (sigLam:_) -> checkIntrinsicValueAgainstSig typeVars targs' value sigLam
+          [] -> tcWarnOrFail (OtherError $
+            "Intrinsic instance value '" ++ Surface.name value
+              ++ "' has no matching member in the structure declaration")
       _ -> infer impl `tcBind` \_ -> tcPure ()  -- Intrinsic, Derive, etc.
+
+    checkIntrinsicValueAgainstSig typeVars' targs' value sigLam =
+      let paramMapping = Prelude.zip typeVars' targs'
+          substSigTy ty = Prelude.foldl
+            (\t (n, arg) -> substTyVar n arg t) ty paramMapping
+          expectedType = substSigTy (lamType sigLam)
+          owner = "instance value '" ++ Surface.name value ++ "'"
+      in ensurePureIntrinsicValue owner expectedType `tcBind` \normalizedExpected ->
+        if typ value == UNDEFINED
+          then tcPure ()
+          else normalizeTypeExpr (typ value) `tcBind` \normalizedDeclared ->
+            tcTry (definitionallyEqual normalizedDeclared normalizedExpected)
+              `tcBind` \matches -> case matches of
+                Just _ -> tcPure ()
+                Nothing -> tcWarnOrFail (OtherError $
+                  owner ++ " type mismatch: expected "
+                    ++ showTy normalizedExpected ++ " but got "
+                    ++ showTy normalizedDeclared)
 
     checkImplAgainstSig typeVars' targs' implLam sigLam =
       -- Instantiate sig with concrete type args
@@ -5365,8 +6594,10 @@ checkTopLevel (Instance structName _mTag targs impls _reqs) =
     isLowercaseFreeVar [] = False
     isLowercaseFreeVar (c:_) = c >= 'a' && c <= 'z'
 
-checkTopLevel (EffectDecl _ _ _) = tcPure ()
-checkTopLevel (HandlerDecl _ _ _ _ _) = tcPure ()
+checkTopLevel (EffectDecl effectName parameters requirements operations) =
+  checkEffectDeclaration effectName parameters requirements operations
+checkTopLevel (HandlerDecl handlerName effectType isDefault parameters members) =
+  checkHandlerDeclaration handlerName effectType isDefault parameters members
 
 checkTopLevel (SumType lam) =
   tcWithContext ("type " ++ lamName lam) $
@@ -5404,6 +6635,8 @@ checkTopLevel (Structure lam si) =
           tcMapM_ (\e -> case e of
             Function methodLam ->
               tcTry (inferLamType methodLam) `tcBind` \_ -> tcPure ()
+            Value value _ ->
+              tcTry (normalizeTypeExpr (typ value)) `tcBind` \_ -> tcPure ()
             Law lawLam proposition ->
               tcMapM (\(Var n ty _) ->
                   normalizeTypeExpr ty `tcBind` \normalized -> tcPure (n, normalized))
@@ -5666,10 +6899,17 @@ mkTCLogPayload si err =
       AmbiguousEvidence{} -> mkDiagnostic "TLC-EVID-0002" stageTypeCheck
         SeverityError StaticDiagnostic si' "ambiguous implicit evidence"
         (showTCError err')
+      _ | Just (code, body) <- effectDiagnostic err' ->
+          mkDiagnostic code (StageId "effects") SeverityError StaticDiagnostic si'
+            "effect checking failed" body
       _ -> mkLogPayload si' (showTCError err')
   where
     extractSourceInfo _defSi (WithSource si' inner) = (si', inner)
     extractSourceInfo defSi other = (defSi, other)
+    effectDiagnostic (EffectError code body) = Just (code, body)
+    effectDiagnostic (WithContext _ inner) = effectDiagnostic inner
+    effectDiagnostic (WithSource _ inner) = effectDiagnostic inner
+    effectDiagnostic _ = Nothing
 
 -- | Pretty-print a type checker error.
 -- Phase 4: uses zonkRemaining to show resolved types instead of raw metas.
@@ -5704,6 +6944,7 @@ showTCError (AmbiguousEvidence structureName mTag typeArgs candidates) =
       ++ "\n    Matching declarations: " ++ intercalate "; " candidates
       ++ "\n    Hint: Make one instance head strictly more specific, remove an overlap, or request a named instance explicitly"
 showTCError (OtherError s) = "[TC] " ++ s
+showTCError (EffectError _ s) = "[effect] " ++ s
 showTCError (WithContext ctx inner) = showTCError inner ++ "\n    in " ++ ctx
 showTCError (WithSource si inner) = showSourceLoc si ++ showTCError inner
 showTCError (SubtypeMismatch t1 t2) = "[TC] Subtype mismatch: " ++ showTyZonked t1 ++ " is not a subtype of " ++ showTyZonked t2

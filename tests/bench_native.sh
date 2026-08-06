@@ -14,9 +14,12 @@ fi
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
-TULAM="stack exec tulam --"
 NATIVE_BIN="/tmp/tulam_native"
 RESULTS_FILE="${TULAM_RESULTS_FILE:-}"
+
+source "$SCRIPT_DIR/test_common.sh"
+resolve_tulam_compiler "$PWD"
+COMPILER="$TULAM_BIN"
 
 BOLD='\033[1m'
 RED='\033[0;31m'
@@ -125,17 +128,49 @@ function bench_string_loop(i:Int, acc:Int) : Int =
 
 function bench_strings() : Int = bench_string_loop(200, 0);
 
+/// --- Static effect handler specialization ---
+effect BenchIncrement requires Resumption(Linear) = {
+    function bench_increment(item:Int) : Int
+};
+
+handler BenchIncrementDirect : BenchIncrement = {
+    function bench_increment(item) = resume(item + 1)
+};
+
+function bench_direct_step_loop(n:Int, acc:Int) : Int =
+    if n <= 0 then acc
+    else bench_direct_step_loop(n - 1, acc + 1);
+
+function bench_effect_once(item:Int)
+    : Eff { increment:BenchIncrement } Int =
+    bench_increment(item);
+
+function bench_handled_step(item:Int) : Int =
+    handle bench_effect_once(item) with BenchIncrementDirect;
+
+function bench_effect_step_loop(n:Int, acc:Int) : Int =
+    if n <= 0 then acc
+    else bench_effect_step_loop(n - 1, bench_handled_step(acc));
+
+function bench_effect_direct() : Int =
+    bench_direct_step_loop(10000000, 0);
+
+function bench_effect_handled() : Int =
+    bench_effect_step_loop(10000000, 0);
+
 /// --- Individual entry points for shell-level timing ---
-function run_bench_arithmetic() : Unit = action { let { r = bench_arithmetic() } in putStrLn(show(r)); };
-function run_bench_fibonacci()  : Unit = action { let { r = bench_fibonacci() } in putStrLn(show(r)); };
-function run_bench_lists()      : Unit = action { let { r = bench_lists() } in putStrLn(show(r)); };
-function run_bench_closures()   : Unit = action { let { r = bench_closures() } in putStrLn(show(r)); };
-function run_bench_trees()      : Unit = action { let { r = bench_trees() } in putStrLn(show(r)); };
-function run_bench_nats()       : Unit = action { let { r = bench_nats() } in putStrLn(show(r)); };
-function run_bench_strings()    : Unit = action { let { r = bench_strings() } in putStrLn(show(r)); };
+function run_bench_arithmetic() : Eff { console:Console } Unit = action { let { r = bench_arithmetic() } in putStrLn(show(r)); };
+function run_bench_fibonacci()  : Eff { console:Console } Unit = action { let { r = bench_fibonacci() } in putStrLn(show(r)); };
+function run_bench_lists()      : Eff { console:Console } Unit = action { let { r = bench_lists() } in putStrLn(show(r)); };
+function run_bench_closures()   : Eff { console:Console } Unit = action { let { r = bench_closures() } in putStrLn(show(r)); };
+function run_bench_trees()      : Eff { console:Console } Unit = action { let { r = bench_trees() } in putStrLn(show(r)); };
+function run_bench_nats()       : Eff { console:Console } Unit = action { let { r = bench_nats() } in putStrLn(show(r)); };
+function run_bench_strings()    : Eff { console:Console } Unit = action { let { r = bench_strings() } in putStrLn(show(r)); };
+function run_bench_effect_direct()  : Eff { console:Console } Unit = action { let { r = bench_effect_direct() } in putStrLn(show(r)); };
+function run_bench_effect_handled() : Eff { console:Console } Unit = action { let { r = bench_effect_handled() } in putStrLn(show(r)); };
 
 /// Dummy entry for initial compile
-function run_bench() : Unit = action { putStrLn("bench"); };
+function run_bench() : Eff { console:Console } Unit = action { putStrLn("bench"); };
 TULAM_EOF
 
 echo -e "${BOLD}=== tulam Native Performance Benchmark ===${NC}"
@@ -153,8 +188,9 @@ time_ms() {
 
 # --- Measure native startup baseline ---
 # Compile a no-op entry for baseline
-BASE_COMPILE=$(printf ':load %s\n:compile native run_bench\n:quit\n' "$BENCH_FILE" | $TULAM 2>&1)
-if ! echo "$BASE_COMPILE" | grep -q 'Compiled:' || [ ! -x "$NATIVE_BIN" ]; then
+if ! BASE_COMPILE=$("$COMPILER" build "$BENCH_FILE" --backend native \
+        --entry run_bench --output "$NATIVE_BIN" --color never 2>&1) \
+        || [ ! -x "$NATIVE_BIN" ]; then
     echo -e "${RED}Native baseline compilation failed.${NC}" >&2
     echo "$BASE_COMPILE" >&2
     exit 1
@@ -169,7 +205,7 @@ NAT_BASELINE=$((NAT_BASE_TOTAL / 3))
 echo -e "${CYAN}${NAT_BASELINE} ms${NC}"
 echo ""
 
-BENCHMARKS="${NATIVE_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings}"
+BENCHMARKS="${NATIVE_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings effect_direct effect_handled}"
 
 expected_result() {
     case "$1" in
@@ -180,18 +216,24 @@ expected_result() {
         trees) echo 3276800 ;;
         nats) echo 80000 ;;
         strings) echo 100000 ;;
+        effect_direct) echo 10000000 ;;
+        effect_handled) echo 10000000 ;;
     esac
 }
 
 printf "${BOLD}%-16s %14s${NC}\n" "Benchmark" "Native LLVM"
 printf "%-16s %14s\n" "────────────────" "──────────────"
 
+effect_direct_ms=""
+effect_handled_ms=""
+
 for bench in $BENCHMARKS; do
     entry="run_bench_${bench}"
 
     # Compile native for this entry point
-    COMPILE_OUT=$(printf ':load %s\n:compile native %s\n:quit\n' "$BENCH_FILE" "$entry" | $TULAM 2>&1)
-    if ! echo "$COMPILE_OUT" | grep -q 'Compiled:' || [ ! -x "$NATIVE_BIN" ]; then
+    if ! COMPILE_OUT=$("$COMPILER" build "$BENCH_FILE" --backend native \
+            --entry "$entry" --output "$NATIVE_BIN" --color never 2>&1) \
+            || [ ! -x "$NATIVE_BIN" ]; then
         echo -e "${RED}Native compilation failed for ${bench}.${NC}" >&2
         echo "$COMPILE_OUT" >&2
         exit 1
@@ -217,6 +259,11 @@ for bench in $BENCHMARKS; do
     done
     nat_avg=$((nat_total / ITERS))
 
+    case "$bench" in
+        effect_direct) effect_direct_ms="$nat_avg" ;;
+        effect_handled) effect_handled_ms="$nat_avg" ;;
+    esac
+
     # Format times
     format_time() {
         local ms=$1
@@ -236,4 +283,8 @@ for bench in $BENCHMARKS; do
 done
 
 echo ""
+if [ -n "$effect_direct_ms" ] && [ -n "$effect_handled_ms" ]; then
+    effect_ratio=$(awk "BEGIN { printf \"%.2f\", $effect_handled_ms / $effect_direct_ms }")
+    echo -e "Static-handler/direct ratio: ${CYAN}${effect_ratio}x${NC}"
+fi
 echo -e "Native process-start baseline subtracted: ${NAT_BASELINE}ms"

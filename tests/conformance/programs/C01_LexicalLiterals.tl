@@ -1,7 +1,7 @@
 /// Lexical forms, comments, identifiers, and every literal family.
 /* The block comment deliberately contains punctuation: + * -> { }. */
 
-function c01_assert(name:String, condition:Bool) : Unit = action {
+function c01_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
@@ -13,7 +13,7 @@ function c01_vector_lane(values:Vec4(Float64)) : Float64 = extract(values, 2);
 
 function c01_record_age(person:{name:String, age:Int}) : Int = person.age;
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     c01_assert("integer literal", 42 == 42);
     c01_assert("floating literal", 3.25 + 0.75 == 4.0);
     c01_assert("character literal", 'x' == 'x');

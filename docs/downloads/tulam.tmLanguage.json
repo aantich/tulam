@@ -16,6 +16,7 @@
     { "include": "#class-declaration" },
     { "include": "#effect-declaration" },
     { "include": "#handler-declaration" },
+    { "include": "#handler-lifecycle-clause" },
     { "include": "#structure-declaration" },
     { "include": "#instance-declaration" },
     { "include": "#function-declaration" },
@@ -194,6 +195,17 @@
           "captures": {
             "1": { "name": "keyword.declaration.handler.tulam" },
             "2": { "name": "entity.name.type.handler.tulam" }
+          }
+        }
+      ]
+    },
+    "handler-lifecycle-clause": {
+      "patterns": [
+        {
+          "comment": "return and finally are contextual handler clauses, not reserved words",
+          "match": "^\\s*(return|finally)(?=\\s*\\([^\\n)]*\\)\\s*=)",
+          "captures": {
+            "1": { "name": "keyword.control.effect.lifecycle.tulam" }
           }
         }
       ]

@@ -6,6 +6,7 @@ effect F36Raise(err:Type) requires Resumption(Abort) = {
 };
 
 handler F36ToEither : F36Raise(Int) = {
+    return(item) = Right(item);
     function f36_raise[a:Type](error:Int) = Left(error)
 };
 

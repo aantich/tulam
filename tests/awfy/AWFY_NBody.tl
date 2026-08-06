@@ -14,13 +14,17 @@ function bVY()   : Int = 4;
 function bVZ()   : Int = 5;
 function bMASS() : Int = 6;
 
-function bodyGet(bodies:MutArray(Float64), i:Int, field:Int) : Float64 =
+function bodyGet(bodies:MutArray(Float64), i:Int, field:Int)
+    : Eff { mutableArray:MutableArray(Float64) } Float64 =
     mutRead(bodies, i * 7 + field);
 
-function bodySet(bodies:MutArray(Float64), i:Int, field:Int, val:Float64) : Unit =
+function bodySet(bodies:MutArray(Float64), i:Int, field:Int, val:Float64)
+    : Eff { mutableArray:MutableArray(Float64) } Unit =
     mutWrite(bodies, i * 7 + field, val);
 
-function createBodies() : MutArray(Float64) =
+function createBodies()
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } MutArray(Float64) =
     let {
         pi = 3.141592653589793;
         solarMass = 4.0 * pi * pi;
@@ -31,30 +35,30 @@ function createBodies() : MutArray(Float64) =
         // Jupiter (body 1)
         u1 = bodySet(b, 1, bX(),  4.84143144246472090);
         u2 = bodySet(b, 1, bY(),  0.0 - 1.16032004402742839);
-        u3 = bodySet(b, 1, bZ(),  0.0 - 0.10362204447112311);
+        u3 = bodySet(b, 1, bZ(),  0.0 - 0.103622044471123109);
         u4 = bodySet(b, 1, bVX(), 0.00166007664274403694 * daysPerYear);
         u5 = bodySet(b, 1, bVY(), 0.00769901118419740425 * daysPerYear);
-        u6 = bodySet(b, 1, bVZ(), 0.0 - 0.00006902767869032007 * daysPerYear);
+        u6 = bodySet(b, 1, bVZ(), 0.0 - 0.0000690460016972063023 * daysPerYear);
         u7 = bodySet(b, 1, bMASS(), 0.000954791938424326609 * solarMass);
         // Saturn (body 2)
         u8  = bodySet(b, 2, bX(),  8.34336671824457987);
         u9  = bodySet(b, 2, bY(),  4.12479856412430479);
-        u10 = bodySet(b, 2, bZ(),  0.0 - 0.40352341711789204);
+        u10 = bodySet(b, 2, bZ(),  0.0 - 0.403523417114321381);
         u11 = bodySet(b, 2, bVX(), 0.0 - 0.00276742510726862411 * daysPerYear);
         u12 = bodySet(b, 2, bVY(), 0.00499852801234917238 * daysPerYear);
-        u13 = bodySet(b, 2, bVZ(), 0.00023041729757376393 * daysPerYear);
+        u13 = bodySet(b, 2, bVZ(), 0.0000230417297573763929 * daysPerYear);
         u14 = bodySet(b, 2, bMASS(), 0.000285885980666130812 * solarMass);
         // Uranus (body 3)
         u15 = bodySet(b, 3, bX(),  12.894369562139131);
-        u16 = bodySet(b, 3, bY(),  0.0 - 15.111151401698631);
-        u17 = bodySet(b, 3, bZ(),  0.0 - 0.22330757889265573);
+        u16 = bodySet(b, 3, bY(),  0.0 - 15.1111514016986312);
+        u17 = bodySet(b, 3, bZ(),  0.0 - 0.223307578892655734);
         u18 = bodySet(b, 3, bVX(), 0.00296460137564761618 * daysPerYear);
         u19 = bodySet(b, 3, bVY(), 0.00237847173959480950 * daysPerYear);
-        u20 = bodySet(b, 3, bVZ(), 0.0 - 0.00029612425867453170 * daysPerYear);
+        u20 = bodySet(b, 3, bVZ(), 0.0 - 0.0000296589568540237556 * daysPerYear);
         u21 = bodySet(b, 3, bMASS(), 0.0000436624404335156298 * solarMass);
         // Neptune (body 4)
-        u22 = bodySet(b, 4, bX(),  15.379697114850917);
-        u23 = bodySet(b, 4, bY(),  0.0 - 25.919314609987964);
+        u22 = bodySet(b, 4, bX(),  15.3796971148509165);
+        u23 = bodySet(b, 4, bY(),  0.0 - 25.9193146099879641);
         u24 = bodySet(b, 4, bZ(),  0.179258772950371181);
         u25 = bodySet(b, 4, bVX(), 0.00268067772490389322 * daysPerYear);
         u26 = bodySet(b, 4, bVY(), 0.00162824170038242295 * daysPerYear);
@@ -64,7 +68,9 @@ function createBodies() : MutArray(Float64) =
         u29 = offsetMomentum(b, 5);
     } in b;
 
-function offsetMomentum(bodies:MutArray(Float64), n:Int) : Unit =
+function offsetMomentum(bodies:MutArray(Float64), n:Int)
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Unit =
     let {
         px = newRef(0.0);
         py = newRef(0.0);
@@ -76,18 +82,24 @@ function offsetMomentum(bodies:MutArray(Float64), n:Int) : Unit =
         u2 = bodySet(bodies, 0, bVY(), 0.0 - readRef(py) / solarMass);
     } in bodySet(bodies, 0, bVZ(), 0.0 - readRef(pz) / solarMass);
 
-function offsetLoop(bodies:MutArray(Float64), i:Int, n:Int, px:Ref(Float64), py:Ref(Float64), pz:Ref(Float64)) : Unit =
+function offsetLoop(bodies:MutArray(Float64), i:Int, n:Int, px:Ref(Float64), py:Ref(Float64), pz:Ref(Float64))
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Unit =
     if i >= n then Unit
     else
         let {
             m = bodyGet(bodies, i, bMASS());
-            u1 = modifyRef(px, fn(v) = v + bodyGet(bodies, i, bVX()) * m);
-            u2 = modifyRef(py, fn(v) = v + bodyGet(bodies, i, bVY()) * m);
-            u3 = modifyRef(pz, fn(v) = v + bodyGet(bodies, i, bVZ()) * m);
+            vx = bodyGet(bodies, i, bVX());
+            vy = bodyGet(bodies, i, bVY());
+            vz = bodyGet(bodies, i, bVZ());
+            u1 = modifyRef(px, fn(v) = v + vx * m);
+            u2 = modifyRef(py, fn(v) = v + vy * m);
+            u3 = modifyRef(pz, fn(v) = v + vz * m);
         } in
         offsetLoop(bodies, i + 1, n, px, py, pz);
 
-function advanceInner(bodies:MutArray(Float64), i:Int, j:Int, n:Int, dt:Float64) : Unit =
+function advanceInner(bodies:MutArray(Float64), i:Int, j:Int, n:Int, dt:Float64)
+    : Eff { mutableArray:MutableArray(Float64) } Unit =
     if j >= n then Unit
     else
         let {
@@ -108,13 +120,15 @@ function advanceInner(bodies:MutArray(Float64), i:Int, j:Int, n:Int, dt:Float64)
         } in
         advanceInner(bodies, i, j + 1, n, dt);
 
-function advanceOuter(bodies:MutArray(Float64), i:Int, n:Int, dt:Float64) : Unit =
+function advanceOuter(bodies:MutArray(Float64), i:Int, n:Int, dt:Float64)
+    : Eff { mutableArray:MutableArray(Float64) } Unit =
     if i >= n then Unit
     else
         let u = advanceInner(bodies, i, i + 1, n, dt) in
         advanceOuter(bodies, i + 1, n, dt);
 
-function advancePositions(bodies:MutArray(Float64), i:Int, n:Int, dt:Float64) : Unit =
+function advancePositions(bodies:MutArray(Float64), i:Int, n:Int, dt:Float64)
+    : Eff { mutableArray:MutableArray(Float64) } Unit =
     if i >= n then Unit
     else
         let {
@@ -124,11 +138,14 @@ function advancePositions(bodies:MutArray(Float64), i:Int, n:Int, dt:Float64) : 
         } in
         advancePositions(bodies, i + 1, n, dt);
 
-function advance(bodies:MutArray(Float64), dt:Float64, n:Int) : Unit =
+function advance(bodies:MutArray(Float64), dt:Float64, n:Int)
+    : Eff { mutableArray:MutableArray(Float64) } Unit =
     let u1 = advanceOuter(bodies, 0, n, dt) in
     advancePositions(bodies, 0, n, dt);
 
-function energyInner(bodies:MutArray(Float64), i:Int, j:Int, n:Int, e:Ref(Float64)) : Unit =
+function energyInner(bodies:MutArray(Float64), i:Int, j:Int, n:Int, e:Ref(Float64))
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Unit =
     if j >= n then Unit
     else
         let {
@@ -142,7 +159,9 @@ function energyInner(bodies:MutArray(Float64), i:Int, j:Int, n:Int, e:Ref(Float6
         } in
         energyInner(bodies, i, j + 1, n, e);
 
-function energyOuter(bodies:MutArray(Float64), i:Int, n:Int, e:Ref(Float64)) : Unit =
+function energyOuter(bodies:MutArray(Float64), i:Int, n:Int, e:Ref(Float64))
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Unit =
     if i >= n then Unit
     else
         let {
@@ -155,26 +174,35 @@ function energyOuter(bodies:MutArray(Float64), i:Int, n:Int, e:Ref(Float64)) : U
         } in
         energyOuter(bodies, i + 1, n, e);
 
-function energy(bodies:MutArray(Float64), n:Int) : Float64 =
+function energy(bodies:MutArray(Float64), n:Int)
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Float64 =
     let { e = newRef(0.0); u = energyOuter(bodies, 0, n, e) } in
     readRef(e);
 
-function advanceN(bodies:MutArray(Float64), dt:Float64, n:Int, steps:Int, step:Int) : Unit =
+function advanceN(bodies:MutArray(Float64), dt:Float64, n:Int, steps:Int, step:Int)
+    : Eff { mutableArray:MutableArray(Float64) } Unit =
     if step >= steps then Unit
     else
         let u = advance(bodies, dt, n) in
         advanceN(bodies, dt, n, steps, step + 1);
 
-function benchNBody() : Float64 =
+function benchNBody()
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Float64 =
     let { bodies = createBodies(); n = 5; u = advanceN(bodies, 0.01, n, 250000, 0) } in
     energy(bodies, n);
 
-function verifyNBody() : Bool =
+function verifyNBody()
+    : Eff { mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64) } Bool =
     let e = benchNBody() in
-    // Energy should be close to -0.1690859889909308
-    e < 0.0 - 0.1;
+    if e > 0.0 - 0.1690860 then e < 0.0 - 0.1690859 else False;
 
-function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
+function benchIter(name:String, n:Int, i:Int, total:Ref(Int))
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64), totalRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let {
@@ -182,16 +210,21 @@ function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
             result = benchNBody();
             end = clockNanos();
             elapsed = div(end - start, 1000);
-            ok = result < 0.0 - 0.1;
-            u1 = if ok then Unit else putStrLn("ERROR: verification failed");
+            ok = if result > 0.0 - 0.1690860 then result < 0.0 - 0.1690859 else False;
+            u1 = if ok then Unit else putStrLn(concat(
+                "ERROR: verification failed; expected -0.1690859889909308, got ",
+                show(result)));
             u2 = benchOnce(name, result, elapsed, i);
-            u3 = modifyRef(total, fn(t) = t + elapsed)
+            u3 = totalRef.modifyRef(total, fn(t) = t + elapsed)
         } in benchIter(name, n, i + 1, total);
 
-function main() : Unit =
+function main()
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Float64),
+            mutableRef:MutableRef(Float64), totalRef:MutableRef(Int) } Unit =
     let {
         u1 = putStrLn("Starting NBody benchmark ...");
-        total = newRef(0);
+        total = totalRef.newRef(0);
         u2 = benchIter("NBody", 3, 0, total);
-        t = readRef(total)
+        t = totalRef.readRef(total)
     } in benchSummary("NBody", t, 3);

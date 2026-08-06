@@ -210,7 +210,25 @@ freeVarsCLM (CLMCASE checks body) =
   where
     freeVarsCheck (CLMCheckTag _ e) = freeVarsCLM e
     freeVarsCheck (CLMCheckLit _ e) = freeVarsCLM e
-freeVarsCLM (CLMHANDLE bdy _ lets ops) = Set.unions [freeVarsCLM bdy, Set.unions (Prelude.map (freeVarsCLM . snd) lets), Set.unions (Prelude.map (freeVarsCLM . snd) ops)]
+freeVarsCLM (CLMEFFECT _ args) = Set.unions (Prelude.map freeVarsCLM args)
+freeVarsCLM (CLMREQUEST _ args continuation) = Set.union
+  (Set.unions (Prelude.map freeVarsCLM args)) (freeVarsLam continuation)
+  where
+    freeVarsLam (CLMLam vars body) =
+      Set.difference (freeVarsCLM body) (Set.fromList (Prelude.map fst vars))
+    freeVarsLam (CLMLamCases vars bodies) =
+      Set.difference (Set.unions (Prelude.map freeVarsCLM bodies))
+        (Set.fromList (Prelude.map fst vars))
+freeVarsCLM (CLMRESUME value) = freeVarsCLM value
+freeVarsCLM (CLMHANDLE bdy handler) = Set.unions
+  [ freeVarsCLM bdy
+  , Set.unions (Prelude.map (freeVarsCLM . snd) (clmHandlerLets handler))
+  , Set.unions (Prelude.map (freeVarsCLM . snd) (clmHandlerOperations handler))
+  , maybe Set.empty (freeVarsCLM . snd) (clmHandlerReturn handler)
+  , maybe Set.empty freeVarsCLM (clmHandlerFinally handler)
+  ]
+freeVarsCLM (CLMENSURE bdy finalizer) =
+  Set.union (freeVarsCLM bdy) (freeVarsCLM finalizer)
 freeVarsCLM (CLMLAM lam) = freeVarsLam lam
   where
     freeVarsLam (CLMLam vars body) =
@@ -246,6 +264,18 @@ clmSize (CLMCASE checks body) = 1 + sum (Prelude.map checkSize checks) + clmSize
         checkSize (CLMCheckLit _ e) = 1 + clmSize e
 clmSize (CLMLAM (CLMLam vars body)) = 1 + clmSize body
 clmSize (CLMLAM (CLMLamCases vars bodies)) = 1 + sum (Prelude.map clmSize bodies)
+clmSize (CLMEFFECT _ args) = 1 + sum (Prelude.map clmSize args)
+clmSize (CLMREQUEST _ args continuation) = 1 + sum (Prelude.map clmSize args)
+  + case continuation of
+      CLMLam _ body -> clmSize body
+      CLMLamCases _ bodies -> sum (Prelude.map clmSize bodies)
+clmSize (CLMRESUME value) = 1 + clmSize value
+clmSize (CLMHANDLE body handler) = 1 + clmSize body
+  + sum (Prelude.map (clmSize . snd) (clmHandlerLets handler))
+  + sum (Prelude.map (clmSize . snd) (clmHandlerOperations handler))
+  + maybe 0 (clmSize . snd) (clmHandlerReturn handler)
+  + maybe 0 clmSize (clmHandlerFinally handler)
+clmSize (CLMENSURE body finalizer) = 1 + clmSize body + clmSize finalizer
 
 -- | Check if a CLM expression is pure (no IO/effects)
 isPureCLM :: CLMExpr -> Bool
@@ -255,7 +285,11 @@ isPureCLM (CLMERR _ _)  = False  -- errors
 isPureCLM (CLMMCALL _ _ _) = False  -- dynamic dispatch (may have side effects)
 isPureCLM (CLMSCALL _ _ _) = False  -- super dispatch (may have side effects)
 isPureCLM (CLMNEW _ _)  = False  -- construction (may have side effects)
-isPureCLM (CLMHANDLE _ _ _ _) = False  -- effect handler (inherently effectful)
+isPureCLM (CLMEFFECT _ _) = False
+isPureCLM (CLMREQUEST _ _ _) = False
+isPureCLM (CLMRESUME _) = False
+isPureCLM (CLMHANDLE _ _) = False  -- effect handler (inherently effectful)
+isPureCLM (CLMENSURE _ _) = False
 isPureCLM (CLMAPP f exs) = isPureCLM f && Prelude.all isPureCLM exs
 isPureCLM (CLMCON _ exs) = Prelude.all isPureCLM exs
 isPureCLM (CLMTUPLE fields) = Prelude.all (isPureCLM . snd) fields
@@ -312,9 +346,29 @@ descendCLM f (CLMARRAY exs) = CLMARRAY (Prelude.map f exs)
 descendCLM f (CLMMCALL obj meth args) = CLMMCALL (f obj) meth (Prelude.map f args)
 descendCLM f (CLMSCALL obj meth args) = CLMSCALL (f obj) meth (Prelude.map f args)
 descendCLM f (CLMNEW nm args) = CLMNEW nm (Prelude.map f args)
-descendCLM f (CLMHANDLE bdy eff lets ops) = CLMHANDLE (f bdy) eff (Prelude.map (\(n,v) -> (n, f v)) lets) (Prelude.map (\(n,impl) -> (n, f impl)) ops)
+descendCLM f (CLMEFFECT request args) = CLMEFFECT request (Prelude.map f args)
+descendCLM f (CLMREQUEST request args continuation) = CLMREQUEST request
+  (Prelude.map f args) (mapCLMLam f continuation)
+descendCLM f (CLMRESUME value) = CLMRESUME (f value)
+descendCLM f (CLMHANDLE bdy handler) = CLMHANDLE (f bdy) (mapHandler f handler)
+descendCLM f (CLMENSURE bdy finalizer) = CLMENSURE (f bdy) (f finalizer)
 -- Atomic nodes: return unchanged
 descendCLM _ e = e
+
+mapCLMLam :: (CLMExpr -> CLMExpr) -> CLMLam -> CLMLam
+mapCLMLam f (CLMLam variables body) = CLMLam variables (f body)
+mapCLMLam f (CLMLamCases variables bodies) =
+  CLMLamCases variables (Prelude.map f bodies)
+
+mapHandler :: (CLMExpr -> CLMExpr) -> CLMHandler -> CLMHandler
+mapHandler f handler = handler
+  { clmHandlerLets = [(name, f value) | (name, value) <- clmHandlerLets handler]
+  , clmHandlerOperations = [(operation, f value) |
+      (operation, value) <- clmHandlerOperations handler]
+  , clmHandlerReturn = fmap (\(name, value) -> (name, f value))
+      (clmHandlerReturn handler)
+  , clmHandlerFinally = fmap f (clmHandlerFinally handler)
+  }
 
 --------------------------------------------------------------------------------
 -- Pass 1: Eta Reduction

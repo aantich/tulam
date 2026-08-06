@@ -67,11 +67,20 @@ body of an existing checked declaration:
 
 ```tulam
 function clockNanos() : Eff { clock:Clock } Int = intrinsic;
+value machineEpsilon : Float64 = intrinsic;
 instance Additive(Int) = intrinsic;
+instance Floating(Float64) = { value pi = intrinsic };
 ```
 
 The declaration's Pi type, effects, laws, and structure membership remain
 canonical. `intrinsic` does not authorize untyped backend substitution.
+
+Intrinsic values are pure, nullary provider obligations. A top-level intrinsic
+value carries an explicit type. An intrinsic value inside an instance may
+inherit its type from the corresponding structure member; an explicit type, if
+present, must agree with that member. A value of `Eff` type is rejected because
+retrieving an effectful or target-state-dependent result is computation and
+must use an intrinsic function or action instead.
 
 ### 3.2 Intrinsic identity
 
@@ -147,6 +156,43 @@ semantic type requires it.
 
 Implicit literal elaboration is not permission for arbitrary implicit numeric
 conversion between runtime values.
+
+### 4.3 Multiply-add contraction
+
+The artifact build policy `--fp-contract=off|fast` controls only implicit
+contraction of an adjacent floating multiplication and addition. Source remains
+`a * b + c` in both modes.
+
+`off` is the portable default and preserves the multiply/add operation and
+rounding boundary. `fast` allows a provider to use a fused multiply-add with a
+single rounding, but does not require contraction. The permission is attached
+to the artifact build, not encoded as target-specific source syntax.
+
+The policy is intentionally narrower than fast-math. Neither mode licenses
+general reassociation, reciprocal estimates, assumptions about finiteness,
+discarding signed-zero or NaN behavior, or treating floating instances as exact
+fields. Providers must record how they enforce `off`; a provider may satisfy
+`fast` by retaining separate operations when fusion is unavailable or
+unprofitable.
+
+### 4.4 Primitive floating division
+
+The algebraic `Field(a)` default remains `/ = x * recip(y)` so user-defined
+exact fields can derive division from multiplication and inverse. Primitive
+`Float32` and `Float64` evidence overrides this default with one IEEE division.
+`recip(y)` remains one direct `1 / y` operation.
+
+This hybrid is required because the two expressions are not observationally
+equivalent for finite-precision values. Reciprocal followed by multiplication
+rounds twice and may overflow or underflow at the intermediate value even when
+`x / y` is finite. Every provider must preserve the primitive contract; a
+strict provider may internally use reciprocal instructions only when it also
+provides whatever refinement is necessary to reproduce direct-division
+semantics.
+
+Floating contraction policy is orthogonal. Neither `--fp-contract=off` nor
+`--fp-contract=fast` permits replacing division with reciprocal multiplication
+or using an approximate reciprocal.
 
 ## 5. Representation System
 

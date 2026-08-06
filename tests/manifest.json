@@ -8,11 +8,11 @@
       "backends": ["frontend", "llvm"],
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
-        "features": 100,
-        "programs": 113,
-        "resultRows": 113,
-        "passRows": 64,
-        "knownGapRows": 49,
+        "features": 107,
+        "programs": 140,
+        "resultRows": 140,
+        "passRows": 123,
+        "knownGapRows": 17,
         "failures": 0,
         "unexpectedPasses": 0
       },
@@ -24,7 +24,7 @@
       "kind": "compiler-product-acceptance",
       "command": ["./tests/run_diagnostics.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "checks": 20, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "checks": 24, "failures": 0},
       "timeoutSeconds": 300,
       "requires": ["stack", "python3", "rg"]
     },
@@ -33,7 +33,7 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 652},
+        "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 678},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "clang++"]
     },
@@ -42,7 +42,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 17, "nativeAssertions": 123, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 22, "nativeAssertions": 139, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "clang++"]
     },
@@ -78,7 +78,7 @@
       "kind": "performance",
       "command": ["./tests/bench_native.sh", "3"],
       "backends": ["llvm"],
-      "expected": {"policy": "all-rows-valid", "benchmarks": 7},
+      "expected": {"policy": "all-rows-valid", "benchmarks": 9},
       "timeoutSeconds": 900,
       "requires": ["stack", "clang++", "python3", "awk"]
     }

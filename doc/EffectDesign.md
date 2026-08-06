@@ -123,6 +123,21 @@ Name-based handler dispatch is not semantic. Operation identity is stable and
 qualified, preventing unrelated effects with the same method name from
 colliding.
 
+At the surface, an unqualified operation name is accepted only when resolution
+finds one operation identity in context. A row-label-qualified call reuses the
+ordinary dot form:
+
+```tulam
+left.read()
+right.read()
+```
+
+If `left` resolves to a lexical value, ordinary field/method lookup takes
+precedence. Otherwise it may resolve to an in-scope effect-row label. The
+qualified request records the row label, effect identity, and operation
+identity before Stage-R. Ambiguity is a static error; no backend dispatches an
+operation by source spelling alone.
+
 ## 7. Resumption Qualifiers
 
 ### 7.1 Qualifiers
@@ -192,7 +207,21 @@ handler RefState(initial:s) : State(s) = {
 Handler-local bindings are initialized once per handler installation and remain
 within its resource scope.
 
-### 8.3 Scoped `resume`
+### 8.3 Normal return transformation
+
+```tulam
+handler RaiseToEither : Raise(Error) = {
+    return(item) = Right(item);
+    function raise(error) = Left(error)
+};
+```
+
+`return` is contextual inside a handler body, not a global keyword. The clause
+receives a normally produced `a` and computes the handler result `b`. It is
+optional and defaults to identity. At most one return clause is allowed. A
+literal effect operation named `return` is implemented with `function return`.
+
+### 8.4 Scoped `resume`
 
 `resume` is an ordinary binding introduced by handler elaboration. Its type is
 the operation result to the handled computation result, including residual
@@ -203,14 +232,45 @@ that never resumes is abortive. A handler that resumes exactly once is linear.
 At-most-once use is affine. Multiple use requires `Many` permission and
 duplicable captured resources.
 
-### 8.4 Deep handling
+### 8.5 Deep handling
 
 Handlers are deep: invoking `resume` reinstalls the same handler around the
 remaining computation. This makes state and interpretation compositional.
 Shallow behavior can be expressed by a separate library combinator/handler type;
 it is not the default interpretation of `handle`.
 
-### 8.5 Installation
+### 8.6 Deep finalization
+
+```tulam
+handler ManagedFile(path:String) : FileOps = {
+    let file = open(path);
+    finally() = close(file);
+    function read() = resume(readFile(file))
+};
+```
+
+`finally` is contextual inside a handler body, not a global keyword. The
+optional clause returns `Unit`, can use handler parameters and initialized
+locals, cannot resume, and contributes its effects to the residual row. At most
+one finalizer is permitted. An effect operation literally named `finally` is
+implemented with `function finally`.
+
+Finalization is deep: it runs exactly once per dynamic handler installation on
+normal completion or any language-observable unwind, including abortive
+operations, exception effects, cancellation, and recoverable target failure.
+The normal-return arm runs before a normally completing installation exits; the
+finalizer still runs if that arm or an operation arm exits nonlocally.
+
+The guarantee excludes failures that no Tulam runtime can observe, including
+forced process or container destruction, hardware loss, and `SIGKILL`. A target
+provider that reports a recoverable failure through Tulam's effect model must
+perform the corresponding unwind and finalization before propagation.
+
+Finalized scopes that own non-duplicable resources are affine. A multi-shot
+continuation cannot capture them unless the resource contract supplies explicit
+duplication evidence; copying a continuation never licenses duplicate cleanup.
+
+### 8.7 Installation
 
 ```tulam
 handle computation with SilentConsole
@@ -218,8 +278,8 @@ handle computation with RefState(0)
 ```
 
 Installation creates the handler scope, evaluates parameters and local state,
-runs the computation, and closes resources according to normal completion,
-abort, cancellation, or failure.
+runs the computation, applies the normal-return arm when appropriate, and
+performs deep finalization on observable scope exit.
 
 ## 9. Handler Typing Rule
 
@@ -239,8 +299,10 @@ The handled label is removed exactly once. Other labels are preserved. A
 handler cannot claim to eliminate an effect whose operation identity it does
 not implement.
 
-Handler return transformation is represented explicitly, allowing handlers
-such as exception-to-`Either`, state runners, collectors, and interpreters.
+Handler return transformation and finalization are represented explicitly,
+allowing handlers such as exception-to-`Either`, state runners, collectors,
+interpreters, and resource scopes. Effects from operation arms, the return arm,
+and the finalizer all contribute to `h`.
 
 ## 10. Default Handlers
 
@@ -380,8 +442,9 @@ handler and operation are statically known, specialization replaces the effect
 request with the checked handler body and inlines where profitable.
 
 Target implementation cannot broaden the public effect row, weaken operation
-types, duplicate an affine continuation, or change abort behavior without a
-different canonical handler contract.
+types, duplicate an affine continuation, change return transformation, skip or
+duplicate observable finalization, or change abort behavior without a different
+canonical handler contract.
 
 ## 16. Compilation Strategy
 
@@ -390,8 +453,8 @@ different canonical handler contract.
 Stage-R (or its successor) must represent:
 
 ```text
-EffectCall(effectId, operationId, typeArgs, args, resultType, qualifier)
-Handle(effectId, handlerEvidence, body, returnClause)
+EffectCall(effectId, rowLabel, operationId, typeArgs, args, resultType, qualifier)
+Handle(effectId, handlerEvidence, body, returnClause, finalizer)
 Resume(continuationId, value)
 ```
 

@@ -98,7 +98,8 @@ Block comments do not nest.
 `Self` is a conventional compiler-recognized type name inside a class. `on` is
 a contextual word recognized only in declaration headers, and `with` is a
 contextual word after a `handle` expression. `resume` is a handler-scoped
-binding, not a globally reserved word.
+binding, not a globally reserved word. `return` and `finally` are contextual
+handler-clause names; they remain ordinary identifiers everywhere else.
 
 ### 3.3 Keywords
 
@@ -488,6 +489,22 @@ value answer : Int = 42;
 Inside structures and instances, `value` declares a required or supplied
 constant. At top level it declares an immutable binding.
 
+An intrinsic constant uses the same declaration form:
+
+```tulam
+value machineEpsilon : Float64 = intrinsic;
+
+instance Floating(Float64) = {
+    value pi = intrinsic
+};
+```
+
+A top-level intrinsic value must state its type. An intrinsic value supplied by
+an instance may omit the annotation when its type is inherited unambiguously
+from the matching structure member. Intrinsic values are pure constants: an
+`Eff` type is rejected. Target-dependent or effectful retrieval is expressed by
+an intrinsic `function` or `action`, not by a value.
+
 ### 7.7 Application and operators
 
 ```tulam
@@ -699,11 +716,19 @@ come from ordinary algebras, functions, effects, and target implementations.
 
 ```tulam
 function clockNanos() : Int = intrinsic;
+value machineEpsilon : Float64 = intrinsic;
 instance Additive(Int) = intrinsic;
+instance Floating(Float64) = {
+    value pi = intrinsic
+};
 ```
 
 `intrinsic` promises a compiler/provider implementation matching the canonical
-declaration. Unsupported intrinsics are target-planning errors.
+declaration. It may supply a function body, a complete instance, or a pure
+value body. A top-level intrinsic value requires an explicit type; an instance
+value may inherit its type from its structure declaration. An intrinsic value
+whose type is `Eff` is invalid. Unsupported intrinsics are target-planning
+errors.
 
 ### 11.3 Representation declarations
 
@@ -742,6 +767,55 @@ value encoded = natural as Int32;
 
 `as` selects a declared representation direction. It is not an OOP downcast,
 numeric coercion, or arbitrary conversion.
+
+### 11.5 Floating multiply-add contraction policy
+
+Floating-point expressions use the same surface operators in every mode. The
+compiler build option selects whether a target may contract an adjacent
+floating multiplication and addition:
+
+```text
+--fp-contract=off
+--fp-contract=fast
+```
+
+`off` is the default. It requires the multiplication and addition in an
+expression such as `a * b + c` to remain separate operations, including the
+rounding boundary between them. A target that cannot provide this guarantee
+must reject the build.
+
+`fast` permits, but does not require, the target to contract that pair into a
+fused multiply-add with one rounding. Programs compiled in this mode must not
+depend on whether a particular target or optimizer performs the contraction.
+
+This option permits only implicit multiply-add contraction. It does not permit
+general reassociation, reciprocal approximation, algebraic rewriting under
+exact `Field` laws, assumptions that NaN or infinity cannot occur, or other
+unsafe floating-point transformations. It introduces no source annotation and
+does not change operator spelling, typing, evidence resolution, or placement.
+Each compilation target maps the policy to its own conforming toolchain or
+runtime controls.
+
+### 11.6 Primitive floating division
+
+The standard `Field(a)` algebra retains its generic definition:
+
+```tulam
+function (/)(x:a, y:a) : a = x * recip(y);
+```
+
+Primitive `Float32` and `Float64` instances override that default. For those
+types, `x / y` has the observable semantics of one IEEE floating division with
+one rounding, and `recip(y)` has the semantics of one direct `1 / y` division.
+A provider may use any instruction sequence that preserves those results and
+exceptional cases.
+
+Primitive floating division must not be implemented observably as
+`x * recip(y)`: the intermediate reciprocal introduces a second rounding and
+can overflow or underflow even when the direct quotient is finite. The
+`--fp-contract` policy does not alter division and never permits reciprocal
+replacement or approximation. A future relaxed numerical policy would require
+a separate language decision.
 
 ## 12. Classes and Objects
 
@@ -860,6 +934,26 @@ polymorphic:
 function twice(f:a -> Eff { | e } a, x:a) : Eff { | e } a = ...;
 ```
 
+An effect row label names one installation requirement, not a runtime string.
+An unqualified operation call is accepted when its operation identity is
+unique in context. If two row entries expose the same operation name, qualify
+the request with the row label:
+
+```tulam
+function compare()
+    : Eff { left:LocalState, right:RemoteState } Bool = action {
+    a <- left.read();
+    b <- right.read();
+    a == b
+};
+```
+
+`label.operation(args)` is resolved statically to the label, effect contract,
+and operation declaration. If the left name resolves to an ordinary lexical
+value, ordinary field or method resolution takes precedence. An unqualified
+or qualified request whose identity is still ambiguous is rejected; operation
+dispatch never uses dynamic name lookup.
+
 ### 13.3 Handlers
 
 ```tulam
@@ -873,6 +967,11 @@ handler RefState(initial:s) : State(s) = {
     function get() = readRef(cell);
     function put(value) = writeRef(cell, value)
 };
+
+handler RaiseToEither : Raise(Error) = {
+    return(item) = Right(item);
+    function raise(error) = Left(error)
+};
 ```
 
 Install a handler with:
@@ -883,7 +982,35 @@ handle computation with RefState(0)
 ```
 
 Handling removes exactly the handled effect label and adds effects used by the
-handler implementation.
+handler implementation. A handler implements every required operation exactly
+once. Operation parameter and result types are inherited from the effect after
+substituting the handler's effect arguments.
+
+The optional contextual clause `return(item) = expression` handles normal
+completion. It may transform the computation result from `a` to the handler
+result `b`. If omitted, it is the identity transformation, so `a` and `b` are
+the same. There may be at most one `return` clause. Writing `function return`
+still implements an effect operation literally named `return`.
+
+The optional contextual clause `finally() = expression` registers deep
+finalization for the dynamic handler installation. Its expression must produce
+`Unit`, may use the handler's parameters and initialized local bindings, and
+cannot use `resume`. There may be at most one `finally` clause. Its effects are
+part of the handler's resulting effect row. Writing `function finally` still
+implements an effect operation literally named `finally`.
+
+Deep finalization runs exactly once when that dynamic installation exits by a
+language-observable path: normal completion, an abortive operation, an
+exception effect, cancellation, or recoverable target failure. On normal
+completion the `return` transformation runs before the installation exits.
+Finalization is also required if that transformation or an operation clause
+then exits nonlocally. The guarantee cannot cover termination that no Tulam
+runtime can observe, such as forced process/container destruction, hardware
+loss, or `SIGKILL`.
+
+A continuation that encloses a resource-bearing finalized scope is affine
+unless the resource contract supplies explicit duplication evidence. A `Many`
+handler may not duplicate or repeatedly finalize a non-duplicable resource.
 
 ### 13.4 Resumption
 
@@ -1160,6 +1287,9 @@ function_decl    = modifier*, "function", function_name, parameters,
 action_decl      = "action", lower_name, parameters?, return_clause?,
                    requires_clause?, placement_clause?, "=", action_block, ";" ;
 
+value_decl       = "value", lower_name, return_clause?,
+                   ("=", (expr | "intrinsic"))?, ";" ;
+
 return_clause    = ":", type_expr ;
 requires_clause  = "requires", structure_ref, { ",", structure_ref } ;
 placement_clause = "on", policy_expr ;
@@ -1187,6 +1317,11 @@ effect_decl      = "effect", upper_name, binders?, requires_clause?,
                    "=", member_block, ";" ;
 handler_decl     = "handler", upper_name, parameters?, ":", type_expr,
                    "=", "default"?, handler_block, ";" ;
+handler_block    = "{", handler_member, { ";", handler_member }, ";"?, "}" ;
+handler_member   = local_binding | function_member
+                 | handler_return | handler_finalizer ;
+handler_return   = "return", "(", lower_name, ")", "=", expr ;
+handler_finalizer = "finally", "(", ")", "=", expr ;
 
 class_decl       = class_modifier?, "class", upper_name, parameters?,
                    class_extends?, implements_clause?, "=", class_block, ";" ;
@@ -1227,6 +1362,8 @@ mode. The formatter and all new source emit only the canonical forms above.
 | Placement | `on compute` |
 | Module default | `default target compute;` |
 | Lambda | `fn(x:A) : B = body` |
+| Value | `value x : A = body;` |
+| Intrinsic value | `value x : A = intrinsic;` |
 | Sum type | `type T = A + B * value:Int;` |
 | Product type | `type P = x:Int * y:Int;` |
 | Pi | `(x:A) -> B(x)` |
@@ -1247,6 +1384,9 @@ mode. The formatter and all new source emit only the canonical forms above.
 | Effect | `effect E = { ... };` |
 | Handler | `handler H : E = { ... };` |
 | Handle | `handle expr with H` |
+| Handler return | `return(value) = transformed` |
+| Handler finalizer | `finally() = cleanup` |
+| Qualified operation | `rowLabel.operation(args)` |
 | Action bind | `x <- operation();` |
 | Lazy expression | `~expr` |
 | Force | `force(lazyValue)` |

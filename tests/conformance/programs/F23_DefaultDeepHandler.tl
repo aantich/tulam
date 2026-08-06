@@ -20,6 +20,6 @@ function f23_assert(name:String, condition:Bool)
 };
 
 function run_all() : Eff { console:Console, step:F23Step } Unit = action {
-    f23_assert("default deep handler", handle f23_twice() with F23Increment == 22);
+    f23_assert("default deep handler", (handle f23_twice() with F23Increment) == 22);
     f23_assert("deployment default selection", f23_twice() == 22);
 };

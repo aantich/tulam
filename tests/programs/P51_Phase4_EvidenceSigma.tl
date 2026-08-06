@@ -43,13 +43,13 @@ function p51_identity(package:P51EvidencePackage) : P51EvidencePackage = package
 function p51_consume(consumer:P51EvidencePackage -> String,
                      package:P51EvidencePackage) : String = consumer(package);
 
-function p51_assert(name:String, condition:Bool) : Unit = action {
+function p51_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function run_all() : Unit = action {
+function run_all() : Eff { console:Console } Unit = action {
     putStrLn("=== Phase 4 Evidence Sigma ===");
     p51_assert("Int evidence package", p51_show(p51_package(42)) == "42");
     p51_assert("Bool evidence package", p51_show(p51_package(True)) == "true");

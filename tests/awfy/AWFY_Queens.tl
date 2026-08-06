@@ -4,7 +4,8 @@ import Harness;
 // AWFY Queens — N-Queens Problem (8x8)
 // Backtracking algorithm using mutable arrays for constraint tracking.
 
-function initArr(a:MutArray(Int), i:Int, n:Int, val:Int) : Unit =
+function initArr(a:MutArray(Int), i:Int, n:Int, val:Int)
+    : Eff { mutableArray:MutableArray(Int) } Unit =
     if i >= n then Unit
     else
         let u = mutWrite(a, i, val) in
@@ -13,11 +14,13 @@ function initArr(a:MutArray(Int), i:Int, n:Int, val:Int) : Unit =
 function getRowCol(r:Int, c:Int, n:Int) : Bool =
     True;
 
-function placeQueen(c:Int, n:Int, queenRows:MutArray(Int), freeRows:MutArray(Int), freeMaxs:MutArray(Int), freeMins:MutArray(Int)) : Bool =
+function placeQueen(c:Int, n:Int, queenRows:MutArray(Int), freeRows:MutArray(Int), freeMaxs:MutArray(Int), freeMins:MutArray(Int))
+    : Eff { mutableArray:MutableArray(Int) } Bool =
     if c == n then True
     else tryRow(0, c, n, queenRows, freeRows, freeMaxs, freeMins);
 
-function tryRow(r:Int, c:Int, n:Int, queenRows:MutArray(Int), freeRows:MutArray(Int), freeMaxs:MutArray(Int), freeMins:MutArray(Int)) : Bool =
+function tryRow(r:Int, c:Int, n:Int, queenRows:MutArray(Int), freeRows:MutArray(Int), freeMaxs:MutArray(Int), freeMins:MutArray(Int))
+    : Eff { mutableArray:MutableArray(Int) } Bool =
     if r == n then False
     else
         let { fr = mutRead(freeRows, r); fmx = mutRead(freeMaxs, r + c); fmn = mutRead(freeMins, r - c + n - 1) } in
@@ -42,7 +45,7 @@ function tryRow(r:Int, c:Int, n:Int, queenRows:MutArray(Int), freeRows:MutArray(
             else tryRow(r + 1, c, n, queenRows, freeRows, freeMaxs, freeMins)
         else tryRow(r + 1, c, n, queenRows, freeRows, freeMaxs, freeMins);
 
-function queens(n:Int) : Bool =
+function queens(n:Int) : Eff { mutableArray:MutableArray(Int) } Bool =
     let {
         queenRows = newMutArray(n, 0);
         freeRows = newMutArray(n, 1);
@@ -51,17 +54,22 @@ function queens(n:Int) : Bool =
     } in
     placeQueen(0, n, queenRows, freeRows, freeMaxs, freeMins);
 
-function queensRepeat(i:Int, n:Int) : Bool =
+function queensRepeat(i:Int, n:Int)
+    : Eff { mutableArray:MutableArray(Int) } Bool =
     if i <= 0 then True
     else
         if queens(n) then queensRepeat(i - 1, n)
         else False;
 
-function benchQueens() : Bool = queensRepeat(10, 8);
+function benchQueens() : Eff { mutableArray:MutableArray(Int) } Bool =
+    queensRepeat(10, 8);
 
-function verifyQueens() : Bool = benchQueens() == True;
+function verifyQueens() : Eff { mutableArray:MutableArray(Int) } Bool =
+    benchQueens() == True;
 
-function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
+function benchIter(name:String, n:Int, i:Int, total:Ref(Int))
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Unit =
     if i >= n then Unit
     else
         let {
@@ -75,7 +83,9 @@ function benchIter(name:String, n:Int, i:Int, total:Ref(Int)) : Unit =
             u3 = modifyRef(total, fn(t) = t + elapsed)
         } in benchIter(name, n, i + 1, total);
 
-function main() : Unit =
+function main()
+    : Eff { console:Console, clock:Clock,
+            mutableArray:MutableArray(Int), mutableRef:MutableRef(Int) } Unit =
     let {
         u1 = putStrLn("Starting Queens benchmark ...");
         total = newRef(0);
