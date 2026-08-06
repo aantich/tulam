@@ -10,6 +10,20 @@ Run the regression gate:
 ./tests/run_conformance.sh
 ```
 
+The default command first runs `stack build` so the gate cannot accidentally
+test a stale compiler binary. On macOS, GHC may invoke `clang` while compiling
+and linking that build. The runner reports this as a setup step before case
+execution. After building once, skip that setup when no compiler source changed:
+
+```bash
+./tests/run_conformance.sh --no-build
+```
+
+All programs in `tests/run_phase_programs.sh` are registered directly in this
+catalog and therefore run as part of the main command. The phase script is only
+a faster focused subset for work on Phases 0-4; it is not an additional
+language-acceptance requirement.
+
 The default catalog contains front-end and LLVM native rows. LLVM native is the
 sole reference execution target; the legacy bytecode VM is not part of this
 gate.
@@ -35,6 +49,13 @@ Useful focused runs:
 The runner builds the compiler unless `--no-build` is supplied. It writes a
 machine-readable report to `tests/conformance/results/latest.json` by default
 and always runs every selected case instead of stopping at the first failure.
+Front-end and LLVM rows share the same worker pool; each LLVM row gets an
+isolated temporary artifact, so native compilation is safe to run in parallel.
+The default is two workers. Override it when appropriate for the machine:
+
+```bash
+./tests/run_conformance.sh --no-build --jobs 4
+```
 
 ## Result meanings
 

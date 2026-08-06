@@ -186,6 +186,18 @@ sliceEnvironment keepNames env = env
     -- Instance keys are "funcName\0type1\0..." — keep if function name part matches
     , instanceLambdas = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (instanceLambdas env)
     , clmInstances = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (clmInstances env)
+    , topLambdasElab = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (topLambdasElab env)
+    , instanceLambdasElab = Map.filterWithKey
+        (\k _ -> instanceKeyMatches k keepNames) (instanceLambdasElab env)
+    , topLambdasR = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (topLambdasR env)
+    , instanceLambdasR = Map.filterWithKey
+        (\k _ -> instanceKeyMatches k keepNames) (instanceLambdasR env)
+    , topLambdaBinderInfo = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (topLambdaBinderInfo env)
+    , instanceLambdaBinderInfo = Map.filterWithKey
+        (\k _ -> instanceKeyMatches k keepNames) (instanceLambdaBinderInfo env)
     , conversionTransparent = Map.filterWithKey
         (\k _ -> Set.member k keepNames || instanceKeyMatches k keepNames)
         (conversionTransparent env)
@@ -199,7 +211,16 @@ sliceEnvironment keepNames env = env
     , effectOps = Map.filterWithKey (\k _ -> Set.member k keepNames) (effectOps env)
     , defaultHandlers = Map.filterWithKey (\k _ -> Set.member k keepNames) (defaultHandlers env)
     , classDecls = Map.filterWithKey (\k _ -> Set.member k keepNames) (classDecls env)
-    -- classTagCounter, targetImports, outProgram, raw*, target* kept as-is
+    , outProgram = Map.filterWithKey (\k _ -> Set.member k keepNames) (outProgram env)
+    , rawCLMLambdas = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (rawCLMLambdas env)
+    , rawCLMInstances = Map.filterWithKey
+        (\k _ -> instanceKeyMatches k keepNames) (rawCLMInstances env)
+    , fixityTable = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (fixityTable env)
+    -- Target maps and imports need declaration-aware ownership metadata, so
+    -- the module-cache caller replaces these fields after this generic slice.
+    -- classTagCounter is a global monotonic value and remains intact.
     }
 
 -- | Check if an instance key (e.g. "funcName\0TypeName") matches the keep set.
@@ -207,7 +228,7 @@ sliceEnvironment keepNames env = env
 instanceKeyMatches :: Name -> Set.Set Name -> Bool
 instanceKeyMatches key keepNames =
     let parts = splitOn0 key
-    in Prelude.any (`Set.member` keepNames) parts
+    in Set.member key keepNames || Prelude.any (`Set.member` keepNames) parts
   where
     splitOn0 [] = [""]
     splitOn0 s  = let (w, rest) = Prelude.break (== '\0') s
@@ -523,8 +544,9 @@ data InterpreterState = InterpreterState {
     -- Type checker error count (per-module, reset before each typecheck pass)
     tcErrorCount   :: !Int,
     -- Two-phase compilation: per-module saved state after Phase 1
-    -- Keyed by module file path. Stores (parsedExprs, namesBefore, prevLoadedMods)
-    -- for Phase 2 retrieval.
+    -- Keyed by module file path. Stores (parsedExprs, moduleNames,
+    -- prevLoadedMods) for Phase 2 retrieval. moduleNames is captured directly
+    -- after that module's Phase 1 so later modules cannot leak into its cache.
     moduleParsedExprs :: HashMap String ([(Expr, SourceInfo)], Set.Set Name, HashMap String ModuleEnv),
     -- Modules whose type checking was deferred because imports weren't loaded yet.
     -- Each entry: (filePath, parsedExprs, list of required module keys not yet loaded)

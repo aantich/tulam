@@ -32,7 +32,7 @@ module ModuleSystem
     , preludeModulePath
     ) where
 
-import Surface (Name, ModulePath, Expr(..), ImportSpec(..), Lambda(..))
+import Surface (Name, ModulePath, Expr(..), ImportSpec(..), Lambda(..), Var(..))
 import State
 import Compiler.Stage (PassId(..))
 import Pipeline (afterparserPass, actionDesugarPass, stringLiteralDesugarPass, buildEnvPass, recordDesugarPass, lamToCLMPass, timedPass)
@@ -321,13 +321,11 @@ runPhase2Passes = do
 -- enforce visibility, and write cache if applicable.
 finalizeModule :: String -> T.Text -> Set.Set Name -> HashMap String ModuleEnv
                -> [Expr] -> IntState CompiledModule
-finalizeModule nm fileText namesBefore _prevLoadedMods exprs = do
+finalizeModule nm fileText moduleNames _prevLoadedMods exprs = do
     st' <- get
-    let namesAfter = allEnvNames (currentEnvironment st')
-    let newNames = Set.difference namesAfter namesBefore
     let privDeclNames = extractPrivateNames exprs
-    let pubNames = Set.difference newNames privDeclNames
-    let privNames = Set.intersection newNames privDeclNames
+    let pubNames = Set.difference moduleNames privDeclNames
+    let privNames = Set.intersection moduleNames privDeclNames
     let modPath = extractModulePath exprs
     let imports = extractImports exprs
     let exports = extractExports exprs
@@ -364,7 +362,8 @@ finalizeModule nm fileText namesBefore _prevLoadedMods exprs = do
             let depModKeys = [modPathToKey dp | (dp, _, Nothing) <- imports]
             let depsHashes = [(dk, h) | dk <- depModKeys
                                       , Just h <- [Map.lookup dk (moduleSourceHashes st'')]]
-            let envSlice = sliceEnvironment pubNames (currentEnvironment st'')
+            let envSlice = sliceModuleEnvironment exprs pubNames
+                    (currentEnvironment st'')
             liftIO $ writeModuleCache ModuleCache
                 { mcVersion     = cacheVersion
                 , mcModuleKey   = modKey
@@ -373,6 +372,57 @@ finalizeModule nm fileText namesBefore _prevLoadedMods exprs = do
                 , mcEnvironment = envSlice
                 }
     return $ CompiledModule modKey modPath pubNames privNames imports exports
+
+-- | Restrict global target registries to declarations owned by this module.
+-- Target registries are keyed separately from ordinary public names, so the
+-- general environment slicer cannot infer their ownership from 'pubNames'.
+sliceModuleEnvironment :: [Expr] -> Set.Set Name -> Environment -> Environment
+sliceModuleEnvironment exprs keepNames env =
+    (sliceEnvironment keepNames env)
+        { targetImports =
+            [ entry
+            | entry <- targetImports env
+            , entry `Prelude.elem` ownedTargetImports
+            ]
+        , targetInstances = sliceTargetMap ownedInstances (targetInstances env)
+        , targetHandlers = sliceTargetMap ownedHandlers (targetHandlers env)
+        , targetExterns = sliceTargetMap ownedExterns (targetExterns env)
+        }
+  where
+    targetBlocks = [(target, declarations) | TargetBlock target declarations <- exprs]
+    ownedTargetImports =
+        [(path, target) | Import path _ (Just target) <- exprs]
+    ownedInstances = Map.fromListWith Set.union
+        [ (target, Set.fromList (instanceKeys declarations))
+        | (target, declarations) <- targetBlocks
+        ]
+    ownedHandlers = Map.fromListWith Set.union
+        [ (target, Set.fromList
+            [handlerName | HandlerDecl handlerName _ _ _ _ <- declarations])
+        | (target, declarations) <- targetBlocks
+        ]
+    ownedExterns = Map.fromListWith Set.union
+        [ (target, Set.fromList
+            [funcName | ExternFunc funcName _ _ _ <- declarations])
+        | (target, declarations) <- targetBlocks
+        ]
+    instanceKeys declarations =
+        [ mkInstanceKey methodName (Prelude.map semanticTypeKey typeArgs) tag
+        | Instance _ tag typeArgs implementations _ <- declarations
+        , methodName <- implementationNames implementations
+        ]
+    implementationNames implementations =
+        [lamName lam | Function lam <- implementations]
+        ++ [valueName | Value (Var valueName _ _) _ <- implementations]
+
+sliceTargetMap :: HashMap Name (Set.Set Name)
+               -> HashMap Name (NameMap value)
+               -> HashMap Name (NameMap value)
+sliceTargetMap ownership = Map.mapMaybeWithKey $ \target declarations -> do
+    names <- Map.lookup target ownership
+    let owned = Map.filterWithKey (\declaration _ -> Set.member declaration names)
+            declarations
+    if Map.null owned then Nothing else Just owned
 
 -- | Two-phase file loading for a single file.
 -- Phase 1 (env build + case opt) then immediately Phase 2 (TC + CLM).
@@ -419,11 +469,16 @@ loadFileQuietPhase1 nm = do
                 (parseErrorMessage err))
         Right _exprs -> do
             runPhase1Passes
-            -- Save this module's parsed expressions + snapshot for Phase 2
+            -- Save this module's parsed expressions and exact Phase 1 name
+            -- delta. Later modules run Phase 1 before this module is finalized,
+            -- so recomputing the delta during Phase 2 would claim their names.
             st' <- get
             let thisModuleParsed = parsedModule st'
+            let moduleNames = Set.difference
+                    (allEnvNames (currentEnvironment st')) namesBefore
             modify (\s -> s { moduleParsedExprs =
-                Map.insert nm (thisModuleParsed, namesBefore, prevLoadedMods) (moduleParsedExprs s) })
+                Map.insert nm (thisModuleParsed, moduleNames, prevLoadedMods)
+                    (moduleParsedExprs s) })
             -- Restore accumulated parsedModule
             let allParsed = thisModuleParsed ++ prevParsedModule
             modify (\s -> s { parsedModule = allParsed })
@@ -439,7 +494,7 @@ runModulePhase2 nm = do
     st <- get
     case Map.lookup nm (moduleParsedExprs st) of
         Nothing -> return ()  -- Module not found (maybe cached or parse error)
-        Just (savedParsed, namesBefore, savedPrevLoadedMods) -> do
+        Just (savedParsed, moduleNames, savedPrevLoadedMods) -> do
             -- Save current parsedModule and restore this module's
             let prevParsedModule = parsedModule st
             -- Load file text for finalize
@@ -461,7 +516,7 @@ runModulePhase2 nm = do
                 -- All deps loaded: run Phase 2 passes (TC + CLM)
                 runPhase2Passes
                 -- Finalize module (visibility, cache, etc.)
-                _cm <- finalizeModule nm fileText namesBefore savedPrevLoadedMods exprs
+                _cm <- finalizeModule nm fileText moduleNames savedPrevLoadedMods exprs
                 completed <- get
                 when (tcErrorCount completed == 0) $
                   emitDetailedCompilerEvent stageModule EventSummary nm
@@ -474,7 +529,7 @@ runModulePhase2 nm = do
               else do
                 -- Deps not loaded: defer TC, but still register Phase 1 completion
                 -- (definitions ARE available, TC is just deferred validation)
-                _cm <- finalizeModule nm fileText namesBefore savedPrevLoadedMods exprs
+                _cm <- finalizeModule nm fileText moduleNames savedPrevLoadedMods exprs
                 modify (\s -> s { deferredTCModules =
                     (nm, savedParsed, missingKeys) : deferredTCModules s })
                 emitDetailedCompilerEvent stageModule EventProgress nm

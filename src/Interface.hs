@@ -31,7 +31,7 @@ import GHC.Generics (Generic)
 -- | Cache format version. Bump this when Environment/CLM/Surface types change
 -- to auto-invalidate stale caches.
 cacheVersion :: Int
-cacheVersion = 20  -- v20: sequential Stage-R evidence result recovery
+cacheVersion = 23  -- v23: exact per-module Phase 1 ownership snapshots
 
 -- | Cached module: an Environment slice + metadata for freshness checking.
 data ModuleCache = ModuleCache

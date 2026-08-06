@@ -4,15 +4,15 @@
 from __future__ import annotations
 
 import argparse
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import fnmatch
 import json
 import os
 from pathlib import Path
 import re
-import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from typing import Any
 
@@ -21,7 +21,6 @@ ROOT = Path(__file__).resolve().parents[2]
 CATALOG_PATH = ROOT / "tests" / "conformance" / "catalog.json"
 MANIFEST_PATH = ROOT / "tests" / "manifest.json"
 DEFAULT_REPORT = ROOT / "tests" / "conformance" / "results" / "latest.json"
-NATIVE_BINARY = Path("/tmp/tulam_native")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 FATAL_PATTERNS = (
@@ -68,6 +67,11 @@ def parse_args() -> argparse.Namespace:
         help="return failure while any selected XFAIL remains",
     )
     parser.add_argument("--list", action="store_true", help="list selected cases")
+    parser.add_argument(
+        "--list-phase-programs",
+        action="store_true",
+        help=argparse.SUPPRESS,
+    )
     parser.add_argument("--no-build", action="store_true", help="do not run stack build")
     parser.add_argument("--tulam-bin", type=Path, help="use an existing compiler binary")
     parser.add_argument("--report", type=Path, default=DEFAULT_REPORT)
@@ -76,7 +80,7 @@ def parse_args() -> argparse.Namespace:
         "--jobs",
         type=int,
         default=min(2, os.cpu_count() or 1),
-        help="parallel front-end/bytecode jobs (default: up to 2)",
+        help="parallel compiler jobs (default: up to 2)",
     )
     return parser.parse_args()
 
@@ -128,6 +132,18 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
                 raise ValueError(f"unknown feature {feature_id} in {case['id']}")
             coverage[feature_id].add(case.get("independenceGroup", case["id"]))
             family_cases[features[feature_id]["family"]].add(case["id"])
+
+    focused_cases = [case for case in cases if "focusedPhase" in case]
+    focused_phases = {case["focusedPhase"] for case in focused_cases}
+    if focused_phases != set(range(5)):
+        raise ValueError("focused phase programs must cover completed Phases 0 through 4")
+    for case in focused_cases:
+        if (case["baseline"] != "pass" or case["expectation"] != "execute"
+                or "llvm" not in case["targets"]
+                or "llvm" not in case.get("assertions", {})):
+            raise ValueError(
+                f"focused phase case {case['id']} must pass LLVM execution"
+            )
 
     undercovered = [
         f"{feature_id} ({len(groups)}/{minimum_independent})"
@@ -239,12 +255,31 @@ def resolve_compiler(args: argparse.Namespace) -> Path:
         path = requested if requested.is_absolute() else ROOT / requested
         if not path.is_file():
             raise RuntimeError(f"compiler binary does not exist: {path}")
+        print(f"[setup] Using existing compiler: {path}", flush=True)
         return path
 
-    if not args.no_build:
-        status, output, _ = run_process(["stack", "build"], timeout=max(args.timeout, 600))
-        if status != 0:
-            raise RuntimeError("stack build failed:\n" + tail(output, 30))
+    if args.no_build:
+        candidates = list((ROOT / ".stack-work" / "install").glob("*/*/*/bin/tulam"))
+        if not candidates:
+            raise RuntimeError(
+                "--no-build requested, but no built Tulam compiler was found; "
+                "run stack build once"
+            )
+        candidate = max(candidates, key=lambda path: path.stat().st_mtime)
+        print(f"[setup] Compiler build skipped; using {candidate}", flush=True)
+        return candidate
+
+    print(
+        "[setup] Building the Tulam compiler with Stack "
+        "(GHC may invoke clang while compiling and linking)...",
+        flush=True,
+    )
+    status, output, duration = run_process(
+        ["stack", "build"], timeout=max(args.timeout, 600)
+    )
+    if status != 0:
+        raise RuntimeError("stack build failed:\n" + tail(output, 30))
+    print(f"[setup] Compiler build complete ({duration:.1f}s).", flush=True)
 
     status, output, _ = run_process(
         ["stack", "path", "--local-install-root"], timeout=args.timeout
@@ -290,37 +325,63 @@ def classify_stage(output: str, status: int, requested: str) -> str:
     return requested
 
 
-def compiler_input(case: dict[str, Any], target: str) -> str:
-    source = case["file"]
+def compiler_input(case: dict[str, Any], target: str) -> str | None:
     entry = case.get("entry", "run_all")
-    if target == "frontend":
-        return f":load {source}\n:quit\n"
     if target == "bytecode":
-        return f":load {source}\n:bc run {entry}\n:quit\n"
-    if target == "llvm":
-        return f":load {source}\n:compile native {entry}\n:quit\n"
+        return f":load {case['file']}\n:bc run {entry}\n:quit\n"
+    return None
+
+
+def compiler_command(
+    compiler: Path,
+    case: dict[str, Any],
+    target: str,
+    native_binary: Path | None,
+) -> list[str]:
+    feedback = [
+        "--diagnostic-detail", "normal",
+        "--verbosity", "normal",
+        "--color", "never",
+    ]
+    if target == "frontend":
+        return [str(compiler), "check", case["file"], *feedback]
+    if target == "bytecode":
+        return [str(compiler)]
+    if target == "llvm" and native_binary is not None:
+        return [
+            str(compiler),
+            "build", case["file"],
+            "--backend", "native",
+            "--entry", case.get("entry", "run_all"),
+            "--output", str(native_binary),
+            *feedback,
+        ]
     raise ValueError(target)
 
 
 def observe_case(
-    compiler: Path, case: dict[str, Any], target: str, timeout: int
+    compiler: Path,
+    case: dict[str, Any],
+    target: str,
+    timeout: int,
+    native_binary: Path | None,
 ) -> dict[str, Any]:
-    if target == "llvm" and NATIVE_BINARY.exists():
-        NATIVE_BINARY.unlink()
-
     status, compile_output, duration = run_process(
-        [str(compiler)], input_text=compiler_input(case, target), timeout=timeout
+        compiler_command(compiler, case, target, native_binary),
+        input_text=compiler_input(case, target),
+        timeout=timeout,
     )
     output = compile_output
     run_status: int | None = None
     if (
         target == "llvm"
         and status == 0
-        and NATIVE_BINARY.is_file()
+        and native_binary is not None
+        and native_binary.is_file()
         and not FATAL_RE.search(compile_output)
     ):
         run_status, run_output, run_duration = run_process(
-            [str(NATIVE_BINARY)], timeout=timeout
+            [str(native_binary)], timeout=timeout
         )
         output += "\n--- native execution ---\n" + run_output
         duration += run_duration
@@ -332,7 +393,9 @@ def observe_case(
         "successfully loaded" in output
         or f"[driver] Loading file: {case['file']}" in output
     )
-    compiled = target != "llvm" or NATIVE_BINARY.is_file()
+    compiled = target != "llvm" or (
+        native_binary is not None and native_binary.is_file()
+    )
     return {
         "commandStatus": status,
         "runStatus": run_status,
@@ -501,8 +564,11 @@ def execute_task(
     target: str,
     timeout: int,
     order: int,
+    native_binary: Path | None,
 ) -> dict[str, Any]:
-    observed = observe_case(compiler, case, target, timeout)
+    observed = observe_case(
+        compiler, case, target, timeout, native_binary
+    )
     met_normative, detail = normative_success(case, target, observed)
     status, status_detail = result_status(case, met_normative, observed)
     return {
@@ -530,6 +596,12 @@ def main() -> int:
         return 2
 
     feature_map = {item["id"]: item for item in catalog["features"]}
+    if args.list_phase_programs:
+        for case in catalog["cases"]:
+            if "focusedPhase" in case:
+                print(f"{case['file']}\t{case['assertions']['llvm']}")
+        return 0
+
     cases = []
     for case in catalog["cases"]:
         if not fnmatch.fnmatch(case["id"], args.case):
@@ -553,16 +625,18 @@ def main() -> int:
         print("No conformance cases selected.", file=sys.stderr)
         return 2
 
+    print("=== Tulam Surface Language Conformance ===", flush=True)
+    print(f"Catalog:  {CATALOG_PATH.relative_to(ROOT)}")
+    print(f"Cases:    {len(cases)} (all selected cases run; no fail-fast)", flush=True)
+
     try:
         compiler = resolve_compiler(args)
     except RuntimeError as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
-    print("=== Tulam Surface Language Conformance ===", flush=True)
     print(f"Compiler: {compiler}")
-    print(f"Catalog:  {CATALOG_PATH.relative_to(ROOT)}")
-    print(f"Cases:    {len(cases)} (all selected cases run; no fail-fast)\n", flush=True)
+    print("\n=== Cases ===", flush=True)
 
     results: list[dict[str, Any]] = []
     started = time.monotonic()
@@ -571,26 +645,26 @@ def main() -> int:
         for order, case in enumerate(cases)
         for target in selected_targets(case, args.backend)
     ]
-    parallel_tasks = [task for task in tasks if task[2] != "llvm"]
-    llvm_tasks = [task for task in tasks if task[2] == "llvm"]
-
-    if parallel_tasks:
+    with tempfile.TemporaryDirectory(prefix="tulam-conformance-") as temp_dir:
+        artifact_dir = Path(temp_dir)
         with ThreadPoolExecutor(max_workers=max(1, args.jobs)) as executor:
-            pending = [
-                executor.submit(execute_task, compiler, case, target, args.timeout, order)
-                for order, case, target in parallel_tasks
-            ]
-            for future in pending:
+            pending = {
+                executor.submit(
+                    execute_task,
+                    compiler,
+                    case,
+                    target,
+                    args.timeout,
+                    order,
+                    artifact_dir / f"{order:03d}-{case['id']}"
+                    if target == "llvm" else None,
+                ): (order, case, target)
+                for order, case, target in tasks
+            }
+            for future in as_completed(pending):
                 result = future.result()
                 results.append(result)
                 print_result(result)
-
-    # LLVM currently writes a fixed /tmp/tulam_native artifact, so backend
-    # executions stay serial until the compiler accepts an output path.
-    for order, case, target in llvm_tasks:
-        result = execute_task(compiler, case, target, args.timeout, order)
-        results.append(result)
-        print_result(result)
 
     target_order = {"frontend": 0, "bytecode": 1, "llvm": 2}
     results.sort(key=lambda result: (result["_order"], target_order[result["target"]]))

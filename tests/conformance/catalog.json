@@ -198,6 +198,7 @@
   "cases": [
     {
       "id": "baseline-foundations",
+      "focusedPhase": 0,
       "file": "tests/programs/P39_Phase0_Foundations.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -208,6 +209,7 @@
     },
     {
       "id": "closed-elaboration",
+      "focusedPhase": 1,
       "file": "tests/programs/P40_Phase1_ClosedElaboration.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -218,6 +220,7 @@
     },
     {
       "id": "class-method-semantic-dispatch",
+      "focusedPhase": 1,
       "file": "tests/programs/P40B_Phase1_ClassMethodDispatch.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -228,6 +231,7 @@
     },
     {
       "id": "pi-universes",
+      "focusedPhase": 2,
       "file": "tests/programs/P41_Phase2_PiUniverses.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -238,6 +242,7 @@
     },
     {
       "id": "first-class-type-constructor",
+      "focusedPhase": 2,
       "file": "tests/programs/P41B_Phase2_FirstClassTypeConstructor.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -248,6 +253,7 @@
     },
     {
       "id": "equality-subtyping",
+      "focusedPhase": 2,
       "file": "tests/programs/P42_Phase2_EqualitySubtyping.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -258,6 +264,7 @@
     },
     {
       "id": "flat-telescope-values",
+      "focusedPhase": 3,
       "file": "tests/programs/P43_Phase3_TelescopeValues.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -268,6 +275,7 @@
     },
     {
       "id": "dependent-telescopes",
+      "focusedPhase": 3,
       "file": "tests/programs/P44_Phase3_DependentTelescopes.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -278,6 +286,7 @@
     },
     {
       "id": "existential-packages",
+      "focusedPhase": 3,
       "file": "tests/programs/P45_Phase3_ExistentialPackages.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -288,6 +297,7 @@
     },
     {
       "id": "gadt-refinement",
+      "focusedPhase": 3,
       "file": "tests/programs/P46_Phase3_GADTRefinement.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -298,6 +308,7 @@
     },
     {
       "id": "equality-index-refinement",
+      "focusedPhase": 3,
       "file": "tests/programs/P47_Phase3_EqualityRefinement.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -358,7 +369,8 @@
     },
     {
       "id": "phase4-evidence-laws",
-      "file": "tests/conformance/programs/C13_Phase4EvidenceLaws.tl",
+      "focusedPhase": 4,
+      "file": "tests/programs/P48_Phase4_EvidenceLaws.tl",
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
@@ -368,7 +380,8 @@
     },
     {
       "id": "phase4-repr-coherence",
-      "file": "tests/conformance/programs/C14_Phase4ReprCoherence.tl",
+      "focusedPhase": 4,
+      "file": "tests/programs/P49_Phase4_ReprCoherence.tl",
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "pass",
@@ -862,6 +875,7 @@
     },
     {
       "id": "phase4-evidence-resolution",
+      "focusedPhase": 4,
       "file": "tests/programs/P50_Phase4_EvidenceResolution.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -872,6 +886,7 @@
     },
     {
       "id": "phase4-evidence-sigma",
+      "focusedPhase": 4,
       "file": "tests/programs/P51_Phase4_EvidenceSigma.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -882,6 +897,7 @@
     },
     {
       "id": "phase4-law-safety",
+      "focusedPhase": 4,
       "file": "tests/programs/P52_Phase4_LawSafety.tl",
       "entry": "run_all",
       "expectation": "execute",
@@ -892,6 +908,7 @@
     },
     {
       "id": "phase4-repr-properties",
+      "focusedPhase": 4,
       "file": "tests/programs/P53_Phase4_ReprProperties.tl",
       "entry": "run_all",
       "expectation": "execute",

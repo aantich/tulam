@@ -3376,13 +3376,28 @@ main = do
         -- Milestone 3: Module-scoped environments + visibility
         -- ============================================================
         describe "Module-scoped environments" $ do
+            it "slices elaborated module data without retaining unrelated declarations" $ do
+                let kept = mkLambda "kept" [] (Lit (LInt 1)) (Id "Int")
+                    dropped = mkLambda "dropped" [] (Lit (LInt 2)) (Id "Int")
+                    instanceKey = "combine\0Int"
+                    instanceLam = mkLambda instanceKey [] (Lit (LInt 3)) (Id "Int")
+                    env = initialEnvironment
+                        { topLambdasElab = Map.fromList
+                            [("kept", kept), ("dropped", dropped)]
+                        , instanceLambdasElab = Map.singleton instanceKey instanceLam
+                        }
+                    sliced = sliceEnvironment
+                        (Set.fromList ["kept", instanceKey]) env
+                Map.keys (topLambdasElab sliced) `shouldBe` ["kept"]
+                Map.keys (instanceLambdasElab sliced) `shouldBe` [instanceKey]
+
             it "loadedModules is populated after loading" $ do
                 st <- setupEnv
                 let loaded = loadedModules (currentModuleEnv st)
                 -- At least some modules should be tracked
                 Map.size loaded `shouldSatisfy` (> 0)
 
-            it "each loaded module has publicNames" $ do
+            it "each loaded module has only its own publicNames" $ do
                 st <- setupEnv
                 let loaded = loadedModules (currentModuleEnv st)
                 -- Core should define Bool, True, False (consolidated from Core.Bool)
@@ -3391,6 +3406,8 @@ main = do
                         Set.member "Bool" (publicNames menv) `shouldBe` True
                         Set.member "True" (publicNames menv) `shouldBe` True
                         Set.member "False" (publicNames menv) `shouldBe` True
+                        Set.member "Semigroup" (publicNames menv) `shouldBe` False
+                        Set.member "Monad" (publicNames menv) `shouldBe` False
                     Nothing -> expectationFailure "Core module not found in loadedModules"
 
             it "filterVisibleNames with ImportAll returns all public names" $ do
