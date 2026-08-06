@@ -41,7 +41,7 @@ import System.IO (hClose, openBinaryTempFile)
 -- | Cache format version. Bump this when Environment/CLM/Surface types change
 -- to auto-invalidate stale caches.
 cacheVersion :: Int
-cacheVersion = 26  -- v26: preserve structure values and typed intrinsic providers
+cacheVersion = 27  -- v27: preserve ordinary top-level value identity
 
 -- | Cached module: an Environment slice + metadata for freshness checking.
 data ModuleCache = ModuleCache

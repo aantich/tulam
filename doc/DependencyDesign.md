@@ -4,7 +4,8 @@
 > [LanguageDesign.md](LanguageDesign.md) and the target model in
 > [TargetDesign.md](TargetDesign.md). It does not define surface syntax. The
 > lightweight project/build boundary and its implementation timing are owned by
-> Section 3.3 and Phase 8 of [ImplementationPlan.md](ImplementationPlan.md).
+> [ProjectDesign.md](ProjectDesign.md), Section 3.3, and Phase 6 of
+> [ImplementationPlan.md](ImplementationPlan.md).
 
 ## 1. Problem Statement: Why Dependency Hell Happens
 
@@ -654,19 +655,24 @@ No changes to the syntax. The dependency system is invisible in normal code.
 
 ### Project Manifest
 
-The Phase 8 project manifest is a restricted, pure Tulam value checked against
-the compiler-shipped manifest schema. It identifies the project, source roots,
-products/entry points, local or already-pinned dependency roots, requested
-target profiles, and deployment restrictions. It cannot import the dependencies
+The implemented Phase 6 project manifest is a restricted, pure Tulam value
+checked against the compiler-shipped `Tulam.Build.V1` schema. It identifies the
+project, source roots, products/entry points, local or exact-commit Git
+dependencies, and requested target profiles. It cannot import the dependencies
 that it is responsible for locating, perform effects, or run arbitrary build
-hooks. The exact ordinary-value API is finalized with the Phase 8 target library;
+hooks. [ProjectDesign.md](ProjectDesign.md) owns the exact ordinary-value API;
 this document does not introduce manifest-only syntax.
 
-External package discovery and publication are Phase 13 concerns. Their result
-feeds the same typed project schema rather than replacing it with a second build
-model.
+External package discovery, registries, publication, and content-addressed
+artifact stores are Phase 14 concerns. Their result feeds the same typed project
+schema rather than replacing it with a second build model.
 
 ### Lock File
+
+Phase 6 writes a package/source lock containing the manifest hash and each
+dependency's exact source, optional Git revision, and deterministic content
+hash. The definition-level identities illustrated below are the Phase 14
+semantic-interface extension, not fields emitted by the V1 lock today.
 
 ```json
 {

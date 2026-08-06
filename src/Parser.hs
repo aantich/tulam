@@ -627,17 +627,21 @@ pValue = do
         -- value with requires desugars to nullary function
         else return $ Function (Lambda nm [] val tp reqs (mkSrcInfo pos))
 
--- Top-level intrinsic values are deliberately narrower than ordinary value
--- declarations while top-level value lowering remains an implementation gap.
--- Their explicit type is part of the provider contract.
-pTopIntrinsicValue :: Parser Expr
-pTopIntrinsicValue = do
+-- Top-level immutable values use the same declaration form as structure
+-- values. Intrinsic values require an explicit type because it is the target
+-- provider contract; ordinary values may infer their type.
+pTopValue :: Parser Expr
+pTopValue = do
     reserved "value"
     nm <- identifier
-    tp <- strictTypeSignature
-    reservedOp "="
-    reserved "intrinsic"
-    return $ Value (Var nm tp UNDEFINED) Intrinsic
+    tp <- typeSignature
+    mval <- optionMaybe (reservedOp "=" >>
+        (try (reserved "intrinsic" >> return Intrinsic) <|> pExpr))
+    let val = maybe UNDEFINED id mval
+    case (tp, val) of
+        (UNDEFINED, Intrinsic) -> unexpected
+            "untyped top-level intrinsic value; add an explicit type annotation"
+        _ -> return $ Value (Var nm tp UNDEFINED) val
 
 -- LAW declarations (inside structures) ---------------------------------
 -- law reflexivity(x:a) = (x == x) === True
@@ -1496,7 +1500,7 @@ pExport = do
 pPrivate :: Parser Expr
 pPrivate = do
     reserved "private"
-    decl <- try pTopIntrinsicValue <|> pDeclBody
+    decl <- try pTopValue <|> pDeclBody
     return $ PrivateDecl decl
 
 -- Opaque type: opaque type Name = Type;
@@ -1588,7 +1592,7 @@ pDef =  try pModuleDecl
         <|> try pImport
         <|> try pOpen
         <|> try pExport
-        <|> try pTopIntrinsicValue
+        <|> try pTopValue
         <|> try pPrivate
         <|> try pOpaque
         <|> try pTargetBlock

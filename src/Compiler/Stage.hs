@@ -10,7 +10,7 @@ module Compiler.Stage
   , lookupStage
   , lookupPass
   , validateStageRegistry
-  , stageDriver, stageModule, stageLexer, stageParser, stageDesugar
+  , stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar
   , stageEnvironment, stageSafety, stageTypeCheck, stageElaboration
   , stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization
   , stageTargetPlanning, stageBytecode, stageBytecodeRuntime
@@ -51,12 +51,13 @@ data PassDescriptor = PassDescriptor
   , passOwner :: String
   } deriving (Show, Eq)
 
-stageDriver, stageModule, stageLexer, stageParser, stageDesugar :: StageId
+stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar :: StageId
 stageEnvironment, stageSafety, stageTypeCheck, stageElaboration :: StageId
 stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization :: StageId
 stageTargetPlanning, stageBytecode, stageBytecodeRuntime :: StageId
 stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal :: StageId
 stageDriver = StageId "driver"
+stageProject = StageId "project"
 stageModule = StageId "module"
 stageLexer = StageId "lexer"
 stageParser = StageId "parser"
@@ -82,6 +83,7 @@ stageInternal = StageId "internal"
 allStages :: [StageDescriptor]
 allStages =
   [ s stageDriver "driver" 0 "app/Main.hs" StageImplemented
+  , s stageProject "project discovery and planning" 5 "Project" StageImplemented
   , s stageModule "module discovery and loading" 10 "ModuleSystem" StageImplemented
   , s stageLexer "lexing" 20 "Lexer" StageImplemented
   , s stageParser "parsing" 30 "Parser" StageImplemented
@@ -111,7 +113,13 @@ allStages =
 
 allCompilerPasses :: [PassDescriptor]
 allCompilerPasses =
-  [ p "parse" "parse source module" stageParser ParsePass StageImplemented "Parser"
+  [ p "project.discover" "discover project root" stageProject AnalysisPass StageImplemented "Project"
+  , p "project.manifest" "parse, normalize, and check project manifest" stageProject AnalysisPass StageImplemented "Project"
+  , p "project.resolve" "resolve pinned project dependencies" stageProject AnalysisPass StageImplemented "Project"
+  , p "project.graph" "validate project module graph" stageProject AnalysisPass StageImplemented "Project"
+  , p "project.lock" "verify or write project lockfile" stageProject AnalysisPass StageImplemented "Project"
+  , p "project.plan" "construct deterministic project build plan" stageProject AnalysisPass StageImplemented "Project"
+  , p "parse" "parse source module" stageParser ParsePass StageImplemented "Parser"
   , p "desugar.surface" "surface desugaring" stageDesugar TransformPass StageImplemented "Pipeline"
   , p "desugar.strings" "string literal desugaring" stageDesugar TransformPass StageImplemented "Pipeline"
   , p "desugar.actions" "action desugaring" stageDesugar TransformPass StageImplemented "Pipeline"

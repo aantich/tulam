@@ -2,7 +2,7 @@
 
 ## 1. Scope
 
-This document refines Phase 13 of [ImplementationPlan.md](ImplementationPlan.md).
+This document refines Phase 14 of [ImplementationPlan.md](ImplementationPlan.md).
 It defines module interfaces, invalidation, target artifacts, and linking. It
 does not define source syntax or a competing project schedule.
 

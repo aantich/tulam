@@ -11,6 +11,7 @@ module Backends.LLVM.NativeCompile
     ( compileNative
     , CompileResult(..)
     , NativeConfig(..)
+    , NativeDebugInfo(..)
     , defaultNativeConfig
     , fpContractClangArgs
     ) where
@@ -73,7 +74,11 @@ data NativeConfig = NativeConfig
     , ncOutputPath   :: FilePath   -- ^ Output binary path
     , ncRuntimePath  :: FilePath   -- ^ Path to runtime .cpp
     , ncFPContract   :: FPContractMode -- ^ implicit floating multiply-add policy
+    , ncDebugInfo    :: NativeDebugInfo -- ^ native debug metadata policy
     } deriving (Show)
+
+data NativeDebugInfo = NativeDebugNone | NativeDebugLineTables | NativeDebugFull
+    deriving (Show, Eq)
 
 defaultNativeConfig :: NativeConfig
 defaultNativeConfig = NativeConfig
@@ -83,11 +88,17 @@ defaultNativeConfig = NativeConfig
     , ncOutputPath = "/tmp/tulam_native"
     , ncRuntimePath = "runtime/LLVM/tlm_runtime.cpp"
     , ncFPContract = FPContractOff
+    , ncDebugInfo = NativeDebugNone
     }
 
 fpContractClangArgs :: FPContractMode -> [String]
 fpContractClangArgs FPContractOff = ["-ffp-contract=off"]
 fpContractClangArgs FPContractFast = ["-ffp-contract=fast"]
+
+debugInfoClangArgs :: NativeDebugInfo -> [String]
+debugInfoClangArgs NativeDebugNone = []
+debugInfoClangArgs NativeDebugLineTables = ["-gline-tables-only"]
+debugInfoClangArgs NativeDebugFull = ["-g"]
 
 -- | Compile tulam functions to a native binary (or LLVM IR).
 compileNative :: Environment -> InterpreterState -> NativeConfig -> [Name] -> IO CompileResult
@@ -541,8 +552,9 @@ compileWithClang config llvmIR = do
         else do
             let optFlag = "-O" ++ show (ncOptLevel config)
                 fpArgs = fpContractClangArgs (ncFPContract config)
+                debugArgs = debugInfoClangArgs (ncDebugInfo config)
             (exitCode, _, stderr) <- readProcessWithExitCode "clang++"
-                ([ "-std=c++17", optFlag, "-flto", "-march=native" ] ++ fpArgs ++
+                ([ "-std=c++17", optFlag, "-flto", "-march=native" ] ++ fpArgs ++ debugArgs ++
                 [ llFile, ncRuntimePath config
                 , "-o", ncOutputPath config
                 , "-lm"

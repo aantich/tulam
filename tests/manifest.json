@@ -9,15 +9,24 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 107,
-        "programs": 140,
-        "resultRows": 140,
-        "passRows": 123,
-        "knownGapRows": 17,
+        "programs": 141,
+        "resultRows": 141,
+        "passRows": 125,
+        "knownGapRows": 16,
         "failures": 0,
         "unexpectedPasses": 0
       },
       "timeoutSeconds": 3600,
       "requires": ["stack", "ghc", "clang++", "python3"]
+    },
+    {
+      "name": "project-system",
+      "kind": "compiler-product-acceptance",
+      "command": ["./tests/run_projects.sh"],
+      "backends": ["frontend", "llvm"],
+      "expected": {"policy": "exact-pass-count", "checks": 31, "failures": 0},
+      "timeoutSeconds": 300,
+      "requires": ["stack", "clang++", "git", "python3", "rg"]
     },
     {
       "name": "compiler-diagnostics",
@@ -42,7 +51,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 22, "nativeAssertions": 139, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 23, "nativeAssertions": 145, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "clang++"]
     },

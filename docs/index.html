@@ -333,7 +333,7 @@
 <section id="status">
   <div class="inner">
     <h2 class="section-title">Current Status</h2>
-    <p class="section-sub">The design is normative; implementation support is incremental. Snapshot: 2026-08-03.</p>
+    <p class="section-sub">The design is normative; implementation support is incremental. Snapshot: 2026-08-06.</p>
 
     <div class="status-grid">
       <div class="status-card">
@@ -342,24 +342,24 @@
           <li class="done">Strict type checking is the default</li>
           <li class="done">Standard library reaches zero strict type errors</li>
           <li class="done">Zero residual standard-library type metas</li>
-          <li class="done">Parser, module system, bytecode, and LLVM foundations</li>
+          <li class="done">Typed project manifests, dependency graphs, and lockfiles</li>
         </ul>
       </div>
       <div class="status-card">
         <h3>Verified Test Gates</h3>
         <ul class="status-list">
-          <li class="done">566 of 566 Haskell tests pass</li>
-          <li class="done">Stage-R has no surface fallback nodes</li>
-          <li class="done">120/120 assertions on each backend</li>
-          <li class="done">Nine verified AWFY workloads</li>
+          <li class="done">141-case surface-language catalog</li>
+          <li class="done">23 phase programs with 145 native assertions</li>
+          <li class="done">31 project, product, dependency, and lock checks</li>
+          <li class="done">Nine verified native AWFY workloads</li>
         </ul>
       </div>
       <div class="status-card">
         <h3>Roadmap Order</h3>
         <ul class="status-list">
-          <li class="planned">Complete proper Pi and Sigma semantics</li>
-          <li class="planned">Lower Stage-R directly to CLM</li>
-          <li class="planned">Evidence, laws, repr, effects, and laziness</li>
+          <li class="done">Pi, Sigma, evidence, repr, and effect foundations</li>
+          <li class="done">Multi-module project and lockfile foundation</li>
+          <li class="planned">Runtime parity and explicit laziness</li>
           <li class="planned">Targets, acceleration, interop, and concurrency</li>
         </ul>
       </div>
@@ -375,7 +375,7 @@
 <section id="getting-started">
   <div class="inner">
     <h2 class="section-title">Get Started</h2>
-    <p class="section-sub">Build the current compiler with Haskell Stack, then use the REPL or run the conformance suites.</p>
+    <p class="section-sub">Build with Haskell Stack, then use a typed Tulam project, a single source file, or the REPL.</p>
 
     <div class="code-block" style="max-width: 760px;">
       <div class="bar">
@@ -390,9 +390,16 @@ $ stack build
 <span class="cm"># Start the REPL</span>
 $ stack exec tulam
 
-<span class="cm"># Run compiler and backend checks</span>
+<span class="cm"># In a directory containing tulam.project.tl</span>
+$ stack exec tulam -- check
+$ stack exec tulam -- run
+$ stack exec tulam -- test
+$ stack exec tulam -- project graph
+
+<span class="cm"># Run compiler, project, and language checks</span>
 $ stack test
 $ ./tests/run_conformance.sh
+$ ./tests/run_projects.sh
 
 <span class="cm"># Native build: preserve multiply/add rounding boundaries (default)</span>
 $ stack exec tulam -- build example.tl --backend native --entry main --fp-contract=off
@@ -404,6 +411,7 @@ $ stack exec tulam -- build example.tl --backend native --entry main --fp-contra
     <div class="cta">
       <a href="downloads/tulam.tmLanguage.json" class="btn btn-primary" download="tulam.tmLanguage.json">Download TextMate Grammar</a>
       <a href="https://github.com/aantich/tulam/tree/main/editors/vscode-tulam" class="btn btn-secondary">VS Code Extension Source</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/ProjectDesign.md" class="btn btn-secondary">Project Design</a>
       <a href="https://github.com/aantich/tulam/blob/main/doc/TargetDesign.md" class="btn btn-secondary">Target Design</a>
     </div>
   </div>

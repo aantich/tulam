@@ -62,6 +62,7 @@ documentation in authority order.
 | [PrimitiveDesign.md](PrimitiveDesign.md) | Primitive values, intrinsics, representations, bulk computation |
 | [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
 | [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
+| [ProjectDesign.md](ProjectDesign.md) | Project discovery, manifest schema, products, dependencies, lockfiles, and project CLI |
 | [ImplementationPlan.md](ImplementationPlan.md) | Current status, reference targets, dependencies, milestones, acceptance tests |
 
 ## Supporting Documents
@@ -87,6 +88,8 @@ must use the normative surface language and terminology above:
   target-provider contract.
 - [CodegenDesign.md](CodegenDesign.md): backend-neutral compilation architecture.
 - [DependencyDesign.md](DependencyDesign.md): content identity and packages.
+- [ProjectDesign.md](ProjectDesign.md): the implemented lightweight project,
+  product, dependency-root, and lockfile boundary.
 - [SeparateCompilationDesign.md](SeparateCompilationDesign.md): typed module
   interfaces, invalidation, and target artifacts.
 - [StandardLibrary.md](StandardLibrary.md): generated library API reference; it

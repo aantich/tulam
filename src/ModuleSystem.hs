@@ -27,6 +27,7 @@ module ModuleSystem
     , runModulePasses
     , runPhase1Passes
     , runPhase2Passes
+    , loadResolvedModules
     , CompiledModule(..)
     , baseModulePath
     , preludeModulePath
@@ -49,7 +50,7 @@ import Control.Monad (forM, when)
 import Control.Monad.Trans.State.Strict (get, put, modify, evalStateT, execStateT)
 import qualified Data.Text.IO as TIO
 import qualified Data.Text as T
-import System.FilePath ((</>), joinPath)
+import System.FilePath ((</>), joinPath, normalise, takeDirectory, takeFileName)
 import System.Directory (doesFileExist)
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
@@ -597,7 +598,9 @@ loadModuleTree entryFile = do
     let cleanStart = Set.null (allEnvNames (currentEnvironment st))
           && Map.null (loadedModules (currentModuleEnv st))
           && Map.null (moduleSourceHashes st)
-        canUseSnapshot = cleanStart && entryFile == baseModulePath
+        canUseSnapshot = cleanStart
+          && takeFileName entryFile == "Base.tl"
+          && takeFileName (takeDirectory entryFile) == "lib"
     liftIO ensureCacheDir
     snapshot <- if canUseSnapshot
         then liftIO loadStdlibCacheIfFresh
@@ -610,9 +613,11 @@ loadModuleTreeFromSources :: FilePath -> Bool -> IntState ()
 loadModuleTreeFromSources entryFile publishSnapshot = do
     st <- get
     let searchPaths = libSearchPaths st
+    resolvedPrelude <- liftIO $ resolveModulePath searchPaths ["Prelude"]
+    let preludeFile = maybe preludeModulePath normalise resolvedPrelude
     -- Load prelude first (primitives, no dependencies) — full pipeline (no cross-deps)
     compilerMsg Normal "  Loading Prelude..."
-    preludeRestored <- loadFileWithCache "Prelude" preludeModulePath
+    preludeRestored <- loadFileWithCache "Prelude" preludeFile
     -- Parse entry file to get its dependencies
     compilerMsg Normal "  Resolving module dependencies..."
     allModules <- liftIO $ resolveAllDeps searchPaths Set.empty [entryFile]
@@ -638,7 +643,7 @@ loadModuleTreeFromSources entryFile publishSnapshot = do
           + if preludeRestored then 1 else 0))]
     when publishSnapshot $ do
       completed <- get
-      let moduleFiles = ("Prelude", preludeModulePath) : allModules
+      let moduleFiles = ("Prelude", preludeFile) : allModules
       sourceEntries <- liftIO $ forM moduleFiles $ \(modKey, filePath) -> do
           contents <- TIO.readFile filePath
           return (StdlibModule modKey filePath (hashSource contents))
@@ -698,6 +703,26 @@ loadAllModulesPhase1 modules = do
         return (if needsPhase2 then Just (modKey, filePath) else Nothing)
         ) modules
     return [m | Just m <- phase2Needed]
+
+-- | Compile an already validated, dependency-first module plan. Project
+-- discovery owns path resolution and graph diagnostics; this function keeps
+-- the normal two-phase compiler invariant so every module sees the complete
+-- Phase-1 environment before any module is checked or lowered. Project modules
+-- intentionally bypass the legacy module-name-only cache until project and
+-- dependency identity are part of cache keys (Phase 14).
+loadResolvedModules :: [(String, FilePath)] -> IntState ()
+loadResolvedModules modules = do
+    mapM_ (\(modKey, filePath) ->
+      emitDetailedCompilerEvent stageModule EventProgress modKey
+        ("compiling planned project module " ++ modKey) Nothing
+        [("source", filePath)]) modules
+    mapM_ (loadFileQuietPhase1 . snd) modules
+    mapM_ (runModulePhase2 . snd) modules
+    emitDetailedCompilerEvent stageModule EventSummary "project-modules"
+      "project module compilation complete" Nothing
+      [("modules", show (Prelude.length modules))
+      , ("compiled", show (Prelude.length modules))
+      , ("restored", "0")]
 
 -- | Try to load from cache; if cache miss, run Phase 1 only.
 -- Returns True if Phase 2 is still needed (cache miss), False if fully loaded from cache.

@@ -115,10 +115,23 @@
         {"id": "target-provider-lowering", "cases": ["target-provider-recursion", "mutable-target-providers"]}
       ],
       "deferredInteractions": [
-        {"id": "lexical-handler-recursion", "ownerPhases": [6], "status": "catalogued-known-gap", "cases": ["lexical-effect-recursion"], "reason": "LLVM needs handler-specialized recursive CPS workers or equivalent runtime frames so lexical handlers remain active across recursive calls."},
-        {"id": "effects-laziness", "ownerPhases": [7], "status": "needs-focused-programs", "reason": "Phase 7 must define and test effect-indexed suspension without allowing pure Lazy values to capture effects."},
-        {"id": "target-handler-equivalence", "ownerPhases": [8, 11], "status": "needs-focused-programs", "reason": "Target planning must compare portable and target-specific handlers, including recoverable target-failure finalization."},
-        {"id": "effects-async-stm", "ownerPhases": [10, 12], "status": "needs-focused-programs", "reason": "The async, cancellation, and transaction libraries must test cancellation-driven finalization and their approved effect contracts."}
+        {"id": "lexical-handler-recursion", "ownerPhases": [7], "status": "catalogued-known-gap", "cases": ["lexical-effect-recursion"], "reason": "LLVM needs handler-specialized recursive CPS workers or equivalent runtime frames so lexical handlers remain active across recursive calls."},
+        {"id": "effects-laziness", "ownerPhases": [8], "status": "needs-focused-programs", "reason": "Phase 8 must define and test effect-indexed suspension without allowing pure Lazy values to capture effects."},
+        {"id": "target-handler-equivalence", "ownerPhases": [9, 12], "status": "needs-focused-programs", "reason": "Target planning must compare portable and target-specific handlers, including recoverable target-failure finalization."},
+        {"id": "effects-async-stm", "ownerPhases": [11, 13], "status": "needs-focused-programs", "reason": "The async, cancellation, and transaction libraries must test cancellation-driven finalization and their approved effect contracts."}
+      ]
+    },
+    {
+      "phase": 6,
+      "title": "Project foundation and top-level immutable values",
+      "positiveCases": ["top-level-value", "phase6-top-level-values"],
+      "negativeCases": [
+        "reject-effectful-intrinsic-value",
+        "reject-untyped-top-level-intrinsic-value"
+      ],
+      "coverageAreas": [
+        {"id": "top-level-values", "cases": ["top-level-value", "phase6-top-level-values", "reject-untyped-top-level-intrinsic-value"]},
+        {"id": "pure-value-boundary", "cases": ["phase6-top-level-values", "reject-effectful-intrinsic-value"]}
       ]
     }
   ],
@@ -304,6 +317,17 @@
       "features": ["classes.declaration", "classes.objects", "evidence.instances", "static.strict"]
     },
     {
+      "id": "phase6-top-level-values",
+      "focusedPhase": 6,
+      "file": "tests/programs/P57_Phase6_TopLevelValues.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 6},
+      "features": ["functions.value", "functions.lambda", "functions.application", "data.tuples-records", "data.update-projection", "static.bidirectional", "static.strict"]
+    },
+    {
       "id": "pi-universes",
       "focusedPhase": 2,
       "file": "tests/programs/P41_Phase2_PiUniverses.tl",
@@ -399,7 +423,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["lexical.comments", "lexical.identifiers", "lexical.keywords", "lexical.separators", "lexical.literals", "data.tuples-records", "types.records"],
-      "knownGap": {"phase": 6, "issue": "Complete literal elaboration and runtime parity", "observedStage": "type", "observedPattern": "Cannot infer type: LVec"}
+      "knownGap": {"phase": 7, "issue": "Complete literal elaboration and runtime parity", "observedStage": "type", "observedPattern": "Cannot infer type: LVec"}
     },
     {
       "id": "data-records-gadts",
@@ -511,7 +535,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["primitives.declaration", "primitives.intrinsic", "laziness.type", "laziness.expression"],
-      "knownGap": {"phase": 7, "issue": "Full explicit memoized call-by-need", "observedStage": "parse", "observedPattern": "F02_Laziness.*unexpected.*\\("}
+      "knownGap": {"phase": 8, "issue": "Full explicit memoized call-by-need", "observedStage": "parse", "observedPattern": "F02_Laziness.*unexpected.*\\("}
     },
     {
       "id": "target-placement",
@@ -521,7 +545,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["functions.placement", "targets.policy", "targets.placement", "targets.no-callsite"],
-      "knownGap": {"phase": 8, "issue": "Normative declaration placement clause", "observedStage": "parse", "observedPattern": "unexpected.*o.*expecting.*requires"}
+      "knownGap": {"phase": 9, "issue": "Normative declaration placement clause", "observedStage": "parse", "observedPattern": "unexpected.*o.*expecting.*requires"}
     },
     {
       "id": "target-blocks-interop",
@@ -531,7 +555,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["targets.blocks", "targets.foreign", "interop.composition", "interop.extern", "interop.boundaries", "primitives.intrinsic"],
-      "knownGap": {"phase": 11, "issue": "Checked foreign metadata and target provider refinement", "observedStage": "frontend", "observedPattern": "target evidence does not refine a canonical declaration: F04Native\\(Int\\)"}
+      "knownGap": {"phase": 12, "issue": "Checked foreign metadata and target provider refinement", "observedStage": "frontend", "observedPattern": "target evidence does not refine a canonical declaration: F04Native\\(Int\\)"}
     },
     {
       "id": "first-class-evidence",
@@ -561,7 +585,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["concurrency.scope-task", "concurrency.stm", "concurrency.no-keywords", "interop.boundaries"],
-      "knownGap": {"phase": 12, "issue": "Structured concurrency, task scopes, and STM libraries/runtime", "observedStage": "type", "observedPattern": "Unbound variable: (withScope|atomically)"}
+      "knownGap": {"phase": 13, "issue": "Structured concurrency, task scopes, and STM libraries/runtime", "observedStage": "type", "observedPattern": "Unbound variable: (withScope|atomically)"}
     },
     {
       "id": "canonical-module-visibility",
@@ -571,7 +595,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["modules.header", "modules.export", "static.strict"],
-      "knownGap": {"phase": 13, "issue": "Canonical export syntax, visibility, and opaque interfaces", "observedStage": "parse", "observedPattern": "unexpected.*\\("}
+      "knownGap": {"phase": 14, "issue": "Canonical export syntax, visibility, and opaque interfaces", "observedStage": "parse", "observedPattern": "unexpected.*\\("}
     },
     {
       "id": "quantifier-spellings",
@@ -648,7 +672,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "record.*not.*keyword|unexpected.*record",
       "features": ["lexical.keywords", "data.implicit-constructor", "static.strict"],
-      "knownGap": {"phase": 13, "issue": "Remove transitional record syntax or gate it behind compatibility mode", "observedStage": "frontend", "observedPattern": "Loading file:"}
+      "knownGap": {"phase": 14, "issue": "Remove transitional record syntax or gate it behind compatibility mode", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-callsite-execute",
@@ -701,7 +725,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "final.*override|override.*final",
       "features": ["classes.inheritance", "static.strict"],
-      "knownGap": {"phase": 11, "issue": "Complete final and override validation", "observedStage": "frontend", "observedPattern": "Loading file:"}
+      "knownGap": {"phase": 12, "issue": "Complete final and override validation", "observedStage": "frontend", "observedPattern": "Loading file:"}
     },
     {
       "id": "reject-affine-multi-resume",
@@ -746,7 +770,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["concurrency.channels", "concurrency.parallel", "concurrency.actors", "concurrency.no-keywords"],
-      "knownGap": {"phase": 12, "issue": "Channels, parallel combinators, actors, and thread-safe lazy state", "observedStage": "type", "observedPattern": "Unbound variable: (channel|actor|withScope)"}
+      "knownGap": {"phase": 13, "issue": "Channels, parallel combinators, actors, and thread-safe lazy state", "observedStage": "type", "observedPattern": "Unbound variable: (channel|actor|withScope)"}
     },
     {
       "id": "reject-target-only-api",
@@ -756,7 +780,7 @@
       "targets": ["frontend"],
       "diagnosticPattern": "canonical|refinement|target-only|no declaration",
       "features": ["targets.blocks", "targets.refinement", "static.strict"],
-      "knownGap": {"phase": 8, "issue": "Reject target implementations without canonical declarations", "observedStage": "frontend", "observedPattern": "unsupported declaration inside target block"}
+      "knownGap": {"phase": 9, "issue": "Reject target implementations without canonical declarations", "observedStage": "frontend", "observedPattern": "unsupported declaration inside target block"}
     },
     {
       "id": "reject-ambiguous-evidence",
@@ -823,13 +847,13 @@
     },
     {
       "id": "top-level-value",
-      "file": "tests/conformance/future/F12_TopLevelValue.tl",
+      "file": "tests/conformance/programs/F12_TopLevelValue.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["functions.value", "static.strict"],
-      "knownGap": {"phase": 13, "issue": "Parse and elaborate ordinary top-level immutable value declarations", "observedStage": "parse", "observedPattern": "unexpected.*4.*expecting.*intrinsic"}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["functions.value", "static.strict"]
     },
     {
       "id": "module-default-target",
@@ -839,7 +863,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["targets.policy", "targets.placement", "modules.header"],
-      "knownGap": {"phase": 8, "issue": "Parse and plan a module default target policy", "observedStage": "parse", "observedPattern": "reserved word.*default"}
+      "knownGap": {"phase": 9, "issue": "Parse and plan a module default target policy", "observedStage": "parse", "observedPattern": "reserved word.*default"}
     },
     {
       "id": "dependent-sigma",
@@ -859,7 +883,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["laziness.type", "laziness.binders", "data.sum-fields"],
-      "knownGap": {"phase": 7, "issue": "Parse lazy fields and lazy binders", "observedStage": "parse", "observedPattern": "unexpected.*\\*"}
+      "knownGap": {"phase": 8, "issue": "Parse lazy fields and lazy binders", "observedStage": "parse", "observedPattern": "unexpected.*\\*"}
     },
     {
       "id": "open-effect-rows",
@@ -1106,7 +1130,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["primitives.declaration", "primitives.intrinsic", "laziness.type", "laziness.expression", "laziness.binders", "laziness.no-autoforce", "data.sum-fields"],
-      "knownGap": {"phase": 7, "issue": "Parse and elaborate lazy expressions together with lazy fields and binders", "observedStage": "parse", "observedPattern": "unexpected.*\\*.*expecting.*\\+.*;"}
+      "knownGap": {"phase": 8, "issue": "Parse and elaborate lazy expressions together with lazy fields and binders", "observedStage": "parse", "observedPattern": "unexpected.*\\*.*expecting.*\\+.*;"}
     },
     {
       "id": "target-refinement-interop",
@@ -1116,7 +1140,7 @@
       "baseline": "xfail",
       "targets": ["llvm"],
       "features": ["targets.blocks", "targets.foreign", "targets.refinement", "interop.composition", "interop.extern", "interop.boundaries", "evidence.instances"],
-      "knownGap": {"phase": 9, "issue": "Link a native foreign provider selected through target evidence refinement", "observedStage": "backend", "observedPattern": "TLC-TOOL-0001.*Undefined symbols.*f25_foreign_measure"}
+      "knownGap": {"phase": 10, "issue": "Link a native foreign provider selected through target evidence refinement", "observedStage": "backend", "observedPattern": "TLC-TOOL-0001.*Undefined symbols.*f25_foreign_measure"}
     },
     {
       "id": "concurrency-composition",
@@ -1126,7 +1150,7 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["concurrency.scope-task", "concurrency.stm", "concurrency.channels", "concurrency.parallel", "concurrency.actors", "concurrency.no-keywords", "interop.boundaries"],
-      "knownGap": {"phase": 10, "issue": "Provide and type the complete structured-concurrency library composition", "observedStage": "type", "observedPattern": "Unbound variable: (atomically|withScope)"}
+      "knownGap": {"phase": 13, "issue": "Provide and type the complete structured-concurrency library composition", "observedStage": "type", "observedPattern": "Unbound variable: (atomically|withScope)"}
     },
     {
       "id": "reject-resume-escape",
@@ -1586,7 +1610,7 @@
       "targets": ["llvm"],
       "assertions": {"llvm": 1},
       "features": ["types.effects", "functions.requires", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.recursion", "actions.expression"],
-      "knownGap": {"phase": 6, "issue": "Handler-specialized recursive CPS workers or equivalent runtime effect frames", "observedStage": "backend", "observedPattern": "TLC-EFFECT-0006.*recursive CPS calling convention"}
+      "knownGap": {"phase": 7, "issue": "Handler-specialized recursive CPS workers or equivalent runtime effect frames", "observedStage": "backend", "observedPattern": "TLC-EFFECT-0006.*recursive CPS calling convention"}
     },
     {
       "id": "reject-duplicate-handler-return",

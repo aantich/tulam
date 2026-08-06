@@ -36,8 +36,10 @@ library abstractions, targets, editor support, or public website copy, read
 1. `doc/LanguageReference.md` owns surface syntax and programmer-visible rules.
 2. `doc/LanguageDesign.md` owns core semantics.
 3. `doc/TargetDesign.md` owns compilation/execution targets and placement.
-4. Focused documents refine those contracts without overriding them.
-5. `doc/ImplementationPlan.md` alone owns current status, reference-target and
+4. `doc/ProjectDesign.md` owns project discovery, the manifest schema,
+   products, dependencies, lockfiles, and project-driver behavior.
+5. Focused documents refine those contracts without overriding them.
+6. `doc/ImplementationPlan.md` alone owns current status, reference-target and
    acceptance-gate policy, and phase ordering.
 
 Compiler diagnostics, events, source provenance, output formats, and pass
@@ -63,6 +65,14 @@ stack exec tulam         # Run the REPL (loads lib/ modules automatically)
 stack test               # Run tests (test/Spec.hs)
 stack clean              # Clean build artifacts
 ```
+
+Project directories contain `tulam.project.tl`, a restricted pure Tulam value
+checked against `lib/Tulam/Build/V1.tl`. From any directory below the project
+root, use `stack exec tulam -- check`, `run`, `build`, or `test`; use
+`--project PATH`, `--product NAME`, and `--profile NAME` for explicit
+selection. `lock`, `project show`, and `project graph` expose project-specific
+operations. `--locked` forbids lockfile updates and `--offline` forbids Git
+acquisition. See `doc/ProjectDesign.md`; do not invent a second manifest shape.
 
 The project uses Stack with Hpack (`package.yaml` generates `tulam.cabal`). Edit `package.yaml` for dependency changes, not `tulam.cabal` directly.
 
@@ -110,6 +120,11 @@ stack test                     # Compiler unit suite; native remains the referen
 ### Compiler diagnostics acceptance
 ```bash
 ./tests/run_diagnostics.sh     # Batch exits, stages/codes, ANSI, JSONL, SARIF, backend failures
+```
+
+### Project-system acceptance
+```bash
+./tests/run_projects.sh        # Manifests, graphs, dependencies, locks, products, native execution
 ```
 
 ### Mandatory surface-language conformance
@@ -185,11 +200,13 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 | `tests/programs/P01-P42_*.tl` | Individual and phase source-conformance programs |
 | `tests/programs/neg/` | Programs that must be rejected by static checking |
 | `tests/programs/gaps/` | Well-typed programs documenting known implementation gaps |
+| `tests/projects/` | Multi-module project, dependency, lockfile, and invalid-project fixtures |
 | `tests/awfy/AWFY_*.tl` | Are-We-Fast-Yet benchmark ports |
 | `tests/benchmarks/B01-B05_*.tl` | Micro-benchmarks |
 | `tests/run_native.sh` | LLVM native reference correctness runner |
 | `tests/run_conformance.sh` | Primary non-fail-fast surface-language acceptance gate |
 | `tests/run_phase_programs.sh` | Phase source conformance on LLVM native |
+| `tests/run_projects.sh` | Project-system and native product acceptance |
 | `tests/run_awfy.sh` | LLVM native AWFY correctness/performance runner |
 | `tests/bench_native.sh` | LLVM native custom performance runner |
 
@@ -234,6 +251,7 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
 | `src/Compiler/Stage.hs` | Stable stage/pass/provider registry with implemented/foundation/planned status. |
 | `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
 | `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). No-op in interpreter. |
+| `src/Project.hs` | Restricted manifest evaluation, project discovery/validation, module/package graph planning, pinned dependency acquisition, hashing, and lockfiles. |
 | `src/Backends/Bytecode/` | Bytecode VM: `Value.hs` (tagged union values), `Instruction.hs` (opcode set + encode/decode), `Compile.hs` (CLM→bytecode compiler), `VM.hs` (register-based execution engine with TCO), `Module.hs` (bytecode module type), `Debug.hs` (disassembler + stack traces). |
 | `src/Backends/LLVM/` | Native LLVM backend: `LIR.hs` (low-level IR), `CLMToLIR.hs` (CLM→LIR lowering with closures and pattern matching), `LIRToLLVM.hs` (LIR→LLVM IR text emission), `NativeCompile.hs` (orchestration: CompileDriver→CLM→LIR→LLVM→clang++). Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
 | `runtime/LLVM/` | C++ runtime for native backend: `tlm_runtime.cpp` (arena allocator, string ops, printing, mutable refs/arrays, clock), `tlm_object.hpp` (heap object layout: 8-byte header + fields). |
@@ -270,6 +288,7 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - `doc/DesignIndex.md` — document authority, ownership, and canonical terminology
 - `doc/LanguageDesign.md` — unified normative semantic design
 - `doc/TargetDesign.md` — abstract compilation/execution targets, placement, transfer, fallback
+- `doc/ProjectDesign.md` — project discovery, typed manifest schema, products, dependencies, lockfiles, and project CLI
 
 - `doc/ClassDesign.md` — First-class OOP: classes, inheritance, extern subclassing, 1-1 codegen mapping
 - `doc/InteropDesign.md` — .NET/JS/C++ interop: imports, type mapping, null/exception handling

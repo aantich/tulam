@@ -88,11 +88,10 @@ afterparse (LetIn ((v,val):rest) bdy) =
 -- Laws remain declarations. Checking records proposition/status metadata;
 -- declaration alone never fabricates proof evidence.
 afterparse law@(Law _ _) = law
--- Keep intrinsic values identifiable until their purity and inherited member
--- type have been checked. Other values desugar to nullary functions.
-afterparse value@(Value _ Intrinsic) = value
-afterparse value@(Value _ UNDEFINED) = value
-afterparse (Value (Var nm tp _) val) = Function (mkLambda nm [] val tp)
+-- Values remain declarations through checking. Environment construction gives
+-- them a zero-argument implementation while retaining value identity, which
+-- lets elaboration distinguish `x` from an explicit nullary call `f()`.
+afterparse value@Value{} = value
 -- repr cast: just recurse into children, resolved in exprToCLM
 afterparse (ReprCast e tp) = ReprCast (afterparse e) tp
 afterparse (SubtypeCoerce e fromTy toTy) = SubtypeCoerce (afterparse e) fromTy toTy
@@ -315,10 +314,13 @@ processBinding (Function lam, si) env
             lam' = lam { params = valueParams }
         in pure $ addLambda (lamName lam') lam' env
     | otherwise = pure $ addLambda (lamName lam) lam env
-processBinding (Value value Intrinsic, si) env =
-    processBinding
-      (Function ((mkLambda (name value) [] Intrinsic (typ value))
-        { lamSrcInfo = si }), si) env
+processBinding (Value value valueBody, si) env =
+    let valueName = name value
+        valueLambda = (mkLambda valueName [] valueBody (typ value))
+            { lamSrcInfo = si }
+    in pure $ (addLambda valueName valueLambda env)
+        { topBindings = Map.insert valueName
+            (value { val = valueBody }) (topBindings env) }
 -- treating actions the same way - they will have some proper type eventually anyway
 processBinding (Action lam, si) env = pure $ addLambda (lamName lam) lam env
 -- (Prim removed — legacy primitive functions use Function + Intrinsic instead)

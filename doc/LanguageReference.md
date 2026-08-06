@@ -484,10 +484,18 @@ unless the compiler proves a legal split.
 
 ```tulam
 value answer : Int = 42;
+value inferred = 40;
+value computed : Int = inferred + 2;
+value increment : Int -> Int = fn(x:Int) : Int = x + 1;
 ```
 
 Inside structures and instances, `value` declares a required or supplied
-constant. At top level it declares an immutable binding.
+constant. At top level it declares an immutable binding. An ordinary top-level
+value may infer its type from its initializer. A reference uses the bound value
+directly (`computed`, not `computed()`), including from another top-level value
+or through a higher-order function. Implementations may normalize, inline,
+share, or emit storage for the binding only when that preserves these value
+semantics.
 
 An intrinsic constant uses the same declaration form:
 

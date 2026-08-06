@@ -21,6 +21,9 @@ Thumbs.db
 # Module compilation cache
 .tulam-cache/
 
+# Project build and acquired-dependency artifacts
+.tulam/
+
 # Generated conformance reports
 tests/conformance/results/
 __pycache__/

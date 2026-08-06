@@ -4156,8 +4156,9 @@ structureMemberSignature (Value value valueBody) =
   Just (mkLambda (Surface.name value) [] valueBody (typ value))
 structureMemberSignature _ = Nothing
 
-isStructureValueMember :: Environment -> Name -> Bool
-isStructureValueMember env memberName = Prelude.any ownsValue
+isGlobalValue :: Environment -> Name -> Bool
+isGlobalValue env memberName = Map.member memberName (topBindings env)
+  || Prelude.any ownsValue
   [structureLambda
   | Structure structureLambda _ <- Map.elems (types env)
   ]
@@ -5346,31 +5347,40 @@ toStageRExpr env wmap expr = case expr of
 -- | Resolve lexical references and assign deterministic structural identities
 -- after checking. Paths are local to the owning declaration, so target
 -- selection and backend artifacts cannot perturb semantic identity.
-scopeStageR :: Environment -> SemanticId -> ElabOrigin -> HashMap Name ElabRef
-            -> ElabExpr -> ElabExpr
-scopeStageR env owner origin initialLocals = go initialLocals []
+scopeStageR :: Environment -> SemanticId -> ElabOrigin -> Bool
+            -> HashMap Name ElabRef -> ElabExpr -> ElabExpr
+scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals []
   where
     source = EM.originSource origin
     pathName path = concatMap (('.' :) . show) path
     at path kind name = mkSemanticId kind (Just owner) source (name ++ pathName path) 0
     child path i = path ++ [i]
+    globalValueType valueName = case Map.lookup valueName (topBindings env) of
+      Just variable | typ variable /= UNDEFINED -> typ variable
+      _ -> maybe UNDEFINED lamType (lookupLambda valueName env)
+    globalValueCall path ref valueType =
+      let valueName = elabRefName ref
+          surfaceHead = Id valueName
+          callKind0 = callKindForExpr env Nothing surfaceHead [] valueType
+          callKind = enrichCallKindTypeArgs env callKind0 [] valueType
+      in ECall (at path CallSiteIdentity ("value:" ++ valueName)) origin
+           callKind (EGlobal ref) [] (mkTelescopeLayout []) valueType
 
     go locals path expression = case expression of
       EVar ref -> EVar ref
-      EGlobal ref -> maybe (EGlobal ref) EVar (Map.lookup (elabRefName ref) locals)
+      EGlobal ref -> case Map.lookup (elabRefName ref) locals of
+        Just local -> EVar local
+        Nothing
+          | resolveBareValues && isGlobalValue env (elabRefName ref) ->
+              globalValueCall path ref (globalValueType (elabRefName ref))
+          | otherwise -> EGlobal ref
       EEvidenceMember witness ty -> EEvidenceMember witness ty
       ELit lit -> ELit lit
       EType ty -> EType ty
       EAnn e ty ->
         let scoped = go locals (child path 0) e
         in case scoped of
-          EGlobal ref | isStructureValueMember env (elabRefName ref) ->
-            let valueName = elabRefName ref
-                surfaceHead = Id valueName
-                callKind0 = callKindForExpr env Nothing surfaceHead [] ty
-                callKind = enrichCallKindTypeArgs env callKind0 [] ty
-            in ECall (at path CallSiteIdentity ("value:" ++ valueName)) origin
-                 callKind scoped [] (mkTelescopeLayout []) ty
+          EGlobal ref | isGlobalValue env (elabRefName ref) -> globalValueCall path ref ty
           _ -> EAnn scoped ty
       ELam binders bodyExpr retTy ->
         let (binders', locals') = scopedBinders locals path binders
@@ -5784,7 +5794,7 @@ toStageRLambda env wmap (n, lam) =
       bodyR = resolveStageREvidenceFrom env
         (Map.fromList [(elabBinderName binder, elabBinderType binder)
           | binder <- binders]) $
-        scopeStageR env declId origin localRefs
+        scopeStageR env declId origin (Map.member n (topBindings env)) localRefs
           (toStageRExpr env (Map.union localWitnesses wmap) (body lam))
   in Just (n, ElabLambda declId n binders evidence bodyR (lamType lam) lam origin)
   where
@@ -6454,6 +6464,22 @@ checkTopLevel (Function lam) =
 checkTopLevel (Value value Intrinsic) =
   ensurePureIntrinsicValue ("value '" ++ Surface.name value ++ "'") (typ value)
     `tcBind` \_ -> resolveConstraints
+
+checkTopLevel (Value value UNDEFINED) =
+  if typ value == UNDEFINED
+    then tcWarnOrFail (OtherError
+      ("Top-level value '" ++ Surface.name value
+        ++ "' needs a type or an initializer"))
+    else normalizeTypeExpr (typ value) `tcBind` \_ -> resolveConstraints
+
+checkTopLevel (Value value valueBody) =
+  let owner = "value " ++ Surface.name value
+  in tcWithContext owner $
+      (if typ value == UNDEFINED
+        then infer valueBody `tcBind` \_ -> tcPure ()
+        else normalizeTypeExpr (typ value) `tcBind` \expected ->
+          check valueBody expected `tcBind` \_ -> tcPure ())
+      `tcBind` \_ -> resolveConstraints
 
 checkTopLevel (Instance structName _mTag targs impls _reqs) =
   tcAsk `tcBind` \env ->

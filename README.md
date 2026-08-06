@@ -18,6 +18,7 @@ authority and terminology.
 - [Language Reference](doc/LanguageReference.md): normative surface syntax
 - [Unified Language Design](doc/LanguageDesign.md): normative semantics
 - [Target Design](doc/TargetDesign.md): compilation, placement, and execution
+- [Project Design](doc/ProjectDesign.md): manifests, products, dependencies, and lockfiles
 - [Implementation Plan](doc/ImplementationPlan.md): current status and roadmap
 - [Compiler Architecture](doc/UnifiedTypeDesign.md): typed elaboration boundary
 
@@ -29,7 +30,22 @@ stack exec tulam
 stack test
 ```
 
-The REPL loads `lib/Base.tl` and its module tree automatically.
+The REPL loads `lib/Base.tl` and its module tree automatically. In a directory
+containing `tulam.project.tl`, the project driver discovers the nearest manifest:
+
+```bash
+stack exec tulam -- check
+stack exec tulam -- run
+stack exec tulam -- build
+stack exec tulam -- test
+stack exec tulam -- project show
+stack exec tulam -- project graph
+```
+
+The manifest is a restricted pure Tulam value checked against
+`Tulam.Build.V1`. It declares products, source roots, local or exactly pinned
+Git dependencies, abstract target profiles, and defaults. `--locked` requires
+an unchanged `tulam.lock`; `--offline` prevents dependency acquisition.
 
 Useful commands include:
 
@@ -45,6 +61,10 @@ Useful commands include:
 
 ```bash
 stack test
+./tests/run_conformance.sh
+./tests/run_phase_programs.sh
+./tests/run_projects.sh
+./tests/run_diagnostics.sh
 ./tests/run_native.sh
 ./tests/run_classes.sh
 ./tests/run_awfy.sh

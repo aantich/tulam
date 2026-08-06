@@ -6,7 +6,7 @@ import System.Directory
 import System.Environment (getArgs, lookupEnv)
 import Data.Version (showVersion)
 import Paths_tulam (version)
-import System.FilePath (takeDirectory)
+import System.FilePath ((</>), isExtensionOf, takeDirectory)
 import System.Exit
 import System.IO (hIsTerminalDevice, hPutStrLn, stderr, stdout)
 import System.Process (readProcessWithExitCode)
@@ -34,12 +34,13 @@ import ElabCore (ElabLambda(..), validateStageRExpr)
 import Backends.Bytecode.Runner (runBytecode, evalInteractive, compileToBytecodeDiagnostic, BytecodeResult(..))
 import Logs
 import Util.PrettyPrinting as TC
-import ModuleSystem (loadModuleTree, loadFileQuiet, baseModulePath, preludeModulePath, runModulePasses, extractDependencies, resolveModulePath, extractModulePath)
+import ModuleSystem (loadModuleTree, loadFileQuiet, loadResolvedModules, baseModulePath, preludeModulePath, runModulePasses, extractDependencies, resolveModulePath, extractModulePath)
+import Project
 import qualified Data.Set as Set
 import Interface (cacheVersion, toCachePath, ensureCacheDir)
 import CLMOptimize (runCLMOptPasses, allCLMPasses, CLMOptPass(..))
 import EffectLowering (effectElaborationPass)
-import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), defaultNativeConfig)
+import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), NativeDebugInfo(..), defaultNativeConfig)
 import Backends.Bytecode.Module (dumpModule)
 import Backends.Bytecode.Value (valToString)
 
@@ -1271,9 +1272,15 @@ data DriverMode
     | DriverCheck FilePath
     | DriverRun FilePath
     | DriverBuild FilePath
+    | DriverProject ProjectCommand (Maybe String)
     | DriverExplain String
     | DriverStages
     | DriverHelp
+    deriving (Show, Eq)
+
+data ProjectCommand
+    = ProjectCheck | ProjectRun | ProjectBuild | ProjectTest
+    | ProjectShow | ProjectGraph | ProjectWriteLock
     deriving (Show, Eq)
 
 data DriverOptions = DriverOptions
@@ -1289,11 +1296,18 @@ data DriverOptions = DriverOptions
     , driverColor :: ColorMode
     , driverMaxErrors :: Int
     , driverFPContract :: FPContractMode
+    , driverFPContractOverride :: Bool
+    , driverProjectPath :: Maybe FilePath
+    , driverProduct :: Maybe String
+    , driverProfile :: Maybe String
+    , driverLocked :: Bool
+    , driverOffline :: Bool
     } deriving Show
 
 defaultDriverOptions :: DriverOptions
-defaultDriverOptions = DriverOptions DriverRepl False "bytecode" "main" Nothing
-    DetailNormal Normal RemarksOff FormatHuman ColorAuto 100 FPContractOff
+defaultDriverOptions = DriverOptions DriverRepl False "native" "main" Nothing
+    DetailNormal Normal RemarksOff FormatHuman ColorAuto 100 FPContractOff False
+    Nothing Nothing Nothing False False
 
 main :: IO ()
 main = mainImpl `catches`
@@ -1332,6 +1346,8 @@ runDriver options
         greetings
         runIntState (runInputT defaultSettings {historyFile=Just "./.tulam_history"}
           (runInterpreter (driverNoStdlib options))) state
+      DriverProject command requested -> runProjectCommand options command
+        (driverProduct options `orElse` requested)
       mode -> runBatch options mode
     printStage descriptor = do
       putStrLn $ unStageId (stageId descriptor) ++ "\t" ++ show (stageStatus descriptor)
@@ -1339,6 +1355,8 @@ runDriver options
       mapM_ printPass [pass | pass <- allCompilerPasses, passStage pass == stageId descriptor]
     printPass descriptor = putStrLn $ "  " ++ unPassId (passId descriptor) ++ "\t"
       ++ show (passStatus descriptor) ++ "\t" ++ passLabel descriptor
+    orElse (Just value) _ = Just value
+    orElse Nothing fallback = fallback
 
 reportRegistryFailure :: DriverOptions -> [String] -> IO ()
 reportRegistryFailure options problems = do
@@ -1372,6 +1390,257 @@ configuredState options = do
           , fpContractMode = driverFPContract options
           }
     pure state { currentFlags = flags }
+
+runProjectCommand :: DriverOptions -> ProjectCommand -> Maybe String -> IO ()
+runProjectCommand options command requestedProduct = do
+    initial <- configuredState options
+    let batchInitial = initial
+          { currentFlags = (currentFlags initial) { aggregateSARIF = True } }
+    (succeeded, final) <- runIntStateResult
+      (projectBatchAction options command requestedProduct) batchInitial
+    when (driverFormat options == FormatSARIF) $
+      hPutStrLn stderr (renderSARIF (diagnosticBuffer final))
+    let frontOK = tcErrorCount final == 0 && compilationBlocked final == Nothing
+    unless (frontOK && succeeded) exitFailure
+
+projectBatchAction :: DriverOptions -> ProjectCommand -> Maybe String -> IntState Bool
+projectBatchAction options command requestedProduct = do
+    when (driverNoStdlib options) $
+      emitDiagnosticNow $ addHelp "Project compilation currently requires the compiler-shipped schema and standard library."
+        (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError GeneralDiagnostic
+          SourceInteractive "--nostdlib is unavailable for project commands" "")
+    if driverNoStdlib options then pure False else do
+      discovered <- runRegisteredPass (PassId "project.discover") $
+        liftIO (discoverProjectManifest (driverProjectPath options))
+      case discovered of
+        Left issue -> projectFailure issue
+        Right projectPath -> do
+          emitDetailedCompilerEvent stageProject EventProgress "project.discover"
+            ("discovered project manifest " ++ projectPath) Nothing [("manifest", projectPath)]
+          compilerRootResult <- runRegisteredPass (PassId "project.discover") $
+            liftIO discoverTulamRoot
+          case compilerRootResult of
+            Left issue -> projectFailure issue
+            Right compilerRoot -> do
+              flags <- currentFlags <$> get
+              loaded <- runRegisteredPass (PassId "project.manifest") $
+                liftIO (loadProjectManifest flags compilerRoot projectPath)
+              case loaded of
+                Left issue -> projectFailure issue
+                Right manifest -> do
+                  let config = projectConfig manifest
+                  case (selectProjectProduct command config requestedProduct,
+                        selectProfile config (driverProfile options)) of
+                    (Left issue, _) -> projectFailure issue
+                    (_, Left issue) -> projectFailure issue
+                    (Right product, Right profile) -> do
+                      planned <- runRegisteredPass (PassId "project.resolve") $
+                        liftIO (resolveProjectBuild flags compilerRoot manifest product profile
+                          (driverOffline options))
+                      case planned of
+                        Left issue -> projectFailure issue
+                        Right plan -> do
+                          _ <- runRegisteredPass (PassId "project.graph") (pure ())
+                          _ <- runRegisteredPass (PassId "project.plan") (pure ())
+                          emitDetailedCompilerEvent stageProject EventSummary "project.plan"
+                            ("planned " ++ projectName config ++ ":" ++ productName product)
+                            Nothing
+                            [("profile", profileName profile)
+                            , ("modules", show (length (planModules plan)))
+                            , ("dependencies", show (length (planDependencies plan)))]
+                          projectDispatch options command compilerRoot plan
+
+selectProjectProduct :: ProjectCommand -> ProjectConfig -> Maybe String
+                     -> Either ProjectProblem Product
+selectProjectProduct command config requested = case (command, requested) of
+    (ProjectTest, Nothing) ->
+      let tests = Prelude.filter ((== ProductTest) . productKind) (projectProducts config)
+          defaultTest = findProduct (projectDefaultProduct config) tests
+      in case defaultTest of
+          Just product -> Right product
+          Nothing -> case tests of
+            [product] -> Right product
+            [] -> Left $ ProjectProblem "TLC-PROJECT-0010" "no test-suite product"
+              "The project declares no TestSuite product." ""
+            _ -> Left $ ProjectProblem "TLC-PROJECT-0010" "test-suite product is ambiguous"
+              "Select one with --product NAME." ""
+    _ -> selectProduct config requested
+  where
+    findProduct _ [] = Nothing
+    findProduct wanted (product:rest)
+      | productName product == wanted = Just product
+      | otherwise = findProduct wanted rest
+
+projectDispatch :: DriverOptions -> ProjectCommand -> FilePath -> ProjectBuildPlan
+                -> IntState Bool
+projectDispatch options command compilerRoot plan = case command of
+    ProjectShow -> liftIO (printProjectSummary plan) >> pure True
+    ProjectGraph -> liftIO (printProjectGraph plan) >> pure True
+    ProjectWriteLock -> projectLockThen options plan (pure True)
+    _ -> projectLockThen options plan (compileProject options command compilerRoot plan)
+
+projectLockThen :: DriverOptions -> ProjectBuildPlan -> IntState Bool -> IntState Bool
+projectLockThen options plan continuation = do
+    locked <- runRegisteredPass (PassId "project.lock") $
+      liftIO (updateProjectLock (driverLocked options) plan)
+    case locked of
+      Left issue -> projectFailure issue
+      Right lockPath -> do
+        emitDetailedCompilerEvent stageProject EventCache "project.lock"
+          (if driverLocked options then "verified " ++ lockPath else "updated " ++ lockPath)
+          Nothing [("lockfile", lockPath)]
+        continuation
+
+compileProject :: DriverOptions -> ProjectCommand -> FilePath -> ProjectBuildPlan
+               -> IntState Bool
+compileProject options command compilerRoot plan = do
+    let profile = planProfile plan
+        availableTarget = any (`elem` ["llvm.native", "native"])
+          (profileTargets profile)
+    if driverBackend options /= "native"
+      then projectFailure $ ProjectProblem "TLC-PROJECT-0020"
+        "project backend is unavailable"
+        "Project products currently compile through the LLVM native reference target; single-file bytecode remains a legacy debug option."
+        (manifestPath (planManifest plan))
+      else if not availableTarget
+      then projectFailure $ ProjectProblem "TLC-PROJECT-0020"
+        "project target profile is unavailable"
+        ("Profile " ++ profileName profile ++ " requests "
+          ++ intercalate ", " (profileTargets profile)
+          ++ "; this compiler currently provides llvm.native.")
+        (manifestPath (planManifest plan))
+      else do
+        state <- get
+        let profileFP = case profileFPContract profile of
+              ProjectFPContractOff -> FPContractOff
+              ProjectFPContractFast -> FPContractFast
+            selectedFP = if driverFPContractOverride options
+              then driverFPContract options else profileFP
+            flags = (currentFlags state)
+              { optSettings = optimizationFlags (profileOptimization profile)
+              , fpContractMode = selectedFP
+              }
+            libRoot = compilerRoot </> "lib"
+        put state
+          { currentFlags = flags
+          , libSearchPaths = planSourceRoots plan ++ [libRoot]
+          }
+        loadModuleTree (libRoot </> "Base.tl")
+        loadResolvedModules
+          [(projectModuleName sourceModule, projectModulePath sourceModule)
+          | sourceModule <- planModules plan]
+        compiledState <- get
+        let frontOK = tcErrorCount compiledState == 0
+              && compilationBlocked compiledState == Nothing
+        if not frontOK then pure False else case command of
+          ProjectCheck -> do
+            emitCompilerEvent Normal stageDriver EventSummary "project-check"
+              ("checked project product " ++ productName (planProduct plan) ++ " successfully")
+              Nothing [("modules", show (length (planModules plan)))]
+            pure True
+          _ -> case planEntryPoint plan of
+            Nothing -> projectFailure $ ProjectProblem "TLC-PROJECT-0021"
+              "native library artifacts are not implemented yet"
+              "Library products can be checked and consumed as dependencies; serialized library artifacts belong to the separate-compilation phase."
+              (manifestPath (planManifest plan))
+            Just entry -> compileProjectNative options command compilerRoot plan selectedFP entry compiledState
+
+compileProjectNative :: DriverOptions -> ProjectCommand -> FilePath -> ProjectBuildPlan
+                     -> FPContractMode -> EntryPoint -> InterpreterState -> IntState Bool
+compileProjectNative options command compilerRoot plan selectedFP entry compiledState = do
+    let output = maybe (planOutputPath plan) id (driverOutput options)
+        optimization = optimizationNumber (profileOptimization (planProfile plan))
+        debugInfo = case profileDebugInfo (planProfile plan) of
+          DebugNone -> NativeDebugNone
+          DebugLineTables -> NativeDebugLineTables
+          DebugFull -> NativeDebugFull
+        entryName = entryDefinition entry
+        config = defaultNativeConfig
+          { ncOptLevel = optimization
+          , ncEntryPoint = Just entryName
+          , ncOutputPath = output
+          , ncRuntimePath = compilerRoot </> "runtime" </> "LLVM" </> "tlm_runtime.cpp"
+          , ncFPContract = selectedFP
+          , ncDebugInfo = debugInfo
+          }
+    liftIO $ createDirectoryIfMissing True (takeDirectory output)
+    emitCompilerEvent Normal stageTargetPlanning EventTargetDecision "project-target"
+      ("selected llvm.native for " ++ productName (planProduct plan)) Nothing
+      [("profile", profileName (planProfile plan))
+      , ("optimization", show optimization)
+      , ("fpContract", fpContractModeName selectedFP)
+      , ("debugInfo", show debugInfo)]
+    result <- liftIO $ compileNative (currentEnvironment compiledState) compiledState config [entryName]
+    case result of
+      CompileError problemText -> projectBackendFailure stageLLVM "TLC-LLVM-0001"
+        "native project compilation failed" problemText
+      CompileDiagnostic diagnostic -> emitDiagnosticNow diagnostic >> pure False
+      CompileIR _ -> projectBackendFailure stageLLVM "TLC-LLVM-0001"
+        "unexpected LLVM-only project result" ""
+      CompileOK path
+        | command == ProjectBuild -> do
+            emitCompilerEvent Normal stageToolchain EventArtifact "project-native"
+              ("wrote " ++ path) Nothing [("path", path)]
+            pure True
+        | otherwise -> do
+            (code, out, err) <- liftIO $ readProcessWithExitCode path [] ""
+            liftIO $ putStr out
+            unless (Prelude.null err) (liftIO $ hPutStrLn stderr err)
+            case code of
+              ExitSuccess -> pure True
+              ExitFailure status -> projectBackendFailure stageNativeRuntime "TLC-RUN-0001"
+                "project program failed" ("exit status " ++ show status)
+
+projectBackendFailure :: StageId -> String -> String -> String -> IntState Bool
+projectBackendFailure stage code title body = do
+    emitDiagnosticNow $ mkDiagnostic code stage SeverityError TargetDiagnostic
+      SourceInteractive title body
+    pure False
+
+projectFailure :: ProjectProblem -> IntState Bool
+projectFailure issue = do
+    let source = if Prelude.null (projectProblemPath issue)
+          then SourceInteractive
+          else SourceInfo 0 0 (projectProblemPath issue) ""
+    emitDiagnosticNow $ mkDiagnostic (projectProblemCode issue) stageProject SeverityError
+      GeneralDiagnostic source (projectProblemTitle issue) (projectProblemMessage issue)
+    modify (\state -> state
+      { tcErrorCount = tcErrorCount state + 1
+      , compilationBlocked = Just (projectProblemTitle issue)
+      })
+    pure False
+
+optimizationNumber :: OptimizationLevel -> Int
+optimizationNumber ProjectO0 = 0
+optimizationNumber ProjectO1 = 1
+optimizationNumber ProjectO2 = 2
+optimizationNumber ProjectO3 = 3
+
+optimizationFlags :: OptimizationLevel -> OptFlags
+optimizationFlags ProjectO0 = OptFlags False False False False False False
+optimizationFlags ProjectO1 = OptFlags True True True True True False
+optimizationFlags ProjectO2 = defaultOptFlags
+optimizationFlags ProjectO3 = defaultOptFlags
+
+printProjectSummary :: ProjectBuildPlan -> IO ()
+printProjectSummary plan = do
+    let manifest = planManifest plan
+        config = projectConfig manifest
+    putStrLn (projectName config ++ " (" ++ manifestPath manifest ++ ")")
+    putStrLn ("product: " ++ productName (planProduct plan)
+      ++ " [" ++ show (productKind (planProduct plan)) ++ "]")
+    putStrLn ("profile: " ++ profileName (planProfile plan)
+      ++ " targets=" ++ intercalate "," (profileTargets (planProfile plan)))
+    putStrLn ("modules: " ++ show (length (planModules plan)))
+    putStrLn ("dependencies: " ++ if Prelude.null (planDependencies plan)
+      then "none" else intercalate ", " (Prelude.map resolvedDependencyName (planDependencies plan)))
+
+printProjectGraph :: ProjectBuildPlan -> IO ()
+printProjectGraph plan = forM_ (planModules plan) $ \sourceModule ->
+    putStrLn (projectModuleName sourceModule ++ " [" ++ projectModuleOwner sourceModule ++ "]"
+      ++ case projectModuleImports sourceModule of
+          [] -> ""
+          imports -> " <- " ++ intercalate ", " imports)
 
 runBatch :: DriverOptions -> DriverMode -> IO ()
 runBatch options mode = do
@@ -1474,9 +1743,25 @@ parseDriverOptions args = do
     mode <- case positional of
       [] -> Right DriverRepl
       ["help"] -> Right DriverHelp
-      ["check", file] -> Right (DriverCheck file)
-      ["run", file] -> Right (DriverRun file)
-      ["build", file] -> Right (DriverBuild file)
+      ["check"] -> Right (DriverProject ProjectCheck Nothing)
+      ["run"] -> Right (DriverProject ProjectRun Nothing)
+      ["build"] -> Right (DriverProject ProjectBuild Nothing)
+      ["test"] -> Right (DriverProject ProjectTest Nothing)
+      ["lock"] -> Right (DriverProject ProjectWriteLock Nothing)
+      ["project", "show"] -> Right (DriverProject ProjectShow Nothing)
+      ["project", "graph"] -> Right (DriverProject ProjectGraph Nothing)
+      ["check", file] | ".tl" `isExtensionOf` file -> Right (DriverCheck file)
+      ["run", file] | ".tl" `isExtensionOf` file -> Right (DriverRun file)
+      ["build", file] | ".tl" `isExtensionOf` file -> Right (DriverBuild file)
+      ["test", product] -> Right (DriverProject ProjectTest (Just product))
+      [command, product]
+        | command `elem` ["check", "run", "build"]
+        , not (".tl" `isExtensionOf` product) -> Right (DriverProject
+            (case command of
+              "check" -> ProjectCheck
+              "run" -> ProjectRun
+              _ -> ProjectBuild)
+            (Just product))
       ["explain", code] -> Right (DriverExplain code)
       ["stages"] -> Right DriverStages
       _ -> Left ("unexpected arguments: " ++ unwords positional)
@@ -1497,15 +1782,20 @@ parseDriverOptions args = do
       require "color" parseColor value (\x -> opts { driverColor = x }) positional rest
     parseOptions opts positional ("--fp-contract":value:rest) =
       require "fp-contract" parseFPContractMode value
-        (\x -> opts { driverFPContract = x }) positional rest
+        (\x -> opts { driverFPContract = x, driverFPContractOverride = True }) positional rest
     parseOptions opts positional (flag:rest)
       | "--fp-contract=" `isPrefixOf` flag =
           require "fp-contract" parseFPContractMode
             (drop (length ("--fp-contract=" :: String)) flag)
-            (\x -> opts { driverFPContract = x }) positional rest
+            (\x -> opts { driverFPContract = x, driverFPContractOverride = True }) positional rest
     parseOptions opts positional ("--backend":value:rest) = parseOptions opts { driverBackend = value } positional rest
     parseOptions opts positional ("--entry":value:rest) = parseOptions opts { driverEntry = value } positional rest
     parseOptions opts positional ("--output":value:rest) = parseOptions opts { driverOutput = Just value } positional rest
+    parseOptions opts positional ("--project":value:rest) = parseOptions opts { driverProjectPath = Just value } positional rest
+    parseOptions opts positional ("--product":value:rest) = parseOptions opts { driverProduct = Just value } positional rest
+    parseOptions opts positional ("--profile":value:rest) = parseOptions opts { driverProfile = Just value } positional rest
+    parseOptions opts positional ("--locked":rest) = parseOptions opts { driverLocked = True } positional rest
+    parseOptions opts positional ("--offline":rest) = parseOptions opts { driverOffline = True } positional rest
     parseOptions opts positional ("--max-errors":value:rest) = case reads value of
       [(n, "")] | n >= (0 :: Int) -> parseOptions opts { driverMaxErrors = n } positional rest
       _ -> Left ("invalid max-errors: " ++ value)
@@ -1561,9 +1851,13 @@ printDriverHelp = putStrLn $ unlines
     [ "Usage: tulam [COMMAND] [OPTIONS]"
     , ""
     , "Commands:"
-    , "  check FILE             Parse, check, elaborate, and lower FILE"
-    , "  run FILE               Compile and execute FILE"
-    , "  build FILE             Build a native artifact"
+    , "  check [PRODUCT|FILE]   Check a project product, or one .tl file"
+    , "  run [PRODUCT|FILE]     Build and run a project product, or one .tl file"
+    , "  build [PRODUCT|FILE]   Build a project product, or one .tl file"
+    , "  test [PRODUCT]         Build and run a TestSuite product"
+    , "  lock                   Resolve dependencies and write tulam.lock"
+    , "  project show           Show the selected project configuration"
+    , "  project graph          Show the dependency-first source module graph"
     , "  explain CODE           Explain a stable diagnostic code"
     , "  stages                 List registered compiler stages"
     , ""
@@ -1574,6 +1868,8 @@ printDriverHelp = putStrLn $ unlines
     , "  --message-format human|short|jsonl|sarif"
     , "  --color auto|always|never"
     , "  --max-errors N"
+    , "  --project PATH  --product NAME  --profile NAME"
+    , "  --locked  --offline"
     , "  --backend bytecode|native  --entry NAME  --output PATH"
     , "  --fp-contract=off|fast  (default: off)"
     ]

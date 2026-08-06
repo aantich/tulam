@@ -5,7 +5,7 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           tulam
-version:        0.9.24
+version:        0.9.25
 description:    Please see the README on GitHub at <https://github.com/githubuser/fool#readme>
 homepage:       https://github.com/githubuser/fool#readme
 bug-reports:    https://github.com/githubuser/fool/issues
@@ -62,6 +62,7 @@ library
       Monomorphize
       Parser
       Pipeline
+      Project
       Specialize
       State
       Surface
@@ -76,10 +77,13 @@ library
       src
   ghc-options: -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , binary
     , bytestring
     , containers
+    , cryptonite
+    , deepseq
     , directory
     , filepath
     , hashable
@@ -106,10 +110,13 @@ executable tldoc
       tools/tldoc
   ghc-options: -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , binary
     , bytestring
     , containers
+    , cryptonite
+    , deepseq
     , directory
     , filepath
     , hashable
@@ -136,10 +143,13 @@ executable tulam
       app
   ghc-options: -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , binary
     , bytestring
     , containers
+    , cryptonite
+    , deepseq
     , directory
     , filepath
     , hashable
@@ -167,10 +177,13 @@ executable tulam-bench
       tools/tulam-bench
   ghc-options: -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , binary
     , bytestring
     , containers
+    , cryptonite
+    , deepseq
     , directory
     , filepath
     , hashable
@@ -201,10 +214,13 @@ test-suite tulam-test
       test
   ghc-options: -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
   build-depends:
-      base >=4.7 && <5
+      aeson
+    , base >=4.7 && <5
     , binary
     , bytestring
     , containers
+    , cryptonite
+    , deepseq
     , directory
     , filepath
     , hashable

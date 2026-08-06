@@ -75,8 +75,8 @@ Snapshot taken on 2026-08-06 from the current worktree.
 
 - Target-refined evidence and repr selection use the current canonical provider
   foundation, but profile-specific planning and fallback cannot be completed
-  until the abstract target graph is implemented in Phase 8.
-- Lexical handlers across recursive calls remain the one catalogued Phase 6
+  until the abstract target graph is implemented in Phase 9.
+- Lexical handlers across recursive calls remain the one catalogued Phase 7
   effect/backend gap; they need handler-specialized recursive workers or
   equivalent runtime frames. Phase 5's non-recursive normative effect gate is
   complete.
@@ -87,7 +87,9 @@ Snapshot taken on 2026-08-06 from the current worktree.
 - Runtime/backend parity beyond the LLVM reference subset remains incomplete,
   especially for general effect handlers and future target providers.
 - Structured concurrency, channels, actors, STM, and separate package/artifact
-  infrastructure remain designs rather than implemented language facilities.
+  artifact infrastructure remain designs rather than implemented language
+  facilities. The lightweight project, dependency, and lockfile foundation is
+  implemented in Phase 6.
 
 ### 2.3 Test status
 
@@ -99,15 +101,16 @@ baseline, or feature-completeness criterion unless explicitly reinstated.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 123 PASS, 17 expected XFAIL, 0 FAIL/XPASS across 140 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 6-13 |
+| `tests/run_conformance.sh` | 125 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 141 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
+| `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
 | `stack test` | 678/678 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, existential/GADT checking, LLVM UTF-8 emission, backend boundaries, and diagnostics |
 | `tests/run_diagnostics.sh` | 24 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | 22 focused Phase 0-5 Tulam programs; 139/139 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | all 23 focused Phase 0-6 Tulam programs pass; 145/145 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
 | `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive native timings; the current full cross-language run is 1.32x C++ by geometric mean |
-| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; static-handler/direct is 1.00x in the current run |
+| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; the coarse current sample measured 1 ms direct and 9 ms handled, so handler overhead remains a Phase 7 optimization target |
 
 The executable suite contract is recorded in `tests/manifest.json`. The
 surface-language gate is non-fail-fast and records every observation in
@@ -163,10 +166,10 @@ complete a phase.
 
 ### 3.2 Intermission: complete surface acceptance baseline
 
-The Language Reference has an executable inventory of 107 feature IDs across 18
-families and 140 Tulam program/backend rows. Every feature has at least two
-independent source cases. One hundred twenty-three rows currently satisfy the
-normative expectation and 17 are named gaps owned by Phases 6 through 13. No
+The Language Reference has an executable inventory covering every normative
+feature family, including Phase 6 top-level values. Every feature has at least
+two independent source cases. Remaining named gaps are owned by Phases 7
+through 14. No
 expected failure weakens the normative rule: valid future
 programs still expect execution, and removed or invalid forms still expect
 rejection.
@@ -177,28 +180,22 @@ surface language is implemented. Every later phase must turn its rows from
 `XFAIL` into `PASS` without changing the normative expectation to match old
 compiler behavior.
 
-### 3.3 Lightweight project manifest timing
+### 3.3 Lightweight project foundation
 
-A project manifest is required before abstract target planning, but it is not a
-prerequisite for Phases 3 through 7. Until Phase 8, direct `check`, `run`, and
-`build` commands continue to take an entry source file; normal source imports
-define the module dependency graph.
+Phase 6 implements the deliberately small, schema-versioned project boundary
+defined by [ProjectDesign.md](ProjectDesign.md). A restricted pure Tulam module
+checked against `Tulam.Build.V1` owns project identity, source roots, products,
+entry points, local or exactly pinned Git dependencies, requested abstract
+target profiles, and artifact-wide build settings. The compiler discovers the
+nearest manifest, validates a canonical module graph, rejects undeclared
+transitive imports, and writes deterministic source-content lock metadata.
 
-Phase 8 introduces one deliberately small, schema-versioned project manifest.
-Its responsibilities are limited to project identity, source roots, products
-and entry points, local or already-pinned dependency roots, requested target
-profiles, output/cache locations, and deployment capability constraints. CLI
-options may override operational choices, but cannot silently change source
-semantics or weaken declared capability restrictions.
-
-The preferred manifest form is a restricted pure Tulam module evaluated against
-a compiler-shipped manifest schema. It uses ordinary Tulam values rather than
-new declaration keywords, may not perform effects or import project/dependency
-code, and must normalize within a bounded compile-time budget. This preserves a
-non-circular bootstrap: the compiler can read the manifest before resolving the
-dependencies named by it. If that bootstrap proves disproportionate, the same
-typed schema may initially use a data-only serialization without changing the
-build model.
+Manifest evaluation uses ordinary Tulam values rather than new declaration
+keywords, may not perform effects or import project/dependency code, and must
+normalize within a bounded compile-time budget. This preserves a non-circular
+bootstrap: the compiler reads the manifest before resolving the dependencies
+named by it. CLI options may override operational choices, but cannot silently
+change source semantics.
 
 This is not a build-script system. There are no arbitrary shell hooks, custom
 tasks, dependency version-range solver, or target-specific scripting language.
@@ -207,9 +204,9 @@ manifest selects the permitted project/build environment rather than defining a
 second placement abstraction. Compiler-generated lock and artifact metadata are
 machine data and are not executed as Tulam.
 
-External package discovery, content-addressed publication, complete lockfiles,
-and registry/store tooling remain Phase 13 work. Single-file compiler use stays
-supported when no manifest is present.
+External registries, publication, binary artifacts, semantic interface hashes,
+and content-addressed stores remain Phase 14 work. Single-file compiler use and
+the no-argument REPL remain supported.
 
 ## 4. Roadmap Summary
 
@@ -221,14 +218,15 @@ supported when no manifest is present.
 | 3 | Proper Sigma, existentials, telescopes, and dependent matching | 2 |
 | 4 | Explicit evidence, coherence, laws, and repr | 3 |
 | 5 | Normative effect rows and deep handlers | 4 |
-| 6 | Runtime and backend semantic parity | 5 |
-| 7 | Full explicit laziness | 6 |
-| 8 | Lightweight project manifest, abstract target surface, and static planning | 4, 5, 7 |
-| 9 | Dynamic target discovery, transfer, fallback, and isolation | 8 |
-| 10 | High-performance compute and accelerator providers | 8, 9 |
-| 11 | OOP and foreign-platform target providers | 6, 8 |
-| 12 | Structured concurrency, channels, actors, and STM | 7, 9 |
-| 13 | Separate compilation, artifacts, tooling, and stabilization | all public semantics |
+| 6 | Lightweight project, dependency, profile, and lockfile foundation | 5 |
+| 7 | Runtime and backend semantic parity | 5, 6 |
+| 8 | Full explicit laziness | 7 |
+| 9 | Abstract target surface and static planning | 4, 5, 6, 8 |
+| 10 | Dynamic target discovery, transfer, fallback, and isolation | 9 |
+| 11 | High-performance compute and accelerator providers | 9, 10 |
+| 12 | OOP and foreign-platform target providers | 7, 9 |
+| 13 | Structured concurrency, channels, actors, and STM | 8, 10 |
+| 14 | Separate compilation, artifacts, tooling, and stabilization | all public semantics |
 
 ## 5. Phase 0: Restore and Freeze the Baseline
 
@@ -446,7 +444,7 @@ unchecked declarations never authorize rewrites. Repr declarations validate
 conversion and invariant signatures and bodies, reject conflicting defaults,
 retain distinct named edges, and resolve `as` only through declared evidence.
 The current context permits exactly one canonical default; target-profile
-refinement composes with this rule when Phase 8 introduces target plans.
+refinement composes with this rule when Phase 9 introduces target plans.
 
 ### Goals
 
@@ -547,18 +545,61 @@ case belongs to a named coverage area.
 
 Interactions whose other half is owned by a later phase are registered as
 deferred obligations rather than misreported as covered. Effects with laziness
-are owned by Phase 7, target-handler equivalence by Phases 8/11, and async/STM
-by Phases 10/12. The formerly blocked Phase 5 contracts are approved: handlers
+are owned by Phase 8, target-handler equivalence by Phases 9/12, and async/STM
+by Phases 11/13. The formerly blocked Phase 5 contracts are approved: handlers
 have contextual identity-by-default `return` clauses, optional contextual deep
 `finally` clauses for language-observable unwinding, and row-label-qualified
 operation calls for otherwise ambiguous operation identities. These contracts
 are covered by positive and negative Tulam programs and implemented in
 target-neutral Stage-R before backend-specific lowering. The only deferred
-recursive lexical-handler case is explicitly owned by Phase 6; laziness,
+recursive lexical-handler case is explicitly owned by Phase 7; laziness,
 target equivalence, and async/STM interactions remain owned by their later
 phases.
 
-## 11. Phase 6: Runtime and Backend Semantic Parity
+## 11. Phase 6: Lightweight Project Foundation
+
+**Status: complete (2026-08-06).** The project acceptance suite and top-level
+value source gate pass on the LLVM native reference path.
+
+### Goals
+
+- make a directory of Tulam modules directly checkable, runnable, and buildable;
+- use typed Tulam data without creating a second configuration language;
+- establish deterministic graph, dependency, profile, and lockfile contracts;
+- preserve single-file commands and the no-argument REPL.
+
+### Delivered
+
+1. Added the compiler-shipped `Tulam.Build.V1` schema and bounded, pure manifest
+   evaluator with ordinary helper values/functions and no effects or project
+   imports.
+2. Implemented nearest-parent and explicit project discovery, product/profile
+   selection, path/module identity, duplicate detection, cycle detection,
+   dependency-first ordering, entry validation, and standard-library identity
+   protection.
+3. Implemented direct-dependency import enforcement, local dependencies, exact
+   Git commit dependencies, offline acquisition, deterministic SHA-256 source
+   identity, atomic `tulam.lock` updates, and strict `--locked` validation.
+4. Added `check`, `run`, `build`, `test`, `lock`, `project show`, and
+   `project graph` operations with registered project passes and structured
+   diagnostics.
+5. Completed ordinary top-level immutable value inference, checking,
+   dependency ordering, higher-order use, and native lowering needed by typed
+   manifests.
+6. Added project fixtures plus positive, compositional, negative, lock, local
+   dependency, graph, discovery, and native artifact acceptance checks.
+
+### Acceptance gate
+
+- project manifests are ordinary restricted Tulam values checked against the
+  versioned compiler schema;
+- malformed/effectful manifests fail before project source is loaded;
+- canonical module graphs and direct package dependencies are deterministic;
+- lockfiles detect manifest/dependency drift and support offline checks;
+- project check/run/build/test use LLVM native and single-file use is unchanged;
+- top-level values pass multiple LLVM source programs and negative checks.
+
+## 12. Phase 7: Runtime and Backend Semantic Parity
 
 ### Goals
 
@@ -586,7 +627,7 @@ phases.
 - sanitizers/provenance tests show no use-after-free or double-free;
 - optimization-off and optimization-on results are equivalent.
 
-## 12. Phase 7: Full Explicit Laziness
+## 13. Phase 8: Full Explicit Laziness
 
 ### Goals
 
@@ -603,7 +644,7 @@ phases.
 5. Implement demand analysis, worker/wrapper transformation, and safe force
    elimination.
 6. Support corecursive streams and cyclic lazy data without making all data lazy.
-7. Design atomic thunk ownership/waiting now; activate it in Phase 12.
+7. Design atomic thunk ownership/waiting now; activate it in Phase 13.
 
 ### Acceptance gate
 
@@ -614,33 +655,30 @@ phases.
 - strict programs pay no mandatory thunk allocation cost;
 - LLVM native passes the complete lazy/effect interaction tests.
 
-## 13. Phase 8: Abstract Target Surface and Static Planning
+## 14. Phase 9: Abstract Target Surface and Static Planning
 
 ### Goals
 
 - implement the unified target abstraction without CPU/GPU hard-coding;
 - keep placement optional for ordinary callers;
 - make compilation and execution components composable;
-- introduce the minimum reproducible project/build boundary needed by target
-  planning without creating a general build language.
+- consume the Phase 6 project profiles without creating a second placement
+  abstraction.
 
 ### Work
 
-1. Implement the schema-versioned lightweight manifest from Section 3.3, root
-   discovery, deterministic precedence, validation diagnostics, and manifest-free
-   single-file fallback.
-2. Remove expression `TargetSwitch` from parser, AST, checker, and CLM.
-3. Parse and elaborate declaration `on policy` and module
+1. Remove expression `TargetSwitch` from parser, AST, checker, and CLM.
+2. Parse and elaborate declaration `on policy` and module
    `default target policy;` clauses.
-4. Define standard `Target`, `Supports`, `Handles`, `Compiles`, `Executes`,
+3. Define standard `Target`, `Supports`, `Handles`, `Compiles`, `Executes`,
    `Portable`, and related evidence interfaces in the library/compiler contract.
-5. Treat policies as ordinary pure ADT values normalized for planning.
-6. Expand target blocks to functions/actions/methods, instances, handlers, repr,
+4. Treat policies as ordinary pure ADT values normalized for planning.
+5. Expand target blocks to functions/actions/methods, instances, handlers, repr,
    extern metadata, and private helpers.
-7. Check every target variant as a refinement of a canonical declaration.
-8. Infer capability, effect, representation, ABI, and transfer requirements.
-9. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
-10. Model LLVM native as the initial target provider, followed by the local
+6. Check every target variant as a refinement of a canonical declaration.
+7. Infer capability, effect, representation, ABI, and transfer requirements.
+8. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
+9. Model LLVM native as the initial target provider, followed by the local
     process/container provider used to prove provider independence.
 
 ### Acceptance gate
@@ -656,7 +694,7 @@ phases.
   variants through the same planning API;
 - plan dumps explain selection, requirements, and rejected alternatives.
 
-## 14. Phase 9: Dynamic Targets, Transfer, and Fallback
+## 15. Phase 10: Dynamic Targets, Transfer, and Fallback
 
 ### Goals
 
@@ -685,7 +723,7 @@ phases.
 - local, isolated-process, and remote profiles use the same APIs;
 - diagnostics show transfer volume, residence, candidate rejection, and fallback.
 
-## 15. Phase 10: High-Performance Compute and Accelerators
+## 16. Phase 11: High-Performance Compute and Accelerators
 
 ### Goals
 
@@ -720,7 +758,7 @@ phases.
 - no accelerator name appears in canonical function signatures unless the API is
   intentionally target-specific.
 
-## 16. Phase 11: OOP and Foreign-Platform Providers
+## 17. Phase 12: OOP and Foreign-Platform Providers
 
 ### Goals
 
@@ -751,7 +789,7 @@ phases.
 - unsupported ABI mappings fail with focused diagnostics;
 - round-trip callback, exception, ownership, and subclass tests pass per target.
 
-## 17. Phase 12: Structured Concurrency, Channels, Actors, and STM
+## 18. Phase 13: Structured Concurrency, Channels, Actors, and STM
 
 ### Goals
 
@@ -781,7 +819,7 @@ phases.
 - lazy values are forced once under contention;
 - thread/memory sanitizers pass sustained stress suites.
 
-## 18. Phase 13: Separate Compilation and Product Stabilization
+## 19. Phase 14: Separate Compilation and Product Stabilization
 
 ### Goals
 
@@ -795,7 +833,7 @@ phases.
 2. Separate semantic interface hashes from target artifact hashes.
 3. Implement incremental and parallel module compilation.
 4. Serialize native objects, target plan fragments, and debug maps.
-5. Extend the Phase 8 manifest boundary with external content-addressed package
+5. Extend the Phase 6 manifest boundary with external content-addressed package
    resolution, complete lockfiles, publication/store tooling, and reproducible
    transitive dependency acquisition.
 6. Build language-server queries from the typed elaboration database.
@@ -812,7 +850,7 @@ phases.
 - editor/tooling answers use the same typed facts as compilation;
 - a versioned language conformance suite covers every normative reference section.
 
-## 19. Continuous Workstreams
+## 20. Continuous Workstreams
 
 These run through all phases and do not get deferred to a cleanup phase.
 
@@ -880,11 +918,11 @@ These run through all phases and do not get deferred to a cleanup phase.
 - require semantics-preserving evidence for every transformation;
 - keep benchmark-specific tuning out of canonical semantics.
 
-## 20. Immediate Next Work
+## 21. Immediate Next Work
 
-Phases 0 through 5 are complete. The highest-value sequence is now:
+Phases 0 through 6 are complete. The highest-value sequence is now:
 
-1. begin Phase 6 with handler-specialized recursive workers or equivalent
+1. begin Phase 7 with handler-specialized recursive workers or equivalent
    runtime effect frames, closing `lexical-effect-recursion` without changing
    the approved effect surface;
 2. stabilize the general closure calling convention across captured values,
@@ -895,8 +933,8 @@ Phases 0 through 5 are complete. The highest-value sequence is now:
    reachability so provider-introduced externs can be pruned safely;
 5. attack the measured native performance gaps in Sieve, Towers, List, and
    Bounce while retaining correctness and `--fp-contract=off` as the baseline;
-6. complete the Phase 6 LLVM semantic gate before starting explicit laziness in
-   Phase 7 or the abstract target graph/project manifest in Phase 8.
+6. complete the Phase 7 LLVM semantic gate before starting explicit laziness in
+   Phase 8 or the abstract target graph in Phase 9.
 
 The complete surface-language conformance catalog is the main acceptance gate
 for each later phase. The Phase 0 manifest, Phase 1 invariant checker, focused
