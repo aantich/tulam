@@ -28,7 +28,7 @@ import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
 import Data.Maybe (mapMaybe, fromMaybe, catMaybes)
 import Control.Applicative ((<|>))
-import Data.List (foldl', partition, sortOn)
+import Data.List (foldl', intercalate, partition, sortOn)
 import Control.Monad.Trans.State.Strict (get, modify)
 
 import Surface
@@ -38,6 +38,7 @@ import qualified ElabMetadata as EM
 import ElabMetadata (binderRole, binderVisibility, defaultExplicitBinderInfo, isSemanticRole)
 import ElabCore
 import ElabObligation
+import Evidence
 import TypeCheck (substTyVar)
 
 -- | Type environment: maps variable names to their concrete type names.
@@ -142,7 +143,14 @@ resolveInLambdaAt debug monoLevel env tInstances handlerOps repKey lam =
         body' = case mRLam of
             Just rlam -> lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mRetType (elabLamBody rlam)
             Nothing -> resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mRetType (body lam)
-    in lam { body = body' }
+        params' = case mRLam of
+            Just rlam ->
+              [ Var (elabBinderName binder) (elabBinderType binder) UNDEFINED
+              | binder <- elabLamBinders rlam
+              , EM.binderRelevance (elabBinderInfo binder) == EM.Runtime
+              ]
+            Nothing -> params lam
+    in lam { body = body', params = params' }
 
 -- | Build a type environment from function parameters.
 -- After the TC annotation pass, most params have concrete types.
@@ -185,6 +193,9 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
   where
     lower (EVar ref) = Id (elabRefName ref)
     lower (EGlobal ref) = Id (elabRefName ref)
+    lower (EEvidenceMember witness retTy) = annotate retTy $
+      RecFieldAccess (witnessMethod witness, witnessMemberIndex witness)
+        (Id (witnessEvidenceName witness))
     lower (ELit l) = Lit l
     lower (EType e) = e
     lower (EAnn e ty) = Typed (lower e) ty
@@ -308,6 +319,9 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                 Just _ -> allLoweredArgs
                 Nothing -> loweredArgs
               Nothing -> loweredArgs
+            directArgsWithEvidence = case calleeHeadName loweredHead of
+              Just funcName -> evidenceArgumentsForCall funcName args retTy ++ directArgs
+              Nothing -> directArgs
             wrapRet e = case exprToTypeName retTy of
               Just _ -> Typed e retTy
               Nothing -> e
@@ -340,7 +354,7 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                       tryResolve ts = case resolveTargetInstanceMulti tInstances funcName ts of
                           Just resolvedBody -> Just $ wrapRet (goSurface (substituteInstanceBody resolvedBody loweredArgs))
                           Nothing -> case monoLevel of
-                            MonoFull -> case resolveInstanceLambdaWithKey env funcName ts of
+                            MonoFull -> case resolveInstanceLambdaForObligation env funcName ts (oblTag obl) of
                               Just (instKey, _) -> Just $ dbg debug ("  [stageR] " ++ funcName ++ " → instance " ++ instKey ++ " for " ++ show ts) $
                                                    wrapRet (App (Id instKey) loweredArgs)
                               Nothing -> Nothing
@@ -371,11 +385,11 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                     -- Re-enter the typed Surface resolver for those calls; the
                     -- ECall return annotation preserves return-directed cases
                     -- such as toEnum(65) : Char.
-                    goSurface (wrapRet (App loweredHead directArgs))
+                    goSurface (wrapRet (App loweredHead directArgsWithEvidence))
             (DirectCall, Just funcName) | semanticNow funcName ->
-                goSurface (App loweredHead directArgs)
-            (DirectCall, Just _) -> wrapRet (App loweredHead directArgs)
-            (DirectCall, _) -> wrapRet (App loweredHead directArgs)
+                goSurface (App loweredHead directArgsWithEvidence)
+            (DirectCall, Just _) -> wrapRet (App loweredHead directArgsWithEvidence)
+            (DirectCall, _) -> wrapRet (App loweredHead directArgsWithEvidence)
             (MethodCall _, _) -> wrapRet (App loweredHead loweredArgs)
             (SuperCall _, _) -> wrapRet (App loweredHead loweredArgs)
             (IntrinsicCall funcName, _) ->
@@ -392,8 +406,9 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                     Just targetLam -> wrapRet $ goSurface
                         (substituteInstanceBody targetLam loweredArgs)
                     Nothing
-                      | Map.member instKey (instanceLambdas env) ->
-                          wrapRet (App (Id instKey) loweredArgs)
+                      | Just instanceLam <- Map.lookup instKey (instanceLambdas env) ->
+                          wrapRet $ goSurface
+                            (substituteInstanceBody instanceLam loweredArgs)
                       | Just resolved <- resolveTypedTarget (witnessMethod wit) ->
                           resolved
                       | otherwise ->
@@ -402,6 +417,15 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                   case Map.lookup (witnessMethod wit) handlerOps of
                     Just handlerLam -> wrapRet (substituteInstanceBody handlerLam loweredArgs)
                     Nothing -> wrapRet (App loweredHead loweredArgs)
+                LexicalEvidenceWitness{} ->
+                  let member = RecFieldAccess
+                        (witnessMethod wit, witnessMemberIndex wit)
+                        (Id (witnessEvidenceName wit))
+                  in wrapRet $ if Prelude.null loweredArgs
+                        then member
+                        else App member loweredArgs
+            (EvidenceFailureCall failure, _) ->
+              ERROR (evidenceFailureMessage failure)
             (SemanticCall obl, Just funcName) -> resolveByObligation funcName obl
             (HandlerCall obl, Just funcName) -> resolveByObligation funcName obl
             _ -> wrapRet (App loweredHead loweredArgs)
@@ -415,6 +439,92 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
     lowerActionStmt (EActionBind n e) = ActionBind n (lower e)
     lowerActionStmt (EActionLet n e) = ActionLet n (lower e)
     lowerActionStmt (EActionExpr e) = ActionExpr (lower e)
+
+    evidenceArgumentsForCall :: Name -> [ElabArg] -> Expr -> [Expr]
+    evidenceArgumentsForCall funcName callArgs callRetTy =
+      case lookupStageRLambda funcName of
+        Nothing -> []
+        Just callee -> Prelude.map (materializeEvidence callee callArgs callRetTy)
+          (elabLamEvidence callee)
+
+    lookupStageRLambda funcName =
+      case Map.lookup funcName (topLambdasR env) of
+        Just callee -> Just callee
+        Nothing -> Map.lookup funcName (instanceLambdasR env)
+
+    materializeEvidence callee callArgs callRetTy evidenceItem =
+      let ordinaryBinders =
+            [ binder
+            | binder <- elabLamBinders callee
+            , EM.binderRole (elabBinderInfo binder) /= EM.EvidenceRole
+            , EM.binderRelevance (elabBinderInfo binder) == EM.Runtime
+            ]
+          typeVariables = oblTypeArgs (elabEvidenceObligation evidenceItem)
+          substitutions = Map.fromListWith keepConsistent (Prelude.concat
+            [ matchEvidenceTypeVariables typeVariables
+                (elabBinderType binder) (elabBinderType (elabArgBinder arg))
+            | (binder, arg) <- zip ordinaryBinders callArgs
+            ] ++ matchEvidenceTypeVariables typeVariables
+              (elabLamType callee) callRetTy)
+          obligation = elabEvidenceObligation evidenceItem
+          concreteTypes =
+            [ fromMaybe (Id typeName) (Map.lookup typeName substitutions)
+            | typeName <- oblTypeArgs obligation
+            ]
+      in case resolveEvidence (oblClass obligation) concreteTypes
+                (oblTag obligation) env of
+          EvidenceResolved evidenceMatch -> evidenceTuple evidenceMatch
+          EvidenceMissing -> ERROR ("missing evidence for " ++ oblClass obligation)
+          EvidenceAmbiguous candidates -> ERROR ("ambiguous evidence for "
+                ++ oblClass obligation ++ ": " ++ intercalate ", "
+                  (Prelude.map (evidenceHeadText . matchedEvidence) candidates))
+
+    evidenceTuple evidenceMatch =
+      let candidate = matchedEvidence evidenceMatch
+          concreteTypes = instantiateEvidenceTypeArgs evidenceMatch
+          providerNames = evidenceProviderTypeNames evidenceMatch
+      in NTuple
+      [ (Just methodName,
+          evidenceMethod candidate concreteTypes providerNames methodName)
+      | methodName <- evidenceMethods candidate
+      ]
+
+    evidenceMethod candidate concreteTypes concreteNames methodName =
+      let key = mkInstanceKey methodName concreteNames (evidenceTag candidate)
+      in case Map.lookup key tInstances of
+          Just targetLam -> Function
+            (enrichTargetMethod candidate concreteTypes methodName targetLam)
+          Nothing -> case Map.lookup key (instanceLambdas env) of
+            Just _ -> Id key
+            Nothing -> ERROR ("evidence method " ++ methodName ++ " has no implementation for "
+                ++ intercalate ", " concreteNames)
+
+    enrichTargetMethod candidate concreteTypes methodName targetLam =
+      case lookupType (evidenceStructure candidate) env of
+        Just (Structure structureLam _) ->
+          case [signature | Function signature <- structureMembers structureLam,
+                            lamName signature == methodName] of
+            (signature:_) ->
+              let typeVars = [name var | var <- params structureLam]
+                  substType ty = Prelude.foldl
+                    (\result (typeVar, concreteType) ->
+                      substTyVar typeVar concreteType result)
+                    ty (zip typeVars concreteTypes)
+                  targetParams =
+                    [ targetParam { typ = substType (typ signatureParam) }
+                    | (targetParam, signatureParam) <- zip (params targetLam) (params signature)
+                    ]
+              in targetLam { params = targetParams, lamType = substType (lamType signature) }
+            [] -> targetLam
+        _ -> targetLam
+
+    structureMembers structureLam = case body structureLam of
+      DeclBlock members -> members
+      _ -> []
+
+    keepConsistent replacement existing
+      | replacement == existing = replacement
+      | otherwise = existing
 
     goSurface = resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet
 
@@ -990,6 +1100,17 @@ resolveInstanceLambdaWithKey env funcName types =
                       [] -> Nothing
                 | t <- nub' types ]
     ]
+
+-- | Named evidence is an exact declaration choice, never an insertion-order
+-- fallback. Untagged obligations retain the compatibility resolver while the
+-- broader overlap search is migrated to structured evidence declarations.
+resolveInstanceLambdaForObligation :: Environment -> Name -> [Name] -> Maybe Name
+                                   -> Maybe (Name, Lambda)
+resolveInstanceLambdaForObligation env funcName types (Just tag) =
+    let key = mkInstanceKey funcName types (Just tag)
+    in fmap (key,) (Map.lookup key (instanceLambdas env))
+resolveInstanceLambdaForObligation env funcName types Nothing =
+    resolveInstanceLambdaWithKey env funcName types
 
 firstJust' :: [Maybe a] -> Maybe a
 firstJust' [] = Nothing

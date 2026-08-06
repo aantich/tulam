@@ -24,7 +24,9 @@ import Data.IORef (readIORef)
 import Surface (Name, Lambda(..), Expr(..), Var(..), hasImplicit, mkLambda)
 import State (Environment(..), InterpreterState(..), MonomorphLevel(..), CurrentFlags(..))
 import Pipeline (lambdaToCLMLambda)
-import CompileDriver (CompilationPlan(..), buildCompilationPlan)
+import CompileDriver (CompilationPlan(..), EvidencePlanIssue(..),
+                      evidenceIssueCode, renderEvidencePlanIssue,
+                      buildCompilationPlan)
 import CLM (CLMLam, findResidualCLMIAP)
 import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
 import Backends.Bytecode.Compile (compileCLMModule, compileCLMModuleWithDebug)
@@ -93,39 +95,44 @@ compileToBytecodeDiagnostic env state funcNames =
                 issues@(_:_) -> Left $ bcDiagnostic "TLC-ELAB-0001" stageElaboration StaticDiagnostic
                     SourceInteractive "typed IR boundary failed"
                     (unlines (map ("  - " ++) issues))
-                [] -> case cpUnresolved plan of
-                    xs@(_:_) -> Left $ bcDiagnostic "TLC-MONO-0001" stageMonomorphization StaticDiagnostic
-                        SourceInteractive "unresolved semantic dispatch" $
-                        show (length xs) ++ " unresolved implicit dispatch call(s):\n"
-                        ++ unlines (map ("  - " ++) (nub xs))
-                        ++ "Add type annotations or check that instances exist for these functions."
-                    [] -> do
-                        let compilable = cpFunctions plan
-                        let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
+                [] -> case cpEvidenceIssues plan of
+                    evidenceIssues@(firstIssue:_) -> Left $ bcDiagnostic
+                        (evidenceIssueCode firstIssue) stageElaboration StaticDiagnostic
+                        (evidenceIssueSource firstIssue) "implicit evidence resolution failed"
+                        (unlines (map (("  - " ++) . renderEvidencePlanIssue) evidenceIssues))
+                    [] -> case cpUnresolved plan of
+                        xs@(_:_) -> Left $ bcDiagnostic "TLC-MONO-0001" stageMonomorphization StaticDiagnostic
+                            SourceInteractive "unresolved semantic dispatch" $
+                            show (length xs) ++ " unresolved implicit dispatch call(s):\n"
+                            ++ unlines (map ("  - " ++) (nub xs))
+                            ++ "Add type annotations or check that instances exist for these functions."
+                        [] -> do
+                            let compilable = cpFunctions plan
+                            let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
 
-                        if Map.null compilable
-                            then Left $ bcDiagnostic "TLC-TARGET-0002" stageTargetPlanning TargetDiagnostic
-                                SourceInteractive "no compilable functions found"
-                                "Check that the entry function exists and has concrete types."
-                            else do
-                                -- Step 2: Convert plan functions to CLM
-                                let classPlan = buildClassDispatchPlan "bytecode" env
-                                let clmFuncs = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable
-                                let clmInsts = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilableInsts
-                                let allCLM = Map.unions [clmFuncs, clmInsts, cdpFunctions classPlan]
+                            if Map.null compilable
+                                then Left $ bcDiagnostic "TLC-TARGET-0002" stageTargetPlanning TargetDiagnostic
+                                    SourceInteractive "no compilable functions found"
+                                    "Check that the entry function exists and has concrete types."
+                                else do
+                                    -- Step 2: Convert plan functions to CLM
+                                    let classPlan = buildClassDispatchPlan "bytecode" env
+                                    let clmFuncs = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable
+                                    let clmInsts = Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilableInsts
+                                    let allCLM = Map.unions [clmFuncs, clmInsts, cdpFunctions classPlan]
 
-                                -- Step 3: Compile CLM → BytecodeModule
-                                -- Build constructor tag map from environment for CLMID → NEWCON resolution
-                                let consTagMap = Map.map snd (constructors env)
-                                case findResidualCLMIAP allCLM of
-                                    xs@(_:_) -> Left $ bcDiagnostic "TLC-CLM-0001" stageCLM StaticDiagnostic
-                                        SourceInteractive "CLM boundary contains residual dispatch"
-                                        (unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs])
-                                    [] -> case compileCLMModuleWithDebug "tulam_bytecode" allCLM consTagMap
-                                               (Map.map lamSrcInfo (Map.union compilable compilableInsts)) of
-                                        Left err -> Left $ bcFailure SourceInteractive
-                                          "bytecode compilation failed" (show err)
-                                        Right bm -> Right bm
+                                    -- Step 3: Compile CLM → BytecodeModule
+                                    -- Build constructor tag map from environment for CLMID → NEWCON resolution
+                                    let consTagMap = Map.map snd (constructors env)
+                                    case findResidualCLMIAP allCLM of
+                                        xs@(_:_) -> Left $ bcDiagnostic "TLC-CLM-0001" stageCLM StaticDiagnostic
+                                            SourceInteractive "CLM boundary contains residual dispatch"
+                                            (unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs])
+                                        [] -> case compileCLMModuleWithDebug "tulam_bytecode" allCLM consTagMap
+                                                   (Map.map lamSrcInfo (Map.union compilable compilableInsts)) of
+                                            Left err -> Left $ bcFailure SourceInteractive
+                                              "bytecode compilation failed" (show err)
+                                            Right bm -> Right bm
   where
     isRuntimeInstance lam = body lam /= Intrinsic
         && body lam /= Derive && body lam /= UNDEFINED

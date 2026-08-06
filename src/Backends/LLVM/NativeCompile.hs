@@ -23,12 +23,21 @@ import System.Exit (ExitCode(..))
 import System.Directory (doesFileExist)
 
 import Surface (Name, Lambda(..), Var(..), Expr(..), isRuntimeVar)
-import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLevel(..), CurrentFlags(..), ClassMeta(..))
+import State (Environment(..), InterpreterState(..), lookupLambda, MonomorphLevel(..),
+              CurrentFlags(..), ClassMeta(..), debugLogPure)
 import Pipeline (lambdaToCLMLambda)
-import CompileDriver (CompilationPlan(..), buildCompilationPlan)
+import CompileDriver (CompilationPlan(..), EvidencePlanIssue(..),
+                      evidenceIssueCode, renderEvidencePlanIssue,
+                      buildCompilationPlanWithRoots)
+import ElabCore (ElabLambda(..), ElabBinder(..))
+import ElabMetadata (Relevance(..), binderRelevance)
+import ElabToCLM (ElabCLMResult(..), lowerElabLambda,
+                  specializeElabLambdaTypes)
+import Monomorphize (buildHandlerOpsMap)
 import Backends.LLVM.LIR
-import CLM (CLMLam(..), CLMExpr(..), findResidualCLMIAP)
-import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan, rewriteClassCalls)
+import CLM (CLMLam(..), CLMExpr(..), findResidualCLMIAP, pprSummary)
+import ClassDispatch (ClassDispatchPlan(..), buildClassDispatchPlan,
+                      rewriteClassCalls, rewriteClassImplementation)
 import Backends.LLVM.CLMToLIR (lowerFunction, buildExternMap,
                                 surfaceTypeToLType, surfaceRetTypeToLType,
                                 ExternMap, externDeclarations,
@@ -76,17 +85,26 @@ compileNative env state config funcNames = do
         Just allTexterns -> do
             -- Step 1: Build compilation plan (reachability + monomorphization)
             let flags = currentFlags state
-                plan = buildCompilationPlan (debugTrace flags) funcNames "native"
+                classPlan = buildClassDispatchPlan "native" env
+                classRoots = Map.keys (cdpOwners classPlan)
+                plan = buildCompilationPlanWithRoots (debugTrace flags)
+                         funcNames classRoots "native"
                          (monomorphLevel flags) (specLevel flags) env state
+            debugLogPure flags $ "native compilation plan: entries=" ++ show (cpEntryPoints plan)
+                ++ ", functions=" ++ show (Map.keys (cpFunctions plan))
+                ++ ", instances=" ++ show (Map.keys (cpInstances plan))
+                ++ ", externs=" ++ show (HSet.toList (cpExternRefs plan))
             if not (Prelude.null (cpStageRIssues plan))
                 then return $ nativeFailure "TLC-ELAB-0001" stageElaboration StaticDiagnostic
                     "typed IR boundary failed" (unlines (map ("  - " ++) (cpStageRIssues plan)))
+                else if not (Prelude.null (cpEvidenceIssues plan))
+                    then return $ nativeEvidenceFailure (cpEvidenceIssues plan)
                 else if not (Prelude.null (cpUnresolved plan))
                     then return $ nativeFailure "TLC-MONO-0001" stageMonomorphization StaticDiagnostic
                         "unresolved semantic dispatch" (unlines (map ("  - " ++) (cpUnresolved plan)))
-                    else compilePlan plan allTexterns
+                    else compilePlan classPlan plan allTexterns
   where
-    compilePlan plan allTexterns = do
+    compilePlan classPlan plan allTexterns = do
             -- Include non-intrinsic instance functions (MonoFull rewrites
             -- implicit-param calls to direct instance function references)
             let compilableInsts = Map.filter isRuntimeInstance (cpInstances plan)
@@ -96,28 +114,78 @@ compileNative env state config funcNames = do
                     "no compilable functions found" "Check that the entry function exists and has concrete types."
                 else do
                     -- Step 2: Convert plan functions to CLM
-                    let classPlan = buildClassDispatchPlan "native" env
-                    let clmFuncs = Map.union
-                            (Map.map (rewriteClassCalls classPlan . lambdaToCLMLambda env) compilable)
+                    -- Calls must be checked and erased against the same
+                    -- post-elaboration signatures that are emitted below.
+                    -- In particular, `requires` adds a retained evidence
+                    -- binder to the compiled lambda telescope.
+                    let loweringEnv = env
+                            { topLambdas = Map.union compilable (topLambdas env)
+                            }
+                    let targetInstanceMap = fromMaybe Map.empty
+                            (Map.lookup "native" (targetInstances env))
+                    let handlerOps = buildHandlerOpsMap "native" env
+                    let lowerPlanned name lam = case lookupPlannedStageR name lam of
+                            Just stageRLambda ->
+                                let result = lowerElabLambda loweringEnv
+                                      targetInstanceMap handlerOps stageRLambda
+                                in (elabCLMLambda result,
+                                    not (Prelude.null
+                                      (elabCLMProviderAdapters result)),
+                                    elabCLMCalls result)
+                            Nothing -> (lambdaToCLMLambda loweringEnv lam, False, [])
+                    let loweredPlanned = Map.mapWithKey
+                            (\name lam ->
+                              let (lowered, usedAdapter, loweredCalls) = lowerPlanned name lam
+                                  rewritten = if Map.member name (cdpOwners classPlan)
+                                    then rewriteClassImplementation loweringEnv classPlan name lowered
+                                    else rewriteClassCalls classPlan lowered
+                              in (rewritten, usedAdapter, loweredCalls))
+                            compilable
+                    let loweredClass = Map.mapWithKey
+                            (\name fallback ->
+                              case Map.lookup name (cdpSignatures classPlan) of
+                                Just signature -> case lookupPlannedStageR name signature of
+                                  Just stageRLambda ->
+                                    let result = lowerElabLambda loweringEnv
+                                          targetInstanceMap handlerOps stageRLambda
+                                    in ( rewriteClassImplementation loweringEnv classPlan name
+                                           (elabCLMLambda result)
+                                       , not (Prelude.null
+                                           (elabCLMProviderAdapters result))
+                                       , elabCLMCalls result
+                                       )
+                                  Nothing -> (fallback, False, [])
+                                Nothing -> (fallback, False, []))
                             (cdpFunctions classPlan)
+                    let clmFuncs = Map.union
+                            (Map.map (\(lowered, _, _) -> lowered) loweredPlanned)
+                            (Map.map (\(lowered, _, _) -> lowered) loweredClass)
+                    let loweredCallMap = Map.union
+                            (Map.map (\(_, _, calls) -> calls) loweredPlanned)
+                            (Map.map (\(_, _, calls) -> calls) loweredClass)
+                    let usesProviderAdapter = Prelude.or
+                            (Prelude.map (\(_, used, _) -> used) (Map.elems loweredPlanned)
+                              ++ Prelude.map (\(_, used, _) -> used) (Map.elems loweredClass))
 
                     let residualIAP = findResidualCLMIAP clmFuncs
 
                     -- Step 3: Build ExternMap from ONLY needed externs
                     let neededTexterns = if Map.null (cdpFunctions classPlan)
+                                              && not usesProviderAdapter
                             then Map.filterWithKey
                                 (\k _ -> HSet.member k (cpExternRefs plan)) allTexterns
                             else allTexterns
                     let extMap = buildExternMap neededTexterns
 
-                    -- Step 4: Build function type map from Lambda signatures
+                    -- Step 4: Build function types from the same Stage-R
+                    -- telescope that produced each CLM lambda. Target/class
+                    -- compatibility functions without Stage-R retain the
+                    -- transitional Surface signature path.
                     let allSignatures = Map.union compilable (cdpSignatures classPlan)
                     let funcTypeMap = Map.fromList
-                            [(n, ( "tulam_" ++ sanitizeName n
-                                 , map (surfaceTypeToLType . typ)
-                                       (filter isRuntimeVar (params lam))
-                                 , surfaceRetTypeToLType (lamType lam)
-                                 )) | (n, lam) <- Map.toList allSignatures]
+                            [(n, ("tulam_" ++ sanitizeName n, paramTypes, retType))
+                            | (n, lam) <- Map.toList allSignatures
+                            , let (paramTypes, retType) = plannedSignature n lam]
 
                     -- Detect nullary-as-null tags using type-aware analysis.
                     -- A constructor is null-eligible only if:
@@ -138,7 +206,18 @@ compileNative env state config funcNames = do
                     case residualIAP of
                         xs@(_:_) -> return $ nativeFailure "TLC-CLM-0001" stageCLM StaticDiagnostic
                             "CLM boundary contains residual dispatch"
-                            (unlines ["  - " ++ n ++ ": " ++ show count | (n, count) <- xs])
+                            (unlines
+                              [ "  - " ++ n ++ ": " ++ show count ++ " residual call(s)\n"
+                                  ++ "    core: " ++ maybe "<missing>" (pprSummary 1200 . CLMLAM)
+                                      (Map.lookup n clmFuncs)
+                                  ++ "\n    stage-r: " ++ maybe "<missing>"
+                                      (Prelude.take 1200 . show . elabLamBody)
+                                      (Map.lookup n (topLambdasR env)
+                                        `orElse` Map.lookup n (instanceLambdasR env))
+                                  ++ "\n    lowered calls: " ++ maybe "<not Stage-R lowered>" show
+                                      (Map.lookup n loweredCallMap)
+                              | (n, count) <- xs
+                              ])
                         [] -> do
                             -- Step 5: Lower CLM → LIR (with per-function error reporting)
                             results <- mapM (\(n, clm) -> do
@@ -177,6 +256,40 @@ compileNative env state config funcNames = do
 
     isRuntimeInstance lam = body lam /= Intrinsic
         && body lam /= Derive && body lam /= UNDEFINED
+
+    lookupPlannedStageR name specializedSurface =
+        specializeElabLambdaTypes env name specializedSurface <$> baseStageR
+      where
+        baseStageR = Map.lookup name (topLambdasR env)
+          `orElse` Map.lookup name (instanceLambdasR env)
+          `orElse` Map.lookup (baseSpecializationKey name) (instanceLambdasR env)
+
+    plannedSignature name specializedSurface =
+        case lookupPlannedStageR name specializedSurface of
+          Just stageRLambda ->
+            ( [ surfaceTypeToLType (elabBinderType binder)
+              | binder <- elabLamBinders stageRLambda
+              , binderRelevance (elabBinderInfo binder) == Runtime
+              ]
+            , surfaceRetTypeToLType (elabLamType stageRLambda)
+            )
+          Nothing ->
+            ( map (surfaceTypeToLType . typ)
+                (filter isRuntimeVar (params specializedSurface))
+            , surfaceRetTypeToLType (lamType specializedSurface)
+            )
+
+    -- Specialization appends one or more NUL-delimited "$Type" components to
+    -- the checked instance key. Stage-R remains owned by the original instance;
+    -- only its type metadata is instantiated for the planned native function.
+    baseSpecializationKey = go []
+      where
+        go acc ('\0':'$':_) = reverse acc
+        go acc (char:rest) = go (char:acc) rest
+        go acc [] = reverse acc
+
+    orElse (Just value) _ = Just value
+    orElse Nothing fallback = fallback
 
 -- | Compute nullary-as-null tags using type-aware analysis from Environment.
 -- Groups constructors by their type name, then determines which (if any)
@@ -249,6 +362,16 @@ compileWithClang config llvmIR = do
 nativeFailure :: String -> StageId -> DiagnosticCategory -> String -> String -> CompileResult
 nativeFailure code stage category title body = CompileDiagnostic $
   (mkDiagnostic code stage SeverityError category SourceInteractive title body)
+    { diagnosticTarget = Just "native" }
+
+nativeEvidenceFailure :: [EvidencePlanIssue] -> CompileResult
+nativeEvidenceFailure [] = nativeFailure "TLC-INTERNAL-0001" stageInternal
+  InternalDiagnostic "evidence preflight failed" "No evidence issue was provided."
+nativeEvidenceFailure issues@(firstIssue:_) = CompileDiagnostic $
+  (mkDiagnostic (evidenceIssueCode firstIssue) stageElaboration SeverityError
+    StaticDiagnostic (evidenceIssueSource firstIssue)
+    "implicit evidence resolution failed"
+    (unlines (Prelude.map (("  - " ++) . renderEvidencePlanIssue) issues)))
     { diagnosticTarget = Just "native" }
 
 -- | Generate a main() function that calls the entry point and prints result.

@@ -7,7 +7,7 @@ import Data.Binary (Binary)
 
 import Surface (Name, Expr, Lambda, Literal, PatternCheck, ConsTag, Var)
 import ElabMetadata (BinderInfo(..), Relevance(..), SemanticId, ElabOrigin)
-import ElabObligation (SemanticObligation, SemanticWitness)
+import ElabObligation (SemanticObligation, SemanticWitness, EvidenceFailure)
 
 data ElabBinder = ElabBinder
   { elabBinderId :: SemanticId
@@ -99,6 +99,7 @@ data ElabCallKind
   | HandlerCall SemanticObligation
   | IntrinsicCall Name
   | EvidenceCall SemanticWitness
+  | EvidenceFailureCall EvidenceFailure
   deriving (Show, Eq, Generic)
 
 instance Binary ElabCallKind
@@ -126,9 +127,22 @@ data ElabActionStmt
 
 instance Binary ElabActionStmt
 
+-- | A `requires` clause elaborates to an ordinary typed evidence binder plus
+-- its structure/member telescope. The binder is implicit at the surface but
+-- remains runtime-relevant until specialization proves it erasable.
+data ElabEvidence = ElabEvidence
+  { elabEvidenceBinder :: ElabBinder
+  , elabEvidenceType :: Expr
+  , elabEvidenceObligation :: SemanticObligation
+  , elabEvidenceMembers :: [Name]
+  } deriving (Show, Eq, Generic)
+
+instance Binary ElabEvidence
+
 data ElabExpr
   = EVar ElabRef
   | EGlobal ElabRef
+  | EEvidenceMember SemanticWitness Expr
   | ELit Literal
   | EType Expr
   | EAnn ElabExpr Expr
@@ -174,6 +188,7 @@ validateStageRExpr :: ElabExpr -> [String]
 validateStageRExpr = go
   where
     go (EDeclaration e) = ["declaration in executable Stage-R body: " ++ take 120 (show e)]
+    go (EEvidenceMember _ _) = []
     go (EAnn e _) = go e
     go (ELam _ e _) = go e
     go (EAction _ e _) = go e
@@ -215,6 +230,7 @@ data ElabLambda = ElabLambda
   { elabLamId :: SemanticId
   , elabLamName :: Name
   , elabLamBinders :: [ElabBinder]
+  , elabLamEvidence :: [ElabEvidence]
   , elabLamBody :: ElabExpr
   , elabLamType :: Expr
   , elabLamSurface :: Lambda

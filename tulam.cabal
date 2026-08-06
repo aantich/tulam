@@ -1,11 +1,11 @@
 cabal-version: 1.12
 
--- This file has been generated from package.yaml by hpack version 0.38.1.
+-- This file has been generated from package.yaml by hpack version 0.39.6.
 --
 -- see: https://github.com/sol/hpack
 
 name:           tulam
-version:        0.9.20
+version:        0.9.21
 description:    Please see the README on GitHub at <https://github.com/githubuser/fool#readme>
 homepage:       https://github.com/githubuser/fool#readme
 bug-reports:    https://github.com/githubuser/fool/issues
@@ -49,6 +49,8 @@ library
       ElabCore
       ElabMetadata
       ElabObligation
+      ElabToCLM
+      Evidence
       Interface
       Intrinsics
       Lexer

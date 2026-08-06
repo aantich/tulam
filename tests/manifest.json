@@ -9,10 +9,10 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 100,
-        "programs": 64,
-        "resultRows": 64,
-        "passRows": 38,
-        "knownGapRows": 26,
+        "programs": 91,
+        "resultRows": 91,
+        "passRows": 64,
+        "knownGapRows": 27,
         "failures": 0,
         "unexpectedPasses": 0
       },
@@ -33,7 +33,7 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 620},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 652},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "clang++"]
     },
@@ -42,7 +42,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 11, "nativeAssertions": 79, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 17, "nativeAssertions": 123, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "clang++"]
     },

@@ -208,6 +208,36 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           out <- compileAndRun (emitModule lmod)
           out `shouldBe` Right "42\n"
 
+    it "uses the uniform word ABI for lifted Float64 closures" $ do
+      let makeFloatLam = CLMLam [] $
+            CLMLAM (CLMLam [] (CLMLIT (LFloat 3.5)))
+          funcMap = Map.fromList
+            [("makeFloat", ("tulam_makeFloat", [], LTPtr))]
+      result <- lowerFunction "makeFloat" makeFloatLam funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "Float closure lower failed: " ++ show err
+        Right (funcs, _) -> do
+          let lifted = [f | f <- funcs, lfuncName f /= "tulam_makeFloat"]
+          Prelude.map lfuncRetType lifted `shouldBe` [LTInt64]
+          Prelude.map lfuncParams lifted `shouldBe` [[("_cls", LTPtr)]]
+
+    it "adapts top-level Float64 functions to the uniform closure ABI" $ do
+      let asValueLam = CLMLam [] (CLMID "floatIdentity")
+          funcMap = Map.fromList
+            [ ("asValue", ("tulam_asValue", [], LTPtr))
+            , ("floatIdentity", ("tulam_floatIdentity", [LTFloat64], LTFloat64))
+            ]
+      result <- lowerFunction "asValue" asValueLam funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "Top-level Float wrapper lower failed: " ++ show err
+        Right (funcs, _) -> do
+          let wrappers = [f | f <- funcs, lfuncName f /= "tulam_asValue"]
+          Prelude.map lfuncRetType wrappers `shouldBe` [LTInt64]
+          Prelude.map lfuncParams wrappers `shouldBe`
+            [[("_cls", LTPtr), ("a0", LTInt64)]]
+
     it "rejects tuple arity that the current LLVM object layout cannot encode" $ do
       let fields = replicate 256 (Nothing, CLMLIT (LInt 0))
           tupleLam = CLMLam [] (CLMTUPLE fields)

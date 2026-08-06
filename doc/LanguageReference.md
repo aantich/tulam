@@ -14,6 +14,23 @@ Core semantics are defined in [LanguageDesign.md](LanguageDesign.md). Abstract
 target semantics are defined in [TargetDesign.md](TargetDesign.md). If a focused
 design document proposes different syntax, this reference wins.
 
+### 1.1 Change-Control Rule
+
+Changing this surface contract requires the user's explicit approval of the
+specific programmer-visible change before any normative text, grammar,
+implementation, example, syntax-highlighting rule, or conformance expectation
+is updated to adopt it. A general request to continue implementation or proceed
+with a phase is not approval for an unlisted language change, and silence is
+not approval.
+
+This requirement applies to lexical syntax, grammar, operators and precedence,
+desugaring, declaration and expression forms, accepted/rejected-program rules,
+typing, effects, evidence, coherence, inference and resolution defaults, and
+all other programmer-visible semantics. Implementing an existing rule in this
+reference is not a surface-language change. If an existing rule is ambiguous,
+incomplete, contradictory, or cannot be implemented as written, work on that
+decision must stop until the user explicitly approves a clarified contract.
+
 ## 2. Source Files and Modules
 
 tulam source files use the `.tl` extension. A file contains an optional module

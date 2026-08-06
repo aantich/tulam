@@ -555,9 +555,7 @@ extractModuleInstanceEntries env = concatMap fromDecl
          ]
     fromDecl _ = []
 
-    typeName (Id n) = n
-    typeName (App (Id n) _) = n
-    typeName _ = "unknown"
+    typeName = semanticTypeKey
 
 -- | Conversion may unfold only declarations whose source body is pure and
 -- whose direct recursion is structurally decreasing. Calls reached while

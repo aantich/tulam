@@ -1590,7 +1590,10 @@ pToplevel = fmap concat $ many $ do
     defs <- try (do { ds <- pSumTypeWithDeriving; reservedOp ";"; return ds })
             <|> (do { d <- pDef; reservedOp ";"; return [d] })
     ints <- lift get
-    let pm = map (\d -> (d, si)) defs ++ parsedModule ints
+    -- The parser accumulates declarations in reverse source order and Pass 0
+    -- reverses the whole module. Reverse a multi-declaration expansion here so
+    -- its local order survives that module-wide reversal (type before derives).
+    let pm = map (\d -> (d, si)) (reverse defs) ++ parsedModule ints
     lift $ put ints {parsedModule = pm}
     return defs
     

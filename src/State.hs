@@ -42,6 +42,91 @@ import qualified Data.ByteString as BS
 type NameMap = HashMap Name
 type LTProgram = [(Expr, SourceInfo)]
 
+-- | Validation is deliberately separate from declaration. A checked law or
+-- representation invariant starts unchecked; only later tooling may promote
+-- it, and optimizers may consult only the statuses allowed by language policy.
+data ValidationStatus
+    = ValidationUnchecked
+    | ValidationTested
+    | ValidationTrusted
+    | ValidationProved
+    | ValidationCompilerFact
+    deriving (Show, Eq, Ord, Generic)
+
+instance Binary ValidationStatus
+
+-- | Trusted laws are usable only when artifact/build policy opts in. Tested
+-- laws remain valuable validation evidence, but never authorize rewrites.
+data OptimizerLawPolicy
+    = OptimizerSoundOnly
+    | OptimizerAllowTrusted
+    deriving (Show, Eq, Ord, Generic)
+
+instance Binary OptimizerLawPolicy
+
+data EvidenceOrigin
+    = CanonicalEvidence
+    | DerivedEvidence
+    | TargetEvidence Name
+    deriving (Show, Eq, Ord, Generic)
+
+instance Binary EvidenceOrigin
+
+-- | One structure instance as a first-class semantic declaration. Method
+-- lambdas remain in the compatibility maps for now, but coherence is decided
+-- from this declaration inventory rather than map insertion order.
+data EvidenceDecl = EvidenceDecl
+    { evidenceDeclId :: EM.SemanticId
+    , evidenceStructure :: Name
+    , evidenceTag :: Maybe Name
+    , evidenceTypeArgs :: [Expr]
+    , evidenceMethods :: [Name]
+    , evidenceRequires :: [Expr]
+    , evidenceOrigin :: EvidenceOrigin
+    , evidenceSource :: SourceInfo
+    } deriving (Show, Eq, Generic)
+
+instance Binary EvidenceDecl
+
+-- | Validation belongs to a law/evidence pair: one lawful instance does not
+-- establish the same law for every other instance of the structure.
+data LawValidation = LawValidation
+    { lawValidationEvidenceId :: EM.SemanticId
+    , lawValidationStatus :: ValidationStatus
+    , lawValidationSource :: SourceInfo
+    } deriving (Show, Eq, Generic)
+
+instance Binary LawValidation
+
+data LawDecl = LawDecl
+    { lawDeclId :: EM.SemanticId
+    , lawOwner :: Name
+    , lawLambda :: Lambda
+    , lawProposition :: Expr
+    , lawStatus :: ValidationStatus
+    , lawValidations :: [LawValidation]
+    , lawSource :: SourceInfo
+    } deriving (Show, Eq, Generic)
+
+instance Binary LawDecl
+
+data ReprEvidence = ReprEvidence
+    { reprEvidenceId :: EM.SemanticId
+    , reprUserType :: Name
+    , reprStorageType :: Name
+    , reprIsDefault :: Bool
+    , reprToStorage :: Lambda
+    , reprFromStorage :: Lambda
+    , reprInvariant :: Maybe Expr
+    , reprInvariantStatus :: ValidationStatus
+    , reprSource :: SourceInfo
+    } deriving (Show, Eq, Generic)
+
+instance Binary ReprEvidence
+
+data ReprDirection = ReprToStorage | ReprFromStorage
+    deriving (Show, Eq, Ord)
+
 -- Module environment: tracks module-level information
 data ModuleEnv = ModuleEnv {
     moduleName     :: ModulePath,                         -- current module's path
@@ -83,6 +168,9 @@ removeNames names env = env
     , conversionTransparent = Map.filterWithKey
         (\k _ -> not (Set.member k names) && not (instanceKeyMatches k names))
         (conversionTransparent env)
+    , evidenceDecls = Map.filterWithKey
+        (\k _ -> not (instanceKeyMatches k names)) (evidenceDecls env)
+    , lawDecls = Map.filterWithKey (\k _ -> not (Set.member k names)) (lawDecls env)
     }
 
 -- | Slice environment to keep only the given names (inverse of removeNames).
@@ -101,6 +189,8 @@ sliceEnvironment keepNames env = env
     , conversionTransparent = Map.filterWithKey
         (\k _ -> Set.member k keepNames || instanceKeyMatches k keepNames)
         (conversionTransparent env)
+    , evidenceDecls = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (evidenceDecls env)
+    , lawDecls = Map.filterWithKey (\k _ -> Set.member k keepNames) (lawDecls env)
     -- These are keyed by type/class/effect name
     , structInheritance = Map.filterWithKey (\k _ -> Set.member k keepNames) (structInheritance env)
     , reprMap = Map.filterWithKey (\k _ -> Set.member k keepNames) (reprMap env)
@@ -143,8 +233,10 @@ mergeEnvironment base overlay = Environment
     , topLambdaBinderInfo = Map.union (topLambdaBinderInfo overlay) (topLambdaBinderInfo base)
     , instanceLambdaBinderInfo = Map.union (instanceLambdaBinderInfo overlay) (instanceLambdaBinderInfo base)
     , conversionTransparent = Map.union (conversionTransparent overlay) (conversionTransparent base)
+    , evidenceDecls = Map.unionWith (uniqueOn evidenceDeclId) (evidenceDecls overlay) (evidenceDecls base)
+    , lawDecls = Map.unionWith (uniqueOn lawDeclId) (lawDecls overlay) (lawDecls base)
     , structInheritance = Map.union (structInheritance overlay) (structInheritance base)
-    , reprMap = Map.union (reprMap overlay) (reprMap base)
+    , reprMap = Map.unionWith (uniqueOn reprEvidenceId) (reprMap overlay) (reprMap base)
     , effectDecls = Map.union (effectDecls overlay) (effectDecls base)
     , effectHandlers = Map.union (effectHandlers overlay) (effectHandlers base)
     , effectOps = Map.union (effectOps overlay) (effectOps base)
@@ -208,10 +300,16 @@ data Environment = Environment {
     -- Declarations admitted for unfolding by definitional conversion.
     -- Keys are ordinary lambda names or canonical instance keys.
     conversionTransparent :: NameMap Bool,
+    -- Canonical evidence declarations, keyed by structure/type/tag head.
+    -- Lists preserve conflicts so coherence diagnostics never depend on map
+    -- overwrite order.
+    evidenceDecls :: NameMap [EvidenceDecl],
+    -- Laws are declarations with validation status, not fabricated proofs.
+    lawDecls :: NameMap [LawDecl],
     -- structure inheritance: maps child structure name to list of (parent name, optional tag)
     structInheritance :: NameMap [(Name, Maybe Name)],
-    -- repr map: user type -> list of (reprTypeName, isDefault, toReprLam, fromReprLam, maybeInvariant)
-    reprMap :: NameMap [(Name, Bool, Lambda, Lambda, Maybe Expr)],
+    -- representation evidence by semantic user type
+    reprMap :: NameMap [ReprEvidence],
     -- effect declarations: effect name -> (params, operations)
     effectDecls :: NameMap ([Var], [Lambda]),
     -- effect handlers: handler name -> (effect name, isDefault, params, implementations)
@@ -294,6 +392,8 @@ instance Binary Environment where
         putHashMap (topLambdaBinderInfo env)
         putHashMap (instanceLambdaBinderInfo env)
         putHashMap (conversionTransparent env)
+        putHashMap (evidenceDecls env)
+        putHashMap (lawDecls env)
         putHashMap (structInheritance env)
         putHashMap (reprMap env)
         putHashMap (effectDecls env)
@@ -314,7 +414,7 @@ instance Binary Environment where
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
-                      <*> getHashMap <*> getHashMap
+                      <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap  -- effectOps, defaultHandlers
                       <*> getHashMap <*> Bin.get <*> Bin.get <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap
@@ -336,6 +436,8 @@ initialEnvironment = Environment {
     topLambdaBinderInfo = Map.empty,
     instanceLambdaBinderInfo = Map.empty,
     conversionTransparent = Map.empty,
+    evidenceDecls = Map.empty,
+    lawDecls = Map.empty,
     structInheritance = Map.empty,
     reprMap = Map.empty,
     effectDecls = Map.empty,
@@ -1021,6 +1123,34 @@ addManyNamedConstructors i (c:cs) env = addManyNamedConstructors (i+1) cs (addNa
 -- Instance functions: keyed by "funcName\0type1\0type2\0..." or with tag "funcName\0type1\0...\0@Tag"
 -- For single-param: mkInstanceKey "==" ["Nat"] Nothing → "==\0Nat" (backward compatible)
 -- For named instances: mkInstanceKey "combine" ["Int"] (Just "Additive") → "combine\0Int\0@Additive"
+--
+-- Each type argument is one structural key. In particular, List(Int) must not
+-- collapse to List or be flattened into two NUL-separated instance arguments.
+semanticTypeKey :: Expr -> Name
+semanticTypeKey expression = case expression of
+    Typed _ annotation -> semanticTypeKey annotation
+    LevelConstrained _ inner -> semanticTypeKey inner
+    Id name -> name
+    App headExpr arguments -> semanticTypeKey headExpr ++ "("
+        ++ Data.List.intercalate "," (Prelude.map semanticTypeKey arguments) ++ ")"
+    U level -> "U(" ++ show level ++ ")"
+    Pi binder domain codomain -> "Pi(" ++ maybe "_" id binder ++ ":"
+        ++ semanticTypeKey domain ++ ")." ++ semanticTypeKey codomain
+    Sigma binder domain codomain -> "Sigma(" ++ maybe "_" id binder ++ ":"
+        ++ semanticTypeKey domain ++ ")." ++ semanticTypeKey codomain
+    Telescope fields -> "Telescope(" ++ Data.List.intercalate ","
+        [maybe "_" id fieldName ++ ":" ++ semanticTypeKey fieldType
+        | (fieldName, fieldType) <- fields] ++ ")"
+    RecordType fields isOpen -> "Record(" ++ Data.List.intercalate ","
+        [fieldName ++ ":" ++ semanticTypeKey fieldType
+        | (fieldName, fieldType) <- fields]
+        ++ (if isOpen then ",.." else "") ++ ")"
+    Implicit inner -> "Implicit(" ++ semanticTypeKey inner ++ ")"
+    NamedRef inner tag -> semanticTypeKey inner ++ "@" ++ tag
+    EffType row result -> "Eff(" ++ semanticTypeKey row ++ ")"
+        ++ semanticTypeKey result
+    other -> show other
+
 mkInstanceKey :: Name -> [Name] -> Maybe Name -> Name
 mkInstanceKey funcName typeNames Nothing    = funcName ++ "\0" ++ Data.List.intercalate "\0" typeNames
 mkInstanceKey funcName typeNames (Just tag) = funcName ++ "\0" ++ Data.List.intercalate "\0" typeNames ++ "\0@" ++ tag
@@ -1183,6 +1313,113 @@ findMorphismInstances funcNm env =
             -> [(t1, t2)]
         _   -> []
 
+-- Evidence declaration helpers
+
+mkEvidenceHeadKey :: Name -> [Expr] -> Maybe Name -> Name
+mkEvidenceHeadKey structureName typeArgs tag =
+    Data.List.intercalate "\0" (structureName : Prelude.map semanticTypeKey typeArgs)
+        ++ maybe "" ("\0@" ++) tag
+
+addEvidenceDecl :: EvidenceDecl -> Environment -> Environment
+addEvidenceDecl decl env =
+    let key = mkEvidenceHeadKey (evidenceStructure decl) (evidenceTypeArgs decl) (evidenceTag decl)
+        evidence' = Map.insertWith (uniqueOn evidenceDeclId) key [decl] (evidenceDecls env)
+        attach law
+          | Prelude.any ((== evidenceDeclId decl) . lawValidationEvidenceId)
+              (lawValidations law) = law
+          | otherwise = law { lawValidations = LawValidation
+              (evidenceDeclId decl) ValidationUnchecked (evidenceSource decl)
+                : lawValidations law }
+        laws' = Map.adjust (Prelude.map attach) (evidenceStructure decl) (lawDecls env)
+    in env { evidenceDecls = evidence', lawDecls = laws' }
+
+lookupEvidenceDecls :: Name -> [Expr] -> Maybe Name -> Environment -> [EvidenceDecl]
+lookupEvidenceDecls structureName typeArgs tag env =
+    maybe [] (uniqueOn evidenceDeclId [])
+      (Map.lookup (mkEvidenceHeadKey structureName typeArgs tag) (evidenceDecls env))
+
+addLawDecl :: LawDecl -> Environment -> Environment
+addLawDecl law env =
+    let ownerEvidence =
+          [ evidence
+          | declarations <- Map.elems (evidenceDecls env)
+          , evidence <- declarations
+          , evidenceStructure evidence == lawOwner law
+          ]
+        attach evidence declaration
+          | Prelude.any ((== evidenceDeclId evidence) . lawValidationEvidenceId)
+              (lawValidations declaration) = declaration
+          | otherwise = declaration { lawValidations = LawValidation
+              (evidenceDeclId evidence) ValidationUnchecked (evidenceSource evidence)
+                : lawValidations declaration }
+        law' = Prelude.foldr attach law ownerEvidence
+    in env { lawDecls = Map.insertWith (uniqueOn lawDeclId)
+        (lawOwner law') [law'] (lawDecls env) }
+
+lookupLawDecls :: Name -> Environment -> [LawDecl]
+lookupLawDecls owner env = maybe [] id (Map.lookup owner (lawDecls env))
+
+lookupLawValidation :: EM.SemanticId -> EM.SemanticId -> Environment
+                    -> Maybe ValidationStatus
+lookupLawValidation wantedLaw wantedEvidence env = do
+    law <- Data.List.find ((== wantedLaw) . lawDeclId)
+      (Prelude.concat (Map.elems (lawDecls env)))
+    validation <- Data.List.find
+      ((== wantedEvidence) . lawValidationEvidenceId) (lawValidations law)
+    pure (lawValidationStatus validation)
+
+setLawValidationStatus :: EM.SemanticId -> EM.SemanticId -> ValidationStatus
+                       -> Environment -> Either String Environment
+setLawValidationStatus wantedLaw wantedEvidence status env
+  | not lawExists = Left "unknown law validation identity"
+  | not evidenceExists = Left "unknown evidence identity for law validation"
+  | not validationExists = Left "law/evidence validation pair is not registered"
+  | otherwise = Right env { lawDecls = Map.map (Prelude.map updateLaw) (lawDecls env) }
+  where
+    laws = Prelude.concat (Map.elems (lawDecls env))
+    declarations = Prelude.concat (Map.elems (evidenceDecls env))
+    lawExists = Prelude.any ((== wantedLaw) . lawDeclId) laws
+    evidenceExists = Prelude.any ((== wantedEvidence) . evidenceDeclId) declarations
+    validationExists = Prelude.any
+      (Prelude.any ((== wantedEvidence) . lawValidationEvidenceId) . lawValidations)
+      (Prelude.filter ((== wantedLaw) . lawDeclId) laws)
+    updateLaw law
+      | lawDeclId law /= wantedLaw = law
+      | otherwise = law { lawValidations = Prelude.map updateValidation
+          (lawValidations law) }
+    updateValidation validation
+      | lawValidationEvidenceId validation == wantedEvidence =
+          validation { lawValidationStatus = status }
+      | otherwise = validation
+
+lawValidationPairs :: Environment -> [(LawDecl, EvidenceDecl, ValidationStatus)]
+lawValidationPairs env =
+    [ (law, evidence, lawValidationStatus validation)
+    | laws <- Map.elems (lawDecls env)
+    , law <- laws
+    , validation <- lawValidations law
+    , evidence <- maybe [] pure
+        (Data.List.find
+          ((== lawValidationEvidenceId validation) . evidenceDeclId) declarations)
+    ]
+  where
+    declarations = Prelude.concat (Map.elems (evidenceDecls env))
+
+optimizerMayUseValidation :: OptimizerLawPolicy -> ValidationStatus -> Bool
+optimizerMayUseValidation _ ValidationCompilerFact = True
+optimizerMayUseValidation _ ValidationProved = True
+optimizerMayUseValidation OptimizerAllowTrusted ValidationTrusted = True
+optimizerMayUseValidation _ _ = False
+
+optimizerMayUseLaw :: OptimizerLawPolicy -> EM.SemanticId -> EM.SemanticId
+                   -> Environment -> Bool
+optimizerMayUseLaw policy lawId evidenceId env =
+    maybe False (optimizerMayUseValidation policy)
+      (lookupLawValidation lawId evidenceId env)
+
+uniqueOn :: Eq key => (value -> key) -> [value] -> [value] -> [value]
+uniqueOn key left right = Data.List.nubBy (\a b -> key a == key b) (left ++ right)
+
 -- Repr map helpers
 
 -- | Build a repr map key from a user type expression.
@@ -1200,31 +1437,120 @@ mkReprKey _ = "_unknown_"
 addRepr :: Name -> Name -> Bool -> Lambda -> Lambda -> Maybe Expr -> Environment -> Environment
 addRepr userType reprType isDefault toR fromR inv env =
     let existing = maybe [] id (Map.lookup userType (reprMap env))
-        updated = (reprType, isDefault, toR, fromR, inv) : existing
+        source = lamSrcInfo toR
+        stableId = EM.mkSemanticId EM.ReprIdentity Nothing source
+            (userType ++ "=" ++ reprType) 0
+        evidence = ReprEvidence stableId userType reprType isDefault toR fromR inv
+            ValidationUnchecked source
+        updated = evidence : existing
     in env { reprMap = Map.insert userType updated (reprMap env) }
 
-lookupRepr :: Name -> Environment -> [(Name, Bool, Lambda, Lambda, Maybe Expr)]
+reprToStorageKey :: ReprEvidence -> Name
+reprToStorageKey evidence = reprConversionKey
+    ReprToStorage (reprUserType evidence) (reprStorageType evidence)
+
+reprFromStorageKey :: ReprEvidence -> Name
+reprFromStorageKey evidence = reprConversionKey
+    ReprFromStorage (reprUserType evidence) (reprStorageType evidence)
+
+reprConversionKey :: ReprDirection -> Name -> Name -> Name
+reprConversionKey direction userType storageType =
+    mkInstanceKey functionName [userType, storageType] Nothing
+  where
+    functionName = case direction of
+      ReprToStorage -> "__repr_to"
+      ReprFromStorage -> "__repr_from"
+
+lookupRepr :: Name -> Environment -> [ReprEvidence]
 lookupRepr nm env = maybe [] id (Map.lookup nm (reprMap env))
 
 getDefaultRepr :: Name -> Environment -> Maybe (Name, Lambda, Lambda)
-getDefaultRepr nm env = case lookupRepr nm env of
-    [] -> Nothing
-    xs -> case Prelude.filter (\(_, def, _, _, _) -> def) xs of
-        ((rn, _, toR, fromR, _):_) -> Just (rn, toR, fromR)
-        [] -> case xs of  -- if no default, use first
-            ((rn, _, toR, fromR, _):_) -> Just (rn, toR, fromR)
-            [] -> Nothing
+getDefaultRepr nm env = case resolveDefaultRepr nm env of
+    Right evidence -> Just
+      (reprStorageType evidence, reprToStorage evidence, reprFromStorage evidence)
+    Left _ -> Nothing
+
+-- | Resolve a default without consulting declaration/map insertion order. A
+-- sole representation is coherent by itself; multiple representations need
+-- exactly one explicit default for the active profile/context.
+resolveDefaultRepr :: Name -> Environment -> Either String ReprEvidence
+resolveDefaultRepr nm env =
+    case (lookupRepr nm env, Prelude.filter reprIsDefault (lookupRepr nm env)) of
+      ([], _) -> Left ("no representation declared for " ++ nm)
+      ([evidence], []) -> Right evidence
+      (_, [evidence]) -> Right evidence
+      (candidates, []) -> Left ("ambiguous default representation for " ++ nm
+          ++ ": " ++ show (Prelude.length candidates)
+          ++ " candidates and none marked default")
+      (_, defaults) -> Left ("ambiguous default representation for " ++ nm
+          ++ ": " ++ show (Prelude.length defaults) ++ " defaults")
+
+setReprInvariantStatus :: EM.SemanticId -> ValidationStatus -> Environment
+                       -> Either String Environment
+setReprInvariantStatus wanted status env
+  | not found = Left "unknown representation evidence identity"
+  | otherwise = Right env { reprMap = Map.map (Prelude.map update) (reprMap env) }
+  where
+    found = Prelude.any
+      (Prelude.any ((== wanted) . reprEvidenceId)) (Map.elems (reprMap env))
+    update evidence
+      | reprEvidenceId evidence == wanted =
+          evidence { reprInvariantStatus = status }
+      | otherwise = evidence
+
+optimizerMayUseReprInvariant :: OptimizerLawPolicy -> ReprEvidence -> Bool
+optimizerMayUseReprInvariant policy =
+    optimizerMayUseValidation policy . reprInvariantStatus
 
 lookupReprPair :: Name -> Name -> Environment -> Maybe (Lambda, Lambda)
 lookupReprPair userType reprType env = case lookupRepr userType env of
     [] -> Nothing
-    xs -> case Prelude.filter (\(rn, _, _, _, _) -> rn == reprType) xs of
-        ((_, _, toR, fromR, _):_) -> Just (toR, fromR)
+    xs -> case Prelude.filter (\e -> reprStorageType e == reprType) xs of
+        (e:_) -> Just (reprToStorage e, reprFromStorage e)
         [] -> Nothing
+
+-- | Resolve exactly one declared representation edge. Both directions share
+-- one evidence declaration; arbitrary conversion and insertion-order choice
+-- are rejected.
+resolveReprCast :: Expr -> Expr -> Environment
+                -> Either String (ReprDirection, ReprEvidence)
+resolveReprCast sourceType targetType env =
+    case forward ++ backward of
+        [match] -> Right match
+        [] -> Left ("no representation mapping from " ++ show sourceType
+            ++ " to " ++ show targetType)
+        matches -> Left ("ambiguous representation mapping from " ++ show sourceType
+            ++ " to " ++ show targetType ++ ": " ++ show (Prelude.length matches)
+            ++ " candidates")
+  where
+    sourceKey = mkReprKey (stripType sourceType)
+    targetKey = mkReprKey (stripType targetType)
+    sourceSimple = simpleTypeKey (stripType sourceType)
+    targetSimple = simpleTypeKey (stripType targetType)
+    targetKeys = Data.List.nub [targetKey, targetSimple]
+    sourceKeys = Data.List.nub [sourceKey, sourceSimple]
+    forward =
+        [ (ReprToStorage, evidence)
+        | userKey <- sourceKeys
+        , evidence <- lookupRepr userKey env
+        , reprStorageType evidence `Prelude.elem` targetKeys
+        ]
+    backward =
+        [ (ReprFromStorage, evidence)
+        | userKey <- targetKeys
+        , evidence <- lookupRepr userKey env
+        , reprStorageType evidence `Prelude.elem` sourceKeys
+        ]
+    stripType (Typed _ ty) = stripType ty
+    stripType (LevelConstrained _ ty) = stripType ty
+    stripType ty = ty
+    simpleTypeKey (Id n) = n
+    simpleTypeKey (App (Id n) _) = n
+    simpleTypeKey ty = mkReprKey ty
 
 -- Check if a type name is a repr target (appears as reprType in some repr declaration)
 isReprTarget :: Name -> Environment -> Bool
-isReprTarget nm env = Prelude.any (Prelude.any (\(rn, _, _, _, _) -> rn == nm)) (Map.elems (reprMap env))
+isReprTarget nm env = Prelude.any (Prelude.any (\e -> reprStorageType e == nm)) (Map.elems (reprMap env))
 
 addManyLambdas :: [(Name, Lambda)] -> Environment -> Environment
 addManyLambdas ls env = env { topLambdas = Prelude.foldl (\acc (n1,l1) -> Map.insert n1 l1 acc) (topLambdas env) ls }

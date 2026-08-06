@@ -17,6 +17,12 @@ programs=(
   "tests/programs/P45_Phase3_ExistentialPackages.tl:5"
   "tests/programs/P46_Phase3_GADTRefinement.tl:8"
   "tests/programs/P47_Phase3_EqualityRefinement.tl:4"
+  "tests/programs/P48_Phase4_EvidenceLaws.tl:8"
+  "tests/programs/P49_Phase4_ReprCoherence.tl:8"
+  "tests/programs/P50_Phase4_EvidenceResolution.tl:9"
+  "tests/programs/P51_Phase4_EvidenceSigma.tl:5"
+  "tests/programs/P52_Phase4_LawSafety.tl:5"
+  "tests/programs/P53_Phase4_ReprProperties.tl:9"
 )
 
 for spec in "${programs[@]}"; do
@@ -28,4 +34,4 @@ for spec in "${programs[@]}"; do
 done
 
 echo ""
-echo "All phase source-conformance programs passed (79 native assertions)."
+echo "All phase source-conformance programs passed (123 native assertions)."

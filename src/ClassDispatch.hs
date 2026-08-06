@@ -2,6 +2,7 @@ module ClassDispatch
     ( ClassDispatchPlan(..)
     , buildClassDispatchPlan
     , rewriteClassCalls
+    , rewriteClassImplementation
     , methodImplementationName
     , methodDispatcherName
     ) where
@@ -24,10 +25,12 @@ import Surface
 data ClassDispatchPlan = ClassDispatchPlan
     { cdpFunctions  :: HashMap Name CLMLam
     , cdpSignatures :: HashMap Name Lambda
+    , cdpOwners     :: HashMap Name Name
     } deriving (Show, Eq)
 
 buildClassDispatchPlan :: Name -> Environment -> ClassDispatchPlan
-buildClassDispatchPlan targetName env = ClassDispatchPlan allFunctions allSignatures
+buildClassDispatchPlan targetName env =
+    ClassDispatchPlan allFunctions allSignatures implementationOwners
   where
     classes = sortOn (cmTag . snd) (Map.toList (classDecls env))
     entries =
@@ -99,6 +102,12 @@ buildClassDispatchPlan targetName env = ClassDispatchPlan allFunctions allSignat
     knownMethods = Set.fromList methodNames
     allFunctions = Map.unions [implementationPairs, dispatcherPairs, staticPairs]
     allSignatures = Map.unions [implementationSigs, dispatcherSigs, staticSigs]
+    implementationOwners = Map.fromList
+        ( [ (methodImplementationName owner method, owner)
+          | (_, _, method, owner, _) <- entries
+          ]
+       ++ [ (fn, owner) | (fn, owner, _) <- staticEntries ]
+        )
 
 makeDispatcher :: Name -> [(Name, Int, Name, Lambda)] -> CLMLam
 makeDispatcher _ [] = CLMLam [] (CLMERR "empty class method dispatcher" SourceInteractive)
@@ -192,6 +201,26 @@ rewriteClassCalls plan = mapLam (rewriteExpr rewrite)
         , Map.member (methodDispatcherName method) (cdpFunctions plan) =
             CLMAPP (CLMID (methodDispatcherName method)) (obj : args)
     rewrite other = other
+
+-- | Rewrite a compiler-owned class implementation after its typed Stage-R
+-- body has been lowered. Dynamic calls use portable dispatchers; super calls
+-- resolve against the lexical owner recorded in the class plan.
+rewriteClassImplementation :: Environment -> ClassDispatchPlan -> Name -> CLMLam -> CLMLam
+rewriteClassImplementation env plan functionName implementation =
+    case Map.lookup functionName (cdpOwners plan) of
+        Just owner -> rewriteOwnedMethod env knownMethods owner implementation
+        Nothing -> rewriteClassCalls plan implementation
+  where
+    knownMethods = Set.fromList
+        [ method
+        | method <- Set.toList allMethods
+        , Map.member (methodDispatcherName method) (cdpFunctions plan)
+        ]
+    allMethods = Set.fromList
+        [ method
+        | classMeta <- Map.elems (classDecls env)
+        , method <- Map.keys (cmMethods classMeta)
+        ]
 
 fieldCallee :: CLMExpr -> Maybe (Name, CLMExpr)
 fieldCallee (CLMFieldAccess (method, _) obj) = Just (method, obj)

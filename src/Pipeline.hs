@@ -9,6 +9,8 @@ import CLM
 import Logs hiding (mkLogPayload)
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness)
 import qualified TypeCheck
+import Evidence
+import ClassNames (methodImplementationName, staticMethodImplementationName)
 
 import Control.Monad.Trans.State.Strict
 import Control.Monad
@@ -29,6 +31,7 @@ import Text.Pretty.Simple (pPrint, pShow)
 
 import Data.HashMap.Strict as Map
 import qualified Data.HashSet as Set
+import qualified ElabMetadata as EM
 -- | Compatibility name retained for pipeline callers. Pass IDs are validated
 -- against the central registry, so adding a pass without diagnostic metadata
 -- is visible immediately in tests and in the compiler itself.
@@ -81,13 +84,9 @@ afterparse (LetIn [(v, val)] bdy) =
     App (Function (mkLambda "" [v] bdy UNDEFINED)) [val]
 afterparse (LetIn ((v,val):rest) bdy) =
     App (Function (mkLambda "" [v] (afterparse (LetIn rest bdy)) UNDEFINED)) [val]
--- Law desugaring: law declarations become functions returning PropEq proof terms
--- Curry-Howard: propositions are types, proofs are programs
---   law name(params) = lhs === rhs
---     ==> function name(params) : PropEq(_, lhs, rhs) = Refl
---   law name(params) = P ==> lhs === rhs
---     ==> function name(params, __proof0: PropEq(_, P, True)) : PropEq(_, lhs, rhs) = Refl
-afterparse (Law lam lawBody) = desugarLaw lam lawBody
+-- Laws remain declarations. Checking records proposition/status metadata;
+-- declaration alone never fabricates proof evidence.
+afterparse law@(Law _ _) = law
 -- value declarations desugar to nullary functions
 afterparse (Value (Var nm tp _) val) = Function (mkLambda nm [] val tp)
 -- repr cast: just recurse into children, resolved in exprToCLM
@@ -95,37 +94,6 @@ afterparse (ReprCast e tp) = ReprCast (afterparse e) tp
 afterparse (SubtypeCoerce e fromTy toTy) = SubtypeCoerce (afterparse e) fromTy toTy
 afterparse (LevelConstrained cs e) = LevelConstrained cs (afterparse e)
 afterparse e = e
-
--- Desugar a law declaration into a function returning a PropEq proof term
-desugarLaw :: Lambda -> Expr -> Expr
-desugarLaw lam lawBody =
-    let (premises, conclusion) = collectImplies lawBody
-        (retLhs, retRhs) = case conclusion of
-            PropEq l r -> (l, r)
-            other      -> (other, Id "True")  -- bare expr treated as === True
-        proofParams = imap mkProofParam premises
-        returnType = App (Id "PropEq") [UNDEFINED, retLhs, retRhs]
-        allParams = params lam ++ proofParams
-    in Function (lam { params = allParams, body = Id "Refl", lamType = returnType })
-
--- Collect premises from nested Implies: P ==> Q ==> R  ->  ([P, Q], R)
-collectImplies :: Expr -> ([Expr], Expr)
-collectImplies (Implies premise rest) =
-    let (prems, concl) = collectImplies rest
-    in (premise : prems, concl)
-collectImplies e = ([], e)
-
--- Create a proof parameter from a premise expression
--- If premise is PropEq l r, proof type is PropEq(_, l, r)
--- If premise is a bare expression, proof type is PropEq(_, expr, True)
-mkProofParam :: Int -> Expr -> Var
-mkProofParam i premise =
-    let (lhs, rhs) = case premise of
-            PropEq l r -> (l, r)
-            other      -> (other, Id "True")
-        proofType = App (Id "PropEq") [UNDEFINED, lhs, rhs]
-    in Var ("__proof" ++ show i) proofType UNDEFINED
-
 
 --------------------------------------------------------------------------------
 -- PASS 0.5: Action block desugaring - converts ActionBlock to bind chains
@@ -234,7 +202,90 @@ buildEnvironmentM x@(e,si) = do
     s <- get
     let env = currentEnvironment s
     env' <- processBinding x env
-    put s{currentEnvironment = env'}
+    -- Preserve diagnostics and blocking state emitted while processing the
+    -- declaration; restoring the pre-call state here used to erase coherence
+    -- failures even though their error text had already been logged.
+    modify (\st -> st { currentEnvironment = env' })
+
+data ReprContractIssue
+    = ReprUnexpectedMember Name
+    | ReprParameterCount Name Int
+    | ReprParameterType Name Expr Expr
+    | ReprResultType Name Expr Expr
+    | ReprInvariantShape
+    deriving (Show, Eq)
+
+reprIssueCode :: ReprContractIssue -> String
+reprIssueCode ReprInvariantShape = "TLC-REPR-0005"
+reprIssueCode _ = "TLC-REPR-0004"
+
+renderReprContractIssue :: ReprContractIssue -> String
+renderReprContractIssue issue = case issue of
+    ReprUnexpectedMember member ->
+        "unexpected repr member '" ++ member ++ "'; expected only toRepr and fromRepr"
+    ReprParameterCount functionName actual ->
+        functionName ++ " must accept exactly one value parameter; found " ++ show actual
+    ReprParameterType functionName expected actual ->
+        functionName ++ " parameter must have type " ++ ppr expected
+            ++ "; found " ++ ppr actual
+    ReprResultType functionName expected actual ->
+        functionName ++ " must return " ++ ppr expected ++ "; found " ++ ppr actual
+    ReprInvariantShape ->
+        "repr invariant must be a function from the storage type to Bool"
+
+validateReprContract :: Expr -> Expr -> [Expr] -> Maybe Expr -> [ReprContractIssue]
+validateReprContract userType storageType members maybeInvariant =
+    unexpected ++ conversion "toRepr" userType storageType
+      ++ conversion "fromRepr" storageType userType ++ invariantIssues
+  where
+    functions = [lam | Function lam <- members]
+    unexpected =
+      [ ReprUnexpectedMember (lamName lam)
+      | lam <- functions
+      , lamName lam `Prelude.notElem` ["toRepr", "fromRepr"]
+      ]
+    conversion functionName expectedParameter expectedResult =
+      case [lam | lam <- functions, lamName lam == functionName] of
+        [] -> [] -- Missing required members have their own admission diagnostic.
+        lam:_ -> parameterIssues functionName expectedParameter lam
+          ++ resultIssues functionName expectedResult lam
+    parameterIssues functionName expected lam = case params lam of
+      [Var _ actual _]
+        | reprTypeEquivalent expected actual -> []
+        | otherwise -> [ReprParameterType functionName expected actual]
+      actual -> [ReprParameterCount functionName (Prelude.length actual)]
+    resultIssues functionName expected lam
+      | reprTypeEquivalent expected (lamType lam) = []
+      | otherwise = [ReprResultType functionName expected (lamType lam)]
+    invariantIssues = case maybeInvariant of
+      Nothing -> []
+      Just (Function invariantLam) ->
+        let parameterValid = case params invariantLam of
+              [Var _ actual _] -> reprTypeEquivalent storageType actual
+              _ -> False
+            resultValid = reprTypeEquivalent (Id "Bool") (lamType invariantLam)
+        in [ReprInvariantShape | not (parameterValid && resultValid)]
+      Just _ -> [ReprInvariantShape]
+
+reprTypeEquivalent :: Expr -> Expr -> Bool
+reprTypeEquivalent left right = strip left == strip right
+  where
+    strip (Typed _ ty) = strip ty
+    strip (LevelConstrained _ ty) = strip ty
+    strip ty = ty
+
+mkReprLogPayload :: String -> SourceInfo -> String -> String -> LogPayload
+mkReprLogPayload code origin title body = mkDiagnostic code stageEnvironment
+  SeverityError StaticDiagnostic origin title body
+
+specializeReprConversion :: Name -> Name -> Lambda -> Lambda
+specializeReprConversion surfaceName conversionKey conversion = conversion
+    { lamName = conversionKey
+    , body = traverseExpr renameSelf (body conversion)
+    }
+  where
+    renameSelf (Id name') | name' == surfaceName = Id conversionKey
+    renameSelf expression = expression
 
 processBinding :: (Expr, SourceInfo) -> Environment -> IntState Environment
 -- function definition
@@ -350,7 +401,8 @@ processBinding (ClassDecl lam cinfo, si) env = do
             , cmFieldIndices  = fieldIndices
             , cmModifier      = classModifier cinfo
             , cmChildren      = []
-            , cmImplements    = [n | Id n <- classImplements cinfo]
+            , cmImplements    = [n | implementation <- classImplements cinfo
+                                   , n <- implementationName implementation]
             , cmSuperArgs     = superArgs
             , cmExtern        = classExtern cinfo
             , cmTag           = tag
@@ -385,8 +437,20 @@ processBinding (ClassDecl lam cinfo, si) env = do
                     (Id (lamName lam)))
     let env4 = env3 { constructors = Map.insert (lamName lam) (consLam, tag) (constructors env3) }
 
-    -- 10. Register type
-    let env5 = env4 { types = Map.insert (lamName lam) (ClassDecl lam cinfo) (types env4) }
+    -- 10. Register the type and compiler-owned method functions. Keeping method
+    -- implementations in the ordinary representation maps lets type checking
+    -- retain their typed Stage-R bodies just like top-level functions.
+    let compilerMethod (methodName, methodLam) =
+            let compilerName = if isStatic methodName
+                    then staticMethodImplementationName (lamName lam) methodName
+                    else methodImplementationName (lamName lam) methodName
+            in (compilerName, methodLam { lamName = compilerName })
+    let envWithMethods = Prelude.foldl
+            (\e (compilerName, methodLam) -> addLambda compilerName methodLam e)
+            env4 (Prelude.map compilerMethod ownMethods)
+    let env5 = envWithMethods
+            { types = Map.insert (lamName lam) (ClassDecl lam cinfo)
+                (types envWithMethods) }
 
     -- 11. Generate algebra instances from implements clause
     env6 <- foldM (generateClassAlgebraInstance (lamName lam) ownMethods si) env5 (cmImplements cm)
@@ -396,6 +460,10 @@ processBinding (ClassDecl lam cinfo, si) env = do
         ++ ", methods=" ++ show (Map.size mergedMethods) ++ ")"
 
     pure env6
+  where
+    implementationName (Id name') = [name']
+    implementationName (App (Id name') _) = [name']
+    implementationName _ = []
 
 -- so, structures (typeclasses) are very interesting.
 -- what we do here is extract all the functions inside the typeclass
@@ -440,7 +508,10 @@ processBinding ( st@(Structure lam sinfo), si) env = do
 
     -- Register inheritance (with optional tags from NamedRef)
     let parentEntries = [(n, extractNamedRefTag ext) | ext <- structExtends sinfo, let n = extractStructRefName ext, n /= ""]
-    let env0 = registerInheritance (lamName lam') parentEntries env
+    let env0a = registerInheritance (lamName lam') parentEntries env
+    let env0 = case body lam' of
+            DeclBlock members -> Prelude.foldl (registerLaw (lamName lam')) env0a members
+            _ -> env0a
 
     -- Validate requires
     validateRequires env0 (structRequires sinfo) si
@@ -473,19 +544,52 @@ processBinding ( st@(Structure lam sinfo), si) env = do
             return env1'
           fixStr env1 (Law _ _) = pure env1  -- skip law declarations
           fixStr env1 _ = pure env1
+          registerLaw owner env1 (Law lawLam proposition) =
+            let source = lamSrcInfo lawLam
+                stableId = EM.mkSemanticId EM.DeclarationIdentity Nothing source
+                    (owner ++ ".law." ++ lamName lawLam) 0
+                decl = LawDecl stableId owner lawLam proposition
+                    ValidationUnchecked [] source
+            in addLawDecl decl env1
+          registerLaw _ env1 _ = env1
     
 
--- instance declaration processing
--- instance Eq(Nat) = { function (==)(x:Nat,y:Nat):Bool = eq(x,y) }
-processBinding (Instance structName mTag typeArgs impls reqs, si) env = do
+-- Instance heads are registered before their methods. This preserves every
+-- candidate for deterministic coherence checking instead of silently letting
+-- a HashMap insertion choose the winner.
+processBinding (Instance structName mTag typeArgs impls reqs, si) env0
+  | conflicts@(_ : _) <- instanceConflicts = do
+      let headText = evidenceHeadText candidateEvidence
+          origins = intercalate ", " (Prelude.map (show . evidenceSource) conflicts)
+      logError (mkLogPayload si
+          ("ambiguous overlapping evidence for " ++ headText
+              ++ maybe "" (" as " ++) mTag ++ "; previous declaration(s): "
+              ++ origins ++ "\n"))
+      modify (\s -> s { compilationBlocked = Just
+          ("ambiguous overlapping evidence for " ++ headText) })
+      pure env0
+  | otherwise = do
+    let methodNames = case lookupType structName env0 of
+            Just (Structure structLam _) -> case body structLam of
+                DeclBlock members ->
+                    [lamName l | Function l <- members]
+                    ++ [name v | Value v _ <- members]
+                _ -> []
+            _ -> [lamName l | Function l <- impls]
+    let origin = if impls == [Derive] then DerivedEvidence else CanonicalEvidence
+    let stableId = EM.mkSemanticId EM.InstanceIdentity Nothing si
+            (mkEvidenceHeadKey structName typeArgs mTag) 0
+    let evidence = EvidenceDecl stableId structName mTag typeArgs methodNames reqs origin si
+    let env = addEvidenceDecl evidence env0
     -- Validate requires (basic structure existence check)
     validateRequires env reqs si
-    -- extract all type names from type args (e.g., [Id "Nat", Id "Bool"] -> ["Nat", "Bool"])
-    -- also handles parameterized types like List(a) -> "List"
+    -- Head names serve module/orphan diagnostics; structural keys serve
+    -- provider identity. List(a) and List(Int) must remain distinct providers.
     let extractTypeName (Id nm) = Just nm
         extractTypeName (App (Id nm) _) = Just nm
         extractTypeName _ = Nothing
     let typeNames = [nm | Just nm <- Prelude.map extractTypeName typeArgs]
+    let providerTypeNames = Prelude.map semanticTypeKey typeArgs
     -- T2.10: orphan-instance check. An instance for Structure(T1, T2, ...) is
     -- legal in the module declaring the Structure OR the module declaring one
     -- of the head type constructors. Otherwise it's an orphan. Emitted only
@@ -541,12 +645,13 @@ processBinding (Instance structName mTag typeArgs impls reqs, si) env = do
                                 ++ " has no derive block\n"))
                         pure env
                     deriveExprs -> do
+                        let selectedDeriveExprs = maybe deriveExprs id
+                              (deriveNullarySum structName typeNames deriveExprs env si)
                         -- Register each derive function as an instance lambda
-                        env' <- foldM (addInstanceFunc typeNames) env deriveExprs
+                        env' <- foldM (addInstanceFunc providerTypeNames) env selectedDeriveExprs
                         -- propagate to parent structures
-                        env'' <- propagateToParent env' structName typeNames deriveExprs si
-                        env''' <- composeMorphismInstances env'' structName typeNames si
-                        pure env'''
+                        env'' <- propagateToParent env' structName typeArgs selectedDeriveExprs si
+                        pure env''
                 _ -> do
                     logWarning (mkLogPayload si
                         ("derive instance: algebra " ++ structName
@@ -568,12 +673,12 @@ processBinding (Instance structName mTag typeArgs impls reqs, si) env = do
                                         ++ [name v | Value v _ <- exs]
                         let intrinsicImpls = [Function (mkLambda fn [] Intrinsic UNDEFINED) | fn <- noDefaultFuncs]
                         let env' = Prelude.foldl (\e fn ->
-                                addInstanceLambda fn typeNames mTag
+                                addInstanceLambda fn providerTypeNames mTag
                                     (mkLambda fn [] Intrinsic UNDEFINED) e
                                 ) env noDefaultFuncs
                         -- Propagate defaults for functions WITH default bodies (⊕, <>, /, recip, etc.)
-                        env'a <- propagateDefaultsWithTag typeNames mTag env' structName
-                        env'' <- propagateToParent env'a structName typeNames intrinsicImpls si
+                        env'a <- propagateDefaultsWithTag typeArgs mTag env' structName
+                        env'' <- propagateToParent env'a structName typeArgs intrinsicImpls si
                         pure env''
                     _ -> do
                         logWarning (mkLogPayload si
@@ -585,17 +690,42 @@ processBinding (Instance structName mTag typeArgs impls reqs, si) env = do
                     pure env
         _ -> do
             -- for each function in the instance, store a specialized lambda
-            env' <- foldM (addInstanceFunc typeNames) env impls
+            env' <- foldM (addInstanceFunc providerTypeNames) env impls
             -- validate minimal definition completeness (before default propagation)
-            validateMinimalDefinition structName typeNames mTag env' si
+            validateMinimalDefinition structName providerTypeNames mTag env' si
             -- propagate default methods from the structure itself
-            env'a <- propagateDefaults typeNames env' structName
+            env'a <- propagateDefaults typeArgs env' structName
             -- propagate instance functions to parent structures
-            env'' <- propagateToParent env'a structName typeNames impls si
-            -- auto-compose morphism instances (for 2-param morphisms)
-            env''' <- composeMorphismInstances env'' structName typeNames si
-            pure env'''
+            env'' <- propagateToParent env'a structName typeArgs impls si
+            pure env''
     where
+        candidateEvidence =
+            let methodNames = case lookupType structName env0 of
+                    Just (Structure structLam _) -> case body structLam of
+                        DeclBlock members ->
+                            [lamName l | Function l <- members]
+                            ++ [name v | Value v _ <- members]
+                        _ -> []
+                    _ -> [lamName l | Function l <- impls]
+                origin = if impls == [Derive] then DerivedEvidence else CanonicalEvidence
+                stableId = EM.mkSemanticId EM.InstanceIdentity Nothing si
+                    (mkEvidenceHeadKey structName typeArgs mTag) 0
+            in EvidenceDecl stableId structName mTag typeArgs methodNames reqs origin si
+        exactConflicts =
+            [ declaration
+            | declaration <- lookupEvidenceDecls structName typeArgs mTag env0
+            , case evidenceOrigin declaration of
+                TargetEvidence _ -> False
+                _ -> True
+            ]
+        overlapConflicts =
+            [ declaration
+            | declaration <- Prelude.concat (Map.elems (evidenceDecls env0))
+            , evidenceHeadsIncoherent candidateEvidence declaration
+            ]
+        instanceConflicts = Data.List.nubBy
+            (\left right -> evidenceDeclId left == evidenceDeclId right)
+            (exactConflicts ++ overlapConflicts)
         addInstanceFunc typeNms env1 (Function lam) = do
             let funcNm = lamName lam
             pure $ addInstanceLambda funcNm typeNms mTag lam env1
@@ -609,33 +739,78 @@ processBinding (Instance structName mTag typeArgs impls reqs, si) env = do
                         ++ ppr e ++ "\n"))
             pure env1
 
--- repr declaration: register toRepr/fromRepr as instance lambdas + store in reprMap
+-- repr declaration: validate and register explicit conversion evidence.
 processBinding (Repr userTypeExpr reprTypeExpr isDefault fns maybeInv, si) env = do
     let userTypeName = mkReprKey userTypeExpr
-    let reprTypeName = case reprTypeExpr of { Id nm -> nm; App (Id nm) _ -> nm; _ -> "unknown" }
+    let reprTypeName = mkReprKey reprTypeExpr
     let findFn fname = listToMaybe [lam | Function lam <- fns, lamName lam == fname]
     case (findFn "toRepr", findFn "fromRepr") of
         (Just toR, Just fromR) -> do
-            -- Create implicit-param wrapper lambdas so CLMIAP dispatch is triggered
-            let implParam = Var "a" (Implicit Type) UNDEFINED
-            let toRBody = CaseOf [] (Function toR) si
-            let toRWrapper = (mkLambda "toRepr" [implParam] (PatternMatches [toRBody]) (Function toR)) { lamSrcInfo = si }
-            let fromRBody = CaseOf [] (Function fromR) si
-            let fromRWrapper = (mkLambda "fromRepr" [implParam] (PatternMatches [fromRBody]) (Function fromR)) { lamSrcInfo = si }
-            -- Only add wrapper if no existing toRepr/fromRepr yet
-            let env1 = case lookupLambda "toRepr" env of
-                    Nothing -> addNamedLambda toRWrapper env
-                    Just _  -> env
-            let env2 = case lookupLambda "fromRepr" env1 of
-                    Nothing -> addNamedLambda fromRWrapper env1
-                    Just _  -> env1
-            -- Register as instance lambdas for type-directed dispatch
-            let env3 = addInstanceLambda "toRepr" [userTypeName] Nothing toR env2
-            let env4 = addInstanceLambda "fromRepr" [reprTypeName] Nothing fromR env3
-            -- Store in repr map
-            pure $ addRepr userTypeName reprTypeName isDefault toR fromR maybeInv env4
+            let existing = lookupRepr userTypeName env
+                duplicate = Prelude.any (\e -> reprStorageType e == reprTypeName) existing
+                defaultConflict = isDefault && Prelude.any reprIsDefault existing
+                contractIssues = validateReprContract userTypeExpr reprTypeExpr fns maybeInv
+            if not (Prelude.null contractIssues)
+              then do
+                forM_ contractIssues $ \issue -> logError (mkReprLogPayload
+                    (reprIssueCode issue) si "invalid representation contract"
+                    (renderReprContractIssue issue ++ "\n"))
+                modify (\s -> s { compilationBlocked = Just
+                    ("invalid representation contract for " ++ userTypeName) })
+                pure env
+              else if duplicate || defaultConflict
+              then do
+                let reason = if duplicate
+                        then "duplicate representation evidence"
+                        else "multiple default representations"
+                    code = if duplicate then "TLC-REPR-0002" else "TLC-REPR-0003"
+                logError (mkReprLogPayload code si reason
+                    (reason ++ " for " ++ userTypeName
+                        ++ " as " ++ reprTypeName ++ "\n"))
+                modify (\s -> s { compilationBlocked = Just
+                    (reason ++ " for " ++ userTypeName) })
+                pure env
+              else do
+                -- Compatibility wrappers remain available to the interpreter;
+                -- compiled lowering selects the exact evidence key directly.
+                let toKey = reprConversionKey ReprToStorage userTypeName reprTypeName
+                    fromKey = reprConversionKey ReprFromStorage userTypeName reprTypeName
+                    toUnique = specializeReprConversion "toRepr" toKey toR
+                    fromUnique = specializeReprConversion "fromRepr" fromKey fromR
+                    implParam = Var "a" (Implicit Type) UNDEFINED
+                    toRBody = CaseOf [] (Function toR) si
+                    toRWrapper = (mkLambda "toRepr" [implParam]
+                        (PatternMatches [toRBody]) (Function toR)) { lamSrcInfo = si }
+                    fromRBody = CaseOf [] (Function fromR) si
+                    fromRWrapper = (mkLambda "fromRepr" [implParam]
+                        (PatternMatches [fromRBody]) (Function fromR)) { lamSrcInfo = si }
+                    env1 = case lookupLambda "toRepr" env of
+                        Nothing -> addNamedLambda toRWrapper env
+                        Just _  -> env
+                    env2 = case lookupLambda "fromRepr" env1 of
+                        Nothing -> addNamedLambda fromRWrapper env1
+                        Just _  -> env1
+                    env3 = addInstanceLambda "__repr_to"
+                        [userTypeName, reprTypeName] Nothing toUnique env2
+                    env4 = addInstanceLambda "__repr_from"
+                        [userTypeName, reprTypeName] Nothing fromUnique env3
+                    env5 = if isDefault
+                              || isNothing (lookupInstanceLambda "toRepr"
+                                  [userTypeName] Nothing env4)
+                        then addInstanceLambda "toRepr" [userTypeName] Nothing toR env4
+                        else env4
+                    env6 = if isNothing (lookupInstanceLambda "fromRepr"
+                                  [reprTypeName] Nothing env5)
+                        then addInstanceLambda "fromRepr" [reprTypeName] Nothing fromR env5
+                        else env5
+                pure $ addRepr userTypeName reprTypeName isDefault
+                    toUnique fromUnique maybeInv env6
         _ -> do
-            logError (mkLogPayload si "repr declaration must define both toRepr and fromRepr\n")
+            logError (mkReprLogPayload "TLC-REPR-0001" si
+                "incomplete representation contract"
+                "repr declaration must define both toRepr and fromRepr\n")
+            modify (\s -> s { compilationBlocked = Just
+                ("incomplete representation contract for " ++ userTypeName) })
             pure env
 
 -- primitive type declaration
@@ -713,23 +888,124 @@ processBinding (ex, si) env = do
     logWarning lpl
     return env
 
+-- | Nullary sums have a complete finite derive that needs neither runtime
+-- reflection nor recursive field evidence. Keeping this specialization in the
+-- checked derive path also makes the generated cases visible to coverage and
+-- backend lowering.
+deriveNullarySum :: Name -> [Name] -> [Expr] -> Environment -> SourceInfo
+                 -> Maybe [Expr]
+deriveNullarySum structureName [typeName] deriveExprs env si = do
+    SumType typeLam <- lookupType typeName env
+    Constructors constructors <- pure (body typeLam)
+    if Prelude.null constructors || Prelude.any (not . Prelude.null . params) constructors
+      then Nothing
+      else case structureName of
+        "Eq" -> Just
+          [ Function (enumEquality methodName typeName constructors
+              (methodName == "==") si)
+          | Function method <- deriveExprs
+          , let methodName = lamName method
+          , methodName `Prelude.elem` ["==", "!=", "≠"]
+          ]
+        "Show" -> Just
+          [Function (enumShow typeName constructors si)]
+        _ -> Nothing
+deriveNullarySum _ _ _ _ _ = Nothing
+
+enumEquality :: Name -> Name -> [Lambda] -> Bool -> SourceInfo -> Lambda
+enumEquality methodName typeName constructors equalOnMatch si =
+    let x = Var "x" (Id typeName) UNDEFINED
+        y = Var "y" (Id typeName) UNDEFINED
+        sameResult = Id (if equalOnMatch then "True" else "False")
+        otherResult = Id (if equalOnMatch then "False" else "True")
+        sameCases =
+          [ CaseOf
+              [ x { val = Id (lamName constructor) }
+              , y { val = Id (lamName constructor) }
+              ]
+              sameResult si
+          | constructor <- constructors
+          ]
+        generated = (mkLambda methodName [x, y]
+          (PatternMatches (sameCases ++ [CaseOf [] otherResult si])) (Id "Bool"))
+          { lamSrcInfo = si }
+    in generated
+
+enumShow :: Name -> [Lambda] -> SourceInfo -> Lambda
+enumShow typeName constructors si =
+    let item = Var "item" (Id typeName) UNDEFINED
+        cases =
+          [ CaseOf [item { val = Id (lamName constructor) }]
+              (Lit (LString (lamName constructor))) si
+          | constructor <- constructors
+          ]
+        generated = (mkLambda "show" [item] (PatternMatches cases) (Id "String"))
+          { lamSrcInfo = si }
+    in generated
+
 -- | Process a declaration inside a target block.
 -- Instances and handlers are stored in target-qualified maps (not in the main env).
 -- Other declarations inside target blocks are silently ignored.
 processTargetDecl :: Name -> SourceInfo -> Environment -> Expr -> IntState Environment
-processTargetDecl targetName si env (Instance structName _mTag typeArgs impls _reqs) = do
+processTargetDecl targetName si env (Instance structName mTag typeArgs impls reqs) = do
     let extractTypeName (Id nm) = Just nm
         extractTypeName (App (Id nm) _) = Just nm
         extractTypeName _ = Nothing
-    let typeNames = [nm | Just nm <- Prelude.map extractTypeName typeArgs]
-    if Prelude.null typeNames
+    let headTypeNames = [nm | Just nm <- Prelude.map extractTypeName typeArgs]
+    let typeNames = Prelude.map semanticTypeKey typeArgs
+    let methodNames = [lamName lam | Function lam <- impls]
+            ++ [name value | Value value _ <- impls]
+    let stableId = EM.mkSemanticId EM.InstanceIdentity Nothing si
+            (targetName ++ ":" ++ mkEvidenceHeadKey structName typeArgs mTag) 0
+    let targetEvidence = EvidenceDecl stableId structName mTag typeArgs methodNames
+            reqs (TargetEvidence targetName) si
+    let targetConflicts =
+            [ declaration
+            | declaration <- Prelude.concat (Map.elems (evidenceDecls env))
+            , evidenceDeclId declaration /= evidenceDeclId targetEvidence
+            , evidenceOrigin declaration == TargetEvidence targetName
+            , evidenceHeadsIncoherent targetEvidence declaration
+                || (evidenceStructure declaration == structName
+                  && evidenceTag declaration == mTag
+                  && evidenceTypeArgs declaration == typeArgs)
+            ]
+    if Prelude.null headTypeNames
     then do
         logWarning (mkLogPayload si
             ("Target " ++ targetName ++ ": instance has no valid type argument: " ++ structName ++ "\n"))
         pure env
-    else do
-        -- Store each function/value in the target-qualified instance map
-        foldM (addTargetInstanceFunc targetName structName typeNames si) env impls
+    else if not (Prelude.null targetConflicts)
+    then do
+        logError (mkLogPayload si
+            ("ambiguous target evidence for " ++ targetName ++ ": "
+              ++ evidenceHeadText targetEvidence ++ "\n"))
+        modify (\state -> state { compilationBlocked = Just
+            ("ambiguous target evidence for " ++ evidenceHeadText targetEvidence) })
+        pure env
+    else case resolveEvidence structName typeArgs mTag env of
+        EvidenceMissing -> do
+            logError (mkLogPayload si
+                ("target evidence does not refine a canonical declaration: "
+                  ++ evidenceHeadText targetEvidence ++ "\n"))
+            modify (\state -> state { compilationBlocked = Just
+                ("target evidence without canonical declaration: "
+                  ++ evidenceHeadText targetEvidence) })
+            pure env
+        EvidenceAmbiguous candidates -> do
+            logError (mkLogPayload si
+                ("target evidence has an ambiguous canonical declaration: "
+                  ++ evidenceHeadText targetEvidence ++ "; candidates: "
+                  ++ intercalate ", "
+                    (Prelude.map (evidenceHeadText . matchedEvidence) candidates)
+                  ++ "\n"))
+            modify (\state -> state { compilationBlocked = Just
+                ("ambiguous canonical evidence for target refinement: "
+                  ++ evidenceHeadText targetEvidence) })
+            pure env
+        EvidenceResolved _ -> do
+            let envWithEvidence = addEvidenceDecl targetEvidence env
+            foldM (addTargetInstanceFunc targetName structName typeNames mTag si)
+                envWithEvidence impls
 processTargetDecl targetName _si env (HandlerDecl handlerName effectName _isDefault hParams impls) = do
     pure $ addTargetHandler targetName handlerName (effectName, hParams, impls) env
 processTargetDecl targetName _si env (ExternFunc funcName funcParams retType spec) = do
@@ -740,13 +1016,14 @@ processTargetDecl targetName si env expr = do
     pure env
 
 -- | Add a function/value from a target block instance to target-qualified storage.
-addTargetInstanceFunc :: Name -> Name -> [Name] -> SourceInfo -> Environment -> Expr -> IntState Environment
-addTargetInstanceFunc targetName _structName typeNames _si env (Function lam) =
-    pure $ addTargetInstance targetName (lamName lam) typeNames Nothing lam env
-addTargetInstanceFunc targetName _structName typeNames _si env (Value v ex) =
+addTargetInstanceFunc :: Name -> Name -> [Name] -> Maybe Name -> SourceInfo
+                      -> Environment -> Expr -> IntState Environment
+addTargetInstanceFunc targetName _structName typeNames mTag _si env (Function lam) =
+    pure $ addTargetInstance targetName (lamName lam) typeNames mTag lam env
+addTargetInstanceFunc targetName _structName typeNames mTag _si env (Value v ex) =
     let lam = mkLambda (name v) [] ex (typ v)
-    in pure $ addTargetInstance targetName (name v) typeNames Nothing lam env
-addTargetInstanceFunc targetName _structName _typeNames si env expr = do
+    in pure $ addTargetInstance targetName (name v) typeNames mTag lam env
+addTargetInstanceFunc targetName _structName _typeNames _mTag si env expr = do
     logWarning (mkLogPayload si
         ("Target " ++ targetName ++ ": invalid expression inside instance, expected function: " ++ ppr expr ++ "\n"))
     pure env
@@ -767,15 +1044,35 @@ generateClassAlgebraInstance className ownMethods si env algebraName = do
                                         , mn == fn]
             if not (Prelude.null matchedImpls)
             then do
+                let typeArgs = [Id className]
+                    stableId = EM.mkSemanticId EM.InstanceIdentity Nothing si
+                        (mkEvidenceHeadKey algebraName typeArgs Nothing) 0
+                    evidence = EvidenceDecl stableId algebraName Nothing typeArgs
+                        algebraFuncNames [] CanonicalEvidence si
+                    conflicts =
+                        [ declaration
+                        | declaration <- Prelude.concat (Map.elems (evidenceDecls env))
+                        , evidenceHeadsIncoherent evidence declaration
+                        , evidenceDeclId evidence /= evidenceDeclId declaration
+                        ]
+                unless (Prelude.null conflicts) $ do
+                    logError (mkLogPayload si
+                        ("ambiguous class evidence for " ++ algebraName ++ "("
+                            ++ className ++ ")\n"))
+                    modify (\s -> s { compilationBlocked = Just
+                        ("ambiguous class evidence for " ++ algebraName
+                            ++ "(" ++ className ++ ")") })
                 -- Register each matched method as an instance lambda
-                let env' = Prelude.foldl (\e (fn, l) ->
+                let envWithEvidence = if Prelude.null conflicts
+                        then addEvidenceDecl evidence env
+                        else env
+                    env' = Prelude.foldl (\e (fn, l) ->
                         addInstanceLambda fn [className] Nothing l e
-                        ) env matchedImpls
+                        ) envWithEvidence matchedImpls
                 -- Propagate to parent structures and compose morphisms
                 let implExprs = [Function l | (_, l) <- matchedImpls]
-                env'' <- propagateToParent env' algebraName [className] implExprs si
-                env''' <- composeMorphismInstances env'' algebraName [className] si
-                pure env'''
+                env'' <- propagateToParent env' algebraName [Id className] implExprs si
+                pure env''
             else case structDerive structInfo of
                 [] -> do
                     logWarning (mkLogPayload si
@@ -788,9 +1085,8 @@ generateClassAlgebraInstance className ownMethods si env algebraName = do
                             Function l -> addInstanceLambda (lamName l) [className] Nothing l e
                             _ -> e
                             ) env deriveExprs
-                    env'' <- propagateToParent env' algebraName [className] deriveExprs si
-                    env''' <- composeMorphismInstances env'' algebraName [className] si
-                    pure env'''
+                    env'' <- propagateToParent env' algebraName [Id className] deriveExprs si
+                    pure env''
         _ -> do
             logWarning (mkLogPayload si
                 ("class " ++ className ++ " implements " ++ algebraName
@@ -860,8 +1156,8 @@ resolveExtends env lam extends si = do
     notOverridden _ _                     = True
 
 -- When instance Child(T) is declared, also register functions for parent structures
-propagateToParent :: Environment -> Name -> [Name] -> [Expr] -> SourceInfo -> IntState Environment
-propagateToParent env structName typeNames impls si = do
+propagateToParent :: Environment -> Name -> [Expr] -> [Expr] -> SourceInfo -> IntState Environment
+propagateToParent env structName typeArgs impls si = do
     let allParentsWithTags = getAllParentsWithTags structName env
     -- filter out the structure itself from parents list
     let parents = Prelude.filter ((/= structName) . fst) allParentsWithTags
@@ -870,11 +1166,12 @@ propagateToParent env structName typeNames impls si = do
         -- For each parent (with tag), for each impl function, check if function belongs to parent
         env' <- foldM (propagateOne impls) env parents
         -- Step 4: Propagate default methods from parent structures
-        env'' <- foldM (propagateDefaultsTagged typeNames) env' parents
+        env'' <- foldM (propagateDefaultsTagged typeArgs) env' parents
         -- Step 3: Validate parent instances are complete
         mapM_ (\(pn, _) -> validateParentInstance env'' typeNames pn si) parents
         pure env''
   where
+    typeNames = Prelude.map semanticTypeKey typeArgs
     propagateOne impls' env1 (parentName, parentTag) = do
         -- Look up the parent structure to find its function names
         case lookupType parentName env1 of
@@ -892,19 +1189,21 @@ propagateToParent env structName typeNames impls si = do
       | otherwise = pure env1
     addIfParent _ _ env1 _ = pure env1
     -- Propagate defaults with tag awareness
-    propagateDefaultsTagged tns env1 (parentName, parentTag) = do
-        propagateDefaultsWithTag tns parentTag env1 parentName
+    propagateDefaultsTagged args env1 (parentName, parentTag) = do
+        propagateDefaultsWithTag args parentTag env1 parentName
 
 -- Propagate default methods from parent structure definitions to instances.
 -- Uses fixpoint resolution: only propagate a default if all the algebra functions
 -- it references are already resolved (provided by instance or by a previously resolved default).
 -- This prevents infinite recursion from mutual defaults (e.g. == and != both defaulting to each other).
-propagateDefaults :: [Name] -> Environment -> Name -> IntState Environment
-propagateDefaults typeNames env1 parentName = propagateDefaultsWithTag typeNames Nothing env1 parentName
+propagateDefaults :: [Expr] -> Environment -> Name -> IntState Environment
+propagateDefaults typeArgs env1 parentName =
+    propagateDefaultsWithTag typeArgs Nothing env1 parentName
 
 -- Tag-aware version: when parent has a tag (e.g., Monoid as Additive), use it in instance keys
-propagateDefaultsWithTag :: [Name] -> Maybe Name -> Environment -> Name -> IntState Environment
-propagateDefaultsWithTag typeNames mTag env1 parentName = do
+propagateDefaultsWithTag :: [Expr] -> Maybe Name -> Environment -> Name -> IntState Environment
+propagateDefaultsWithTag typeArgs mTag env1 parentName = do
+    let typeNames = Prelude.map semanticTypeKey typeArgs
     case lookupType parentName env1 of
         Just (Structure parentLam _) -> case body parentLam of
             DeclBlock exs -> do
@@ -914,7 +1213,7 @@ propagateDefaultsWithTag typeNames mTag env1 parentName = do
                 let implicitParams = Prelude.filter isImplicitVar (params parentLam)
                     typeSubst = Map.fromList $ Prelude.zip
                         (Prelude.map name implicitParams)
-                        (Prelude.map Id typeNames)
+                        typeArgs
                 let allFuncs = [(lamName l, l) | Function l <- exs]
                         ++ [(name v, mkLambda (name v) [] ex (typ v)) | Value v ex <- exs]
                 let allFuncNames = Set.fromList [n | (n, _) <- allFuncs]
@@ -1106,55 +1405,6 @@ validateMinimalDefinition structName typeNames mTag env si = do
                         ++ "consider providing at least one of: " ++ intercalate ", " tightCycle ++ "\n")
             _ -> pure ()
         _ -> pure ()
-
--- Automated morphism composition: when instance M(A, B) is registered,
--- look for existing M(X, A) to derive M(X, B) and M(B, Y) to derive M(A, Y)
-composeMorphismInstances :: Environment -> Name -> [Name] -> SourceInfo -> IntState Environment
-composeMorphismInstances env structName typeNames si = do
-    -- Only for 2-param morphisms
-    case lookupType structName env of
-        Just (Structure _ sinfo) | structKind sinfo == SMorphism && Prelude.length typeNames == 2 -> do
-            let [tA, tB] = typeNames
-            -- Find all function names in this morphism
-            case lookupType structName env of
-                Just (Structure structLam _) -> case body structLam of
-                    DeclBlock exs -> do
-                        let funcNames = [lamName l | Function l <- exs]
-                        env' <- foldM (composeForFunc tA tB funcNames) env funcNames
-                        pure env'
-                    _ -> pure env
-                _ -> pure env
-        _ -> pure env
-  where
-    composeForFunc tA tB allFuncNames env1 funcNm = do
-        let existing = findMorphismInstances funcNm env1
-        -- For each existing M(X, A), derive M(X, B) via X->A->B
-        env2 <- foldM (composeXAB funcNm tA tB) env1
-            [(x, a) | (x, a) <- existing, a == tA, x /= tB]  -- M(X, A) exists, derive M(X, B)
-        -- For each existing M(B, Y), derive M(A, Y) via A->B->Y
-        env3 <- foldM (composeABY funcNm tA tB) env2
-            [(b, y) | (b, y) <- existing, b == tB, y /= tA]  -- M(B, Y) exists, derive M(A, Y)
-        pure env3
-    -- Compose M(X, B) from M(X, A) + M(A, B)
-    composeXAB funcNm tA tB env1 (tX, _) =
-        -- Check no direct instance exists already and no self-loop
-        case lookupInstanceLambda funcNm [tX, tB] Nothing env1 of
-            Just _ -> pure env1  -- direct instance exists, prefer it
-            Nothing | tX == tB -> pure env1  -- avoid identity loops
-            Nothing ->
-                -- Generate: function f(x:X) : B = f_AB(f_XA(x))
-                let composedLam = mkLambda funcNm [Var "__x" (Id tX) UNDEFINED]
-                        (App (Id funcNm) [App (Id funcNm) [Id "__x"]]) (Id tB)
-                in pure $ addInstanceLambda funcNm [tX, tB] Nothing composedLam env1
-    -- Compose M(A, Y) from M(A, B) + M(B, Y)
-    composeABY funcNm tA tB env1 (_, tY) =
-        case lookupInstanceLambda funcNm [tA, tY] Nothing env1 of
-            Just _ -> pure env1
-            Nothing | tA == tY -> pure env1
-            Nothing ->
-                let composedLam = mkLambda funcNm [Var "__x" (Id tA) UNDEFINED]
-                        (App (Id funcNm) [App (Id funcNm) [Id "__x"]]) (Id tY)
-                in pure $ addInstanceLambda funcNm [tA, tY] Nothing composedLam env1
 
 -- Validate that a parent instance has all required functions
 validateParentInstance :: Environment -> [Name] -> Name -> SourceInfo -> IntState ()
@@ -1637,16 +1887,16 @@ exprToCLM' _ _ (Lit l) = CLMLIT l
 exprToCLM' _ _ (U l) = CLMU l
 -- ReprCast: resolve direction based on repr map
 exprToCLM' env scope (ReprCast e tp) =
-    let reprKey = mkReprKey tp
-        simpleName = case tp of { Id nm -> nm; App (Id nm) _ -> nm; _ -> "" }
+    let sourceTy = case e of
+            Typed _ ty -> ty
+            _ -> UNDEFINED
         clmE = exprToCLM' env scope e
-    in if Map.member reprKey (reprMap env)
-       then CLMIAP (CLMID "fromRepr") [clmE]
-       else if isReprTarget reprKey env || isReprTarget simpleName env
-            then CLMIAP (CLMID "toRepr") [clmE]
-            else if Map.member simpleName (reprMap env)
-                 then CLMIAP (CLMID "fromRepr") [clmE]
-                 else CLMERR ("[CLM] no repr found for cast to " ++ show tp) SourceInteractive
+    in case resolveReprCast sourceTy tp env of
+        Right (ReprToStorage, evidence) ->
+            CLMAPP (CLMID (reprToStorageKey evidence)) [clmE]
+        Right (ReprFromStorage, evidence) ->
+            CLMAPP (CLMID (reprFromStorageKey evidence)) [clmE]
+        Left message -> CLMERR ("[CLM] " ++ message) SourceInteractive
 exprToCLM' env scope (SubtypeCoerce e _ _) = exprToCLM' env scope e
 exprToCLM' env scope (LevelConstrained _ e) = exprToCLM' env scope e
 -- Phase 3.1: Preserve concrete types through CLM conversion using CLMTYPED.

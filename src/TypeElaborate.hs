@@ -51,10 +51,14 @@ typeElaboratePass = do
         -- Synthesize elaborated views from raw lambdas
         synthTop  = Map.map (elaborateLambda env) (topLambdas env)
         synthInst = Map.map (elaborateLambda env) (instanceLambdas env)
-        -- TC-produced elaboration wins (left-biased union)
+        -- TC-produced elaboration remains authoritative, but it still passes
+        -- through this top-down walk so outer checking annotations reach
+        -- nested polymorphic calls.
+        checkedTop = Map.map (elaborateLambda env) (topLambdasElab env)
+        checkedInst = Map.map (elaborateLambda env) (instanceLambdasElab env)
         env' = env
-            { topLambdasElab = Map.union (topLambdasElab env) synthTop
-            , instanceLambdasElab = Map.union (instanceLambdasElab env) synthInst
+            { topLambdasElab = Map.union checkedTop synthTop
+            , instanceLambdasElab = Map.union checkedInst synthInst
             }
     modify (\s -> s { currentEnvironment = env' })
     verboseLog "  Pass 3.2: type elaboration complete"
@@ -95,9 +99,14 @@ buildElabEnv = Map.fromList . mapMaybe extract
 -- Never fails — returns the expression unwrapped if the type can't be determined.
 elaborateExpr :: Environment -> ElabEnv -> Maybe Expr -> Expr -> Expr
 elaborateExpr env elabEnv mExpected expr = case expr of
-    -- Already typed: elaborate inner but preserve outer type
+    -- Already typed: the annotation is also checking context for the inner
+    -- expression. This is required for return-directed evidence such as a
+    -- call returning an otherwise unconstrained type variable.
     Typed e t ->
-        let e' = elaborateExpr env elabEnv Nothing e
+        let innerExpected = case concreteType t of
+                Just expected -> Just expected
+                Nothing -> mExpected >>= concreteType
+            e' = elaborateExpr env elabEnv innerExpected e
         in Typed e' t
 
     -- Literals: known types (no need for expected type)

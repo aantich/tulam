@@ -8,6 +8,27 @@ tulam is a type-theory based functional language compiler/interpreter written in
 
 ## Documentation Authority
 
+### Mandatory surface-language approval gate
+
+**HARD RULE:** Do not adjust tulam's surface language in any way without the
+user's explicit approval of that specific change. Stop before editing code,
+grammar, normative language documents, examples, syntax highlighting, or tests
+that would establish the proposed behavior. Present the exact proposal,
+including programmer-visible examples and compatibility consequences, and wait
+for approval. General permission to continue a phase or implement a roadmap is
+not approval for an unlisted surface-language change, and silence is never
+approval.
+
+This gate includes lexical syntax, reserved or contextual words, grammar,
+operators and precedence, desugaring, declaration and expression forms,
+accepted/rejected-program rules, static semantics, type/effect/evidence and
+coherence rules, inference defaults, and any other programmer-visible language
+behavior. Implementing code and tests that conform exactly to an already
+approved rule in `doc/LanguageReference.md` is not a new surface-language
+adjustment. If the reference is ambiguous, incomplete, or appears to require a
+different rule, stop and obtain explicit approval rather than choosing a new
+surface contract.
+
 Before changing syntax, static semantics, compiler IR contracts, standard
 library abstractions, targets, editor support, or public website copy, read
 `doc/DesignIndex.md`. It defines the mandatory authority chain:
@@ -97,9 +118,11 @@ Any change to syntax, static semantics, elaboration, programmer-visible
 behavior, or a language feature must add several programs written in tulam.
 Haskell unit tests do not substitute for source-language acceptance tests.
 
-- Add at least two focused `.tl` programs for each nontrivial surface feature
-  family. Together they must cover ordinary use, composition with existing
-  features, edge cases, and higher-order/dependent use where relevant.
+- Add at least two independent focused `.tl` programs for every surface feature
+  ID, not merely every family. Together they must cover ordinary use,
+  composition with existing features, edge cases, and higher-order/dependent
+  use where relevant. Renamed or copied scenarios are one independent case and
+  must share an `independenceGroup` in the catalog.
 - Put phase-local runnable programs in `tests/programs/` and comprehensive
   catalog programs in `tests/conformance/programs/`; give each a `run_all` and
   execute it through LLVM native. Add other target rows only after that target
@@ -112,11 +135,17 @@ Haskell unit tests do not substitute for source-language acceptance tests.
 - Put well-typed programs blocked by a known implementation gap in
   `tests/programs/gaps/`; never describe those as negative language tests.
 - Register every feature and program in `tests/conformance/catalog.json`; the
-  catalog validator requires complete feature coverage and at least two
-  independent cases per family. Keep phase counts in
-  `tests/run_phase_programs.sh` and suite-level policy in `tests/manifest.json`.
-- A phase or surface feature is not complete until these source programs pass
-  the real parser, checker, elaborator, lowering pipeline, and LLVM native.
+  catalog validator requires at least two independent cases for every feature
+  and enforces phase gates. Before implementation, add a `plannedPhaseGates`
+  matrix whose positive cases already target LLVM with assertion counts and
+  whose negative cases expect rejection. Move it to `completedPhaseGates` only
+  after every positive case passes and every negative case rejects as pinned.
+  Keep phase counts in `tests/run_phase_programs.sh` and suite-level policy in
+  `tests/manifest.json`.
+- A phase or surface feature is not complete until positive programs pass the
+  real parser, checker, elaborator, lowering pipeline, and LLVM native, and all
+  normative invalid programs fail for the pinned reason. Haskell tests,
+  parser-only checks, and duplicated Tulam programs cannot satisfy this rule.
 
 ### Native correctness test
 ```bash

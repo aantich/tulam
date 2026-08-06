@@ -24,25 +24,28 @@ module Backend.LLVM.Native;
 
 target native {
 
-    instance AdditiveSemigroup(Int) = {
-        function (+)(x, y) = __add_i64(x, y)
+    instance Semigroup(Int) as Additive = {
+        function combine(x, y) = __add_i64(x, y);
+        function (<>)(x, y) = __add_i64(x, y);
+        function (⊕)(x, y) = __add_i64(x, y)
     };
 
-    instance AdditiveMonoid(Int) = {
-        value zero = 0
+    instance Monoid(Int) as Additive = {
+        value empty = 0
     };
 
-    instance AdditiveGroup(Int) = {
-        function negate(x) = __neg_i64(x);
-        function (-)(x, y) = __sub_i64(x, y)
+    instance Group(Int) as Additive = {
+        function inverse(x) = __neg_i64(x)
     };
 
-    instance MultiplicativeSemigroup(Int) = {
-        function (*)(x, y) = __mul_i64(x, y)
+    instance Semigroup(Int) as Multiplicative = {
+        function combine(x, y) = __mul_i64(x, y);
+        function (<>)(x, y) = __mul_i64(x, y);
+        function (⊕)(x, y) = __mul_i64(x, y)
     };
 
-    instance MultiplicativeMonoid(Int) = {
-        value one = 1
+    instance Monoid(Int) as Multiplicative = {
+        value empty = 1
     };
 
     instance EuclideanDomain(Int) = {
@@ -86,11 +89,6 @@ target native {
         function show(x) = __show_i64(x)
     };
 
-    instance Bounded(Int) = {
-        value minBound = __int_min_i64();
-        value maxBound = __int_max_i64()
-    };
-
     instance Enum(Int) = {
         function succ(x) = __add_i64(x, 1);
         function pred(x) = __sub_i64(x, 1);
@@ -102,7 +100,7 @@ target native {
         function hash(x) = x
     };
 
-    instance Group(Int) = {
+    instance AbelianGroup(Int) as Additive = {
         function combine(x, y) = __add_i64(x, y);
         value empty = 0;
         function inverse(x) = __neg_i64(x)
@@ -116,30 +114,32 @@ target native {
 
 target native {
 
-    instance AdditiveSemigroup(Float64) = {
-        function (+)(x, y) = __add_f64(x, y)
+    instance Semigroup(Float64) as Additive = {
+        function combine(x, y) = __add_f64(x, y);
+        function (<>)(x, y) = __add_f64(x, y);
+        function (⊕)(x, y) = __add_f64(x, y)
     };
 
-    instance AdditiveMonoid(Float64) = {
-        value zero = 0.0
+    instance Monoid(Float64) as Additive = {
+        value empty = 0.0
     };
 
-    instance AdditiveGroup(Float64) = {
-        function negate(x) = __neg_f64(x);
-        function (-)(x, y) = __sub_f64(x, y)
+    instance Group(Float64) as Additive = {
+        function inverse(x) = __neg_f64(x)
     };
 
-    instance MultiplicativeSemigroup(Float64) = {
-        function (*)(x, y) = __mul_f64(x, y)
+    instance Semigroup(Float64) as Multiplicative = {
+        function combine(x, y) = __mul_f64(x, y);
+        function (<>)(x, y) = __mul_f64(x, y);
+        function (⊕)(x, y) = __mul_f64(x, y)
     };
 
-    instance MultiplicativeMonoid(Float64) = {
-        value one = 1.0
+    instance Monoid(Float64) as Multiplicative = {
+        value empty = 1.0
     };
 
-    instance MultiplicativeGroup(Float64) = {
-        function recip(x) = __div_f64(1.0, x);
-        function (/)(x, y) = __div_f64(x, y)
+    instance Group(Float64) as Multiplicative = {
+        function inverse(x) = __div_f64(1.0, x)
     };
 
     /// Floating adds transcendental ops on top of Field.
@@ -183,7 +183,7 @@ target native {
         function show(x) = __show_f64(x)
     };
 
-    instance AbelianGroup(Float64) = {
+    instance AbelianGroup(Float64) as Additive = {
         function combine(x, y) = __add_f64(x, y);
         value empty = 0.0;
         function inverse(x) = __neg_f64(x)
@@ -197,30 +197,32 @@ target native {
 
 target native {
 
-    instance AdditiveSemigroup(Float32) = {
-        function (+)(x, y) = __add_f32(x, y)
+    instance Semigroup(Float32) as Additive = {
+        function combine(x, y) = __add_f32(x, y);
+        function (<>)(x, y) = __add_f32(x, y);
+        function (⊕)(x, y) = __add_f32(x, y)
     };
 
-    instance AdditiveMonoid(Float32) = {
-        value zero : Float32 = 0.0
+    instance Monoid(Float32) as Additive = {
+        value empty : Float32 = 0.0
     };
 
-    instance AdditiveGroup(Float32) = {
-        function negate(x) = __neg_f32(x);
-        function (-)(x, y) = __sub_f32(x, y)
+    instance Group(Float32) as Additive = {
+        function inverse(x) = __neg_f32(x)
     };
 
-    instance MultiplicativeSemigroup(Float32) = {
-        function (*)(x, y) = __mul_f32(x, y)
+    instance Semigroup(Float32) as Multiplicative = {
+        function combine(x, y) = __mul_f32(x, y);
+        function (<>)(x, y) = __mul_f32(x, y);
+        function (⊕)(x, y) = __mul_f32(x, y)
     };
 
-    instance MultiplicativeMonoid(Float32) = {
-        value one : Float32 = 1.0
+    instance Monoid(Float32) as Multiplicative = {
+        value empty : Float32 = 1.0
     };
 
-    instance MultiplicativeGroup(Float32) = {
-        function recip(x) = __div_f32(1.0, x);
-        function (/)(x, y) = __div_f32(x, y)
+    instance Group(Float32) as Multiplicative = {
+        function inverse(x) = __div_f32(1.0, x)
     };
 
     instance Floating(Float32) = {

@@ -54,12 +54,23 @@ the current parser still accepts it.
 ## Adding a feature
 
 1. Update `doc/LanguageReference.md` first.
-2. Add the feature to the catalog and associate it with at least one real `.tl`
-   case. Each feature family must retain at least two independent programs.
+2. Add the feature to the catalog and associate it with at least two independent
+   real `.tl` cases. Copied or renamed scenarios share an `independenceGroup`
+   and count once.
 3. Add positive execution, invalid rejection, and backend cases appropriate to
    the feature's semantics.
 4. Use `baseline: "xfail"` only for a named item in
    `doc/ImplementationPlan.md`, with an observed stage and diagnostic pattern.
 5. Run the default and `--require-complete` gates and inspect the JSON report.
+
+A completed phase must also be listed in `completedPhaseGates`, with multiple
+passing LLVM execution cases and multiple pinned rejection cases. Haskell tests
+do not substitute for either side of that gate.
+
+Before implementation begins, register the same matrix in
+`plannedPhaseGates`. Planned positive cases must already target LLVM and declare
+their assertion counts; planned negative cases must already expect rejection.
+This makes the completion boundary executable before compiler work can shift
+it.
 
 Do not change a normative expectation to preserve an implementation quirk.

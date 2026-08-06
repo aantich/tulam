@@ -25,7 +25,7 @@ NATIVE_BINARY = Path("/tmp/tulam_native")
 ANSI_RE = re.compile(r"\x1b\[[0-9;]*m")
 
 FATAL_PATTERNS = (
-    r"error\[TLC-(?:PARSE|ENV|SAFE|TYPE|ELAB|MONO|CLM|TARGET|BC|LLVM|TOOL|RUN|INTERNAL)-[0-9]{4}\]",
+    r"error\[TLC-[A-Z]+-[0-9]{4}\]",
     r"There were parsing errors",
     r"\[Parse\].*Error",
     r"Error loading .*parse error",
@@ -89,12 +89,17 @@ def load_catalog() -> dict[str, Any]:
 
 
 def validate_catalog(catalog: dict[str, Any]) -> None:
-    if catalog.get("schemaVersion") != 1:
-        raise ValueError("catalog schemaVersion must be 1")
+    if catalog.get("schemaVersion") != 2:
+        raise ValueError("catalog schemaVersion must be 2")
 
     families = {item["id"]: item for item in catalog["families"]}
     features = {item["id"]: item for item in catalog["features"]}
     cases = catalog["cases"]
+    cases_by_id = {case["id"]: case for case in cases}
+    coverage_policy = catalog.get("coveragePolicy", {})
+    minimum_independent = coverage_policy.get(
+        "minimumIndependentCasesPerFeature", 2
+    )
     case_ids = [case["id"] for case in cases]
     if len(case_ids) != len(set(case_ids)):
         raise ValueError("duplicate conformance case id")
@@ -121,12 +126,18 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
         for feature_id in case["features"]:
             if feature_id not in features:
                 raise ValueError(f"unknown feature {feature_id} in {case['id']}")
-            coverage[feature_id].add(case["id"])
+            coverage[feature_id].add(case.get("independenceGroup", case["id"]))
             family_cases[features[feature_id]["family"]].add(case["id"])
 
-    uncovered = [feature_id for feature_id, ids in coverage.items() if not ids]
-    if uncovered:
-        raise ValueError("uncovered features: " + ", ".join(uncovered))
+    undercovered = [
+        f"{feature_id} ({len(groups)}/{minimum_independent})"
+        for feature_id, groups in coverage.items()
+        if len(groups) < minimum_independent
+    ]
+    if undercovered:
+        raise ValueError(
+            "features lack independent Tulam programs: " + ", ".join(undercovered)
+        )
     for family_id, family in families.items():
         found = len(family_cases[family_id])
         required = family.get("minimumCases", 2)
@@ -134,6 +145,68 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
             raise ValueError(
                 f"family {family_id} has {found} cases; at least {required} required"
             )
+
+    for gate in catalog.get("completedPhaseGates", []):
+        phase = gate["phase"]
+        positive_ids = gate.get("positiveCases", [])
+        negative_ids = gate.get("negativeCases", [])
+        if len(set(positive_ids)) < 2 or len(set(negative_ids)) < 2:
+            raise ValueError(
+                f"completed phase {phase} needs multiple positive and negative programs"
+            )
+        for case_id in positive_ids:
+            case = cases_by_id.get(case_id)
+            if case is None:
+                raise ValueError(f"completed phase {phase} has unknown case {case_id}")
+            if (case["baseline"] != "pass" or case["expectation"] != "execute"
+                    or "llvm" not in case["targets"]):
+                raise ValueError(
+                    f"completed phase {phase} positive case {case_id} must pass LLVM execution"
+                )
+        for case_id in negative_ids:
+            case = cases_by_id.get(case_id)
+            if case is None:
+                raise ValueError(f"completed phase {phase} has unknown case {case_id}")
+            if case["baseline"] != "pass" or case["expectation"] != "reject":
+                raise ValueError(
+                    f"completed phase {phase} negative case {case_id} must pass rejection"
+                )
+
+    for gate in catalog.get("plannedPhaseGates", []):
+        phase = gate["phase"]
+        positive_ids = gate.get("positiveCases", [])
+        negative_ids = gate.get("negativeCases", [])
+        if len(set(positive_ids)) < 2 or len(set(negative_ids)) < 2:
+            raise ValueError(
+                f"planned phase {phase} needs multiple positive and negative programs"
+            )
+        for case_id in positive_ids:
+            case = cases_by_id.get(case_id)
+            if case is None:
+                raise ValueError(f"planned phase {phase} has unknown case {case_id}")
+            if (case["expectation"] != "execute" or "llvm" not in case["targets"]
+                    or "llvm" not in case.get("assertions", {})):
+                raise ValueError(
+                    f"planned phase {phase} positive case {case_id} must define LLVM execution"
+                )
+            if (case["baseline"] == "xfail"
+                    and case["knownGap"].get("phase") != phase):
+                raise ValueError(
+                    f"planned phase {phase} case {case_id} belongs to another gap phase"
+                )
+        for case_id in negative_ids:
+            case = cases_by_id.get(case_id)
+            if case is None:
+                raise ValueError(f"planned phase {phase} has unknown case {case_id}")
+            if case["expectation"] != "reject":
+                raise ValueError(
+                    f"planned phase {phase} negative case {case_id} must reject"
+                )
+            if (case["baseline"] == "xfail"
+                    and case["knownGap"].get("phase") != phase):
+                raise ValueError(
+                    f"planned phase {phase} case {case_id} belongs to another gap phase"
+                )
 
 
 def run_process(

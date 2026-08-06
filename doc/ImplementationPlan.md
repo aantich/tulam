@@ -17,9 +17,26 @@ The normative language is defined by:
 A phase is complete only when its acceptance gate passes. Existing code is a
 useful baseline, not a reason to weaken the specification.
 
+### 1.1 Mandatory surface-language approval gate
+
+No implementation phase authorizes an implicit surface-language change. Before
+adjusting syntax, desugaring, static semantics, accepted/rejected-program rules,
+inference or resolution defaults, or any other programmer-visible language
+behavior, stop and obtain the user's explicit approval of that specific change.
+The proposal must show the exact surface rule and examples plus compatibility
+consequences. Broad approval to proceed with this plan, silence, or an
+implementation convenience is not approval for an unlisted adjustment.
+
+Implementing the already approved `LanguageReference.md` contract does not
+require renewed approval. If that contract is ambiguous, incomplete,
+contradictory, or would need to change for an implementation, stop before
+editing the contract or establishing behavior and request explicit approval.
+Once approved, update the language reference and all dependent artifacts in the
+authority order defined by `DesignIndex.md`.
+
 ## 2. Verified Baseline
 
-Snapshot taken on 2026-08-04 from the current worktree.
+Snapshot taken on 2026-08-06 from the current worktree.
 
 ### 2.1 Working foundations
 
@@ -34,6 +51,12 @@ Snapshot taken on 2026-08-04 from the current worktree.
   constraints, and type elaboration have useful implementations.
 - Surface monomorphization and target-specific instance/handler maps support the
   existing libraries.
+- Compiled functions lower directly from closed typed Stage-R to CLM. Stable
+  call/evidence identities, explicit call intent, coercions, and n-ary
+  telescope layouts remain authoritative through the lowering boundary.
+- Instances are coherent typed evidence declarations. `requires`, named
+  evidence, first-class dictionaries/closures, law validation, and repr
+  selection all have explicit compiler representations and native tests.
 - Bytecode supports closures, mutable values, effects, and class operations at a
   useful baseline.
 - LLVM has a working CLM -> LIR -> LLVM pipeline, arithmetic, constructors,
@@ -42,17 +65,9 @@ Snapshot taken on 2026-08-04 from the current worktree.
 
 ### 2.2 Known semantic gaps
 
-- Stage-R is closed and mandatory for compiled functions, but direct calls
-  currently pass through a checked Surface-shaped compatibility adapter before
-  CLM lowering. Replacing that adapter with direct Stage-R -> CLM lowering is
-  architectural cleanup; it is not a semantic fallback and cannot admit an
-  unelaborated expression.
-- Stable binder, declaration, call, obligation, and witness identities exist,
-  but first-class evidence values, coherence, explicit evidence selection, and
-  higher-order evidence remain Phase 4 work.
-- Laws do not yet have the normative proposition-status and optimizer-trust
-  model. Repr mappings are not yet justified and selected through coherent
-  `Iso`/`Embed` evidence per target profile.
+- Target-refined evidence and repr selection use the current canonical provider
+  foundation, but profile-specific planning and fallback cannot be completed
+  until the abstract target graph is implemented in Phase 8.
 - Effects have useful rows and handlers, but not the normative deep-handler,
   scoped-resumption, and qualifier semantics.
 - Explicit `Lazy(a)`/`~expr` call-by-need is not implemented end to end.
@@ -74,11 +89,11 @@ baseline, or feature-completeness criterion unless explicitly reinstated.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 38 PASS, 26 expected XFAIL, 0 FAIL/XPASS across 64 rows | primary acceptance inventory: 100 surface features, 64 programs, front end + LLVM native |
-| `stack test` | 620/620 passing | includes source-level negative rejection, closed Stage-R, dependent substitution, controlled conversion, universe solving, coercions, telescope layout, existential/GADT checking, backend boundaries, diagnostic registry enforcement, and detailed successful-event rendering |
+| `tests/run_conformance.sh` | 64 PASS, 27 expected XFAIL, 0 FAIL/XPASS across 91 rows | primary acceptance inventory: 100 surface features, each with at least two independent Tulam cases; front end is 26 PASS/20 XFAIL and LLVM is 38 PASS/7 XFAIL |
+| `stack test` | 652/652 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, dependent substitution, controlled conversion, universe solving, coercions, telescope layout, existential/GADT checking, backend boundaries, diagnostic registry enforcement, and detailed successful-event rendering |
 | `tests/run_diagnostics.sh` | 20/20 passing | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, and explanations |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | eleven focused Phase 0-3 tulam programs; 79/79 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | seventeen focused Phase 0-4 Tulam programs; 123/123 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
 | `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive native timings |
@@ -111,10 +126,11 @@ another. Documentation and conformance tests advance with every phase.
 ### 3.1 Mandatory source-language acceptance
 
 Compiler-internal tests are necessary but cannot complete a programmer-visible
-feature. Every nontrivial syntax, typing, elaboration, or runtime feature must
-add at least two focused tulam source programs. Across those programs, the gate
-must cover ordinary use, composition, edge cases, and dependent or higher-order
-use where relevant.
+feature. Every syntax, typing, elaboration, or runtime feature ID must have at
+least two independent focused Tulam source programs. Across those programs, the
+gate must cover ordinary use, composition, edge cases, and dependent or
+higher-order use where relevant. Copied or renamed scenarios count once and
+share an `independenceGroup` in the catalog.
 
 `tests/conformance/catalog.json` is the primary feature inventory. Runnable
 programs expose `run_all` and execute on every backend claiming support.
@@ -127,14 +143,21 @@ until the case is promoted and the implementation status is updated.
 Phase-local positive and negative programs remain in `tests/programs/`, while
 the exhaustive programs live under `tests/conformance/`. Exact executable
 counts are registered in `tests/run_phase_programs.sh`, the conformance catalog,
-and `tests/manifest.json`.
+and `tests/manifest.json`. A future phase is first registered in
+`plannedPhaseGates`; every positive case must already name its LLVM execution
+and assertion count, and every negative case must expect rejection. A completed
+phase moves to `completedPhaseGates`: its positive cases must execute through
+LLVM native and its negative cases must reject for the pinned reason.
+Parser-only checks, Haskell tests, and duplicated source scenarios cannot
+complete a phase.
 
 ### 3.2 Intermission: complete surface acceptance baseline
 
 The Language Reference has an executable inventory of 100 feature IDs across 18
-families and 64 Tulam programs. The full run produces 64 rows: 38 currently
-satisfy the normative expectation and 26 are named gaps owned by Phases 4
-through 13. No expected failure weakens the normative rule: valid future
+families and 91 Tulam program/backend rows. Every feature has at least two
+independent source cases. Sixty-four rows currently satisfy the normative
+expectation and 27 are named gaps owned by Phases 5 through 13. No
+expected failure weakens the normative rule: valid future
 programs still expect execution, and removed or invalid forms still expect
 rejection.
 
@@ -242,9 +265,8 @@ super, handler, intrinsic, or evidence intent. The standard library has zero
 Stage-R invariant violations and zero residual metavariables. Semantic dispatch
 inside class methods follows the same resolved call path as top-level code.
 `P40_Phase1_ClosedElaboration.tl` and
-`P40B_Phase1_ClassMethodDispatch.tl` pass LLVM native. Direct Stage-R -> CLM
-lowering remains architectural cleanup tracked for early Phase 4, not a reopened
-Phase 1 semantic gap.
+`P40B_Phase1_ClassMethodDispatch.tl` pass LLVM native. Phase 4 subsequently
+completed direct Stage-R -> CLM lowering without reopening the Phase 1 contract.
 
 ### Goals
 
@@ -398,6 +420,24 @@ not become implemented merely by sharing the representation.
 
 ## 9. Phase 4: Evidence, Coherence, Laws, and Repr
 
+**Status: complete (re-audited 2026-08-06).** `requires` constraints elaborate to typed
+evidence binders and every resolved semantic call carries a stable witness.
+Instances have canonical declaration identities, exact multi-parameter heads,
+deterministic specificity and ambiguity rules, explicit named alternatives,
+and target overlays that cannot change the selected semantic head. Stage-R
+specialization retries concrete obligations without reconstructing dispatch
+from untyped syntax, and direct Stage-R -> CLM lowering preserves evidence,
+class, repr, and telescope intent.
+
+Laws are checked propositions with validation tracked independently for each
+law/evidence pair. Only proved or compiler-established facts are optimizer-safe
+by default; trusted facts require an explicit optimizer policy, while tested or
+unchecked declarations never authorize rewrites. Repr declarations validate
+conversion and invariant signatures and bodies, reject conflicting defaults,
+retain distinct named edges, and resolve `as` only through declared evidence.
+The current context permits exactly one canonical default; target-profile
+refinement composes with this rule when Phase 8 introduces target plans.
+
 ### Goals
 
 - make algebraic abstraction first-class and predictable;
@@ -429,6 +469,28 @@ not become implemented merely by sharing the representation.
 - `as` resolves only declared repr evidence;
 - repr round-trip/property suites run for standard representations.
 
+### Current executable evidence
+
+- `P48_Phase4_EvidenceLaws.tl` passes eight LLVM assertions covering canonical
+  and named evidence, multiple carriers and obligations, returned dictionaries
+  and closures, nested types, and higher-order composition;
+- `P49_Phase4_ReprCoherence.tl` passes eight LLVM assertions covering default
+  and alternate repr edges, both directions, round trips, and edge identity;
+- `P50` through `P53` add 28 LLVM assertions for generic/specific and
+  multi-parameter evidence, evidence-carrying existential packages, law safety,
+  restricted and parameterized repr round trips, and independent repr edges;
+- `N16`, `N17`, and `N18` reject invalid repr conversion signatures,
+  conflicting defaults, and invalid invariant signatures at the intended
+  compiler stage;
+- Haskell regressions cover duplicate and overlapping heads, deterministic
+  ambiguity, specialization retries, sequential-module evidence resolution,
+  per-instance law status, optimizer trust, and repr contract validation;
+- `N19` through `N25` additionally pin missing canonical/named evidence,
+  incomparable overlap, malformed laws, forbidden repr composition, duplicate
+  repr edges, and conversion-body mismatches;
+- the complete Phase 0-4 source gate passes 123/123 assertions, and the catalog
+  enforces Phase 4's eight positive LLVM programs plus eleven negative programs.
+
 ## 10. Phase 5: Effects and Deep Handlers
 
 ### Goals
@@ -455,9 +517,18 @@ not become implemented merely by sharing the representation.
 
 - nested and resumed handlers are observably deep on all supporting backends;
 - illegal multi-resume programs fail statically;
+- scoped resumptions cannot escape through returned closures;
+- default handlers are coherent in one target/deployment context;
+- handling subtracts exactly the handled effect and retains handler effects;
 - effect rows contain no unresolved labels at artifact boundaries;
 - direct known handlers have benchmarked near-direct-call lowering;
 - cleanup and exception behavior is differential-tested.
+
+The catalog registers this gate before implementation in `plannedPhaseGates`:
+six positive Tulam programs must execute through LLVM native and five negative
+programs must reject. The matrix covers ordinary and nested handlers, open
+rows, deep/default handlers, scoped and affine resumptions, unhandled effects,
+resumption escape, default coherence, and handler-induced effect rows.
 
 ## 11. Phase 6: Runtime and Backend Semantic Parity
 
@@ -783,22 +854,20 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 20. Immediate Next Work
 
-Phases 0 through 3 are complete. The highest-value sequence is now:
+Phases 0 through 4 are complete. The highest-value sequence is now:
 
-1. start Phase 4 by replacing the checked Stage-R-to-Surface compatibility
-   adapter with direct Stage-R -> CLM lowering, preserving stable call IDs,
-   explicit intent, telescope layouts, and the closed Stage-R invariant;
-2. elaborate `requires` constraints and instances to explicit typed evidence
-   binders/values, including evidence in fields, returns, higher-order
-   functions, and existential packages;
-3. define and enforce coherence, ambiguity, overlap, import priority, explicit
-   named evidence, and specialization rules before extending instance search;
-4. implement honest law proposition/status evidence and optimizer trust policy,
-   with source programs that distinguish declared, tested, validated, trusted,
-   and eventually proven laws;
-5. move `repr` selection onto coherent `Iso`/`Embed` evidence and target-profile
-   defaults, then proceed to effects, backend parity, laziness, and target
-   planning in the established phase order.
+1. start Phase 5 by normalizing effect rows and assigning stable Stage-R
+   identities to every effect operation and handler obligation;
+2. implement deep handler scope and lexically scoped `resume`, then enforce the
+   approved affine default and explicit `Abort`, `Linear`, and `Many`
+   requirements without changing surface rules;
+3. lower statically known one-shot handlers to direct control flow and add
+   selective CPS/runtime frames for dynamic or multi-shot resumptions;
+4. rebase actions, mutation, Console, FileIO, State, exceptions, cancellation,
+   and cleanup on the same effect model, with focused tulam positive and
+   negative programs for every family;
+5. close the remaining LLVM effects XFAIL and benchmark direct-handler lowering
+   before proceeding to Phase 6 runtime/memory parity.
 
 The complete surface-language conformance catalog is the main acceptance gate
 for each later phase. The Phase 0 manifest, Phase 1 invariant checker, focused

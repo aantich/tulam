@@ -24,6 +24,30 @@ When documents overlap, use this order:
 If code differs from a normative document, that is an implementation gap. It
 is not an alternative language rule.
 
+## Surface-Language Change Control
+
+No surface-language adjustment may be made without the user's explicit
+approval of that specific change. Work must stop before modifying the parser,
+lexer, Surface AST contract, static semantics, normative design text, examples,
+syntax grammar, or conformance expectations to establish unapproved behavior.
+The proposal must identify the exact programmer-visible rule, show representative
+surface examples, and explain compatibility or migration consequences. Approval
+of a phase, roadmap, or general implementation direction does not implicitly
+approve an unlisted language change; silence does not count as approval.
+
+This rule covers syntax, reserved and contextual words, grammar, fixity and
+precedence, desugaring, declaration and expression forms, accepted and rejected
+programs, typing, effects, evidence and coherence, inference and resolution
+defaults, and all other programmer-visible language semantics. Bringing the
+implementation into exact agreement with an already approved rule in
+`LanguageReference.md` is implementation work rather than a language change.
+When the approved rule is ambiguous, incomplete, or internally inconsistent,
+the ambiguity is itself a reason to stop and request explicit approval.
+
+After approval, update `LanguageReference.md` first, then dependent semantic
+documents, implementation, source conformance tests, editor grammar, and public
+documentation in authority order.
+
 ## Normative Documents
 
 | Document | Owns |

@@ -974,6 +974,11 @@ loadFileNew nm = do
 
 loadFileNewImpl :: String -> IntState ()
 loadFileNewImpl nm = do
+    -- Entry-module loading is transactional. A failed declaration must not
+    -- remain visible in the REPL, and a later corrected load starts with fresh
+    -- per-compilation failure state.
+    loadSnapshot <- get
+    modify (\s -> s { tcErrorCount = 0, compilationBlocked = Nothing })
     logProgress $ "Loading file: " ++ nm
     -- Add the file's directory AND its parent to search paths so imports resolve.
     -- The parent is needed for module-qualified imports: if loading P05/Main.tl
@@ -1064,14 +1069,16 @@ loadFileNewImpl nm = do
                 stSafety <- get
                 let safetyErrs = tcErrorCount stSafety
                     safetyStrict = strictTypes (currentFlags stSafety)
-                if safetyErrs > 0 && safetyStrict
+                    phase1Blocked = compilationBlocked stSafety
+                if safetyStrict && (safetyErrs > 0 || phase1Blocked /= Nothing)
                   then do
-                    modify (\s -> s { compilationBlocked = Just
-                        ("safety checks failed in " ++ nm) })
-                    compilerMsg Errors $ "[safety] " ++ show safetyErrs
-                        ++ " safety error(s) in " ++ nm
-                        ++ " — halting before type checking (strict mode). "
-                        ++ "Use ':s safety <positivity|coverage> warn' to downgrade."
+                    when (phase1Blocked == Nothing) $
+                      modify (\s -> s { compilationBlocked = Just
+                          ("safety checks failed in " ++ nm) })
+                    compilerMsg Errors $ "[environment] compilation blocked in " ++ nm
+                        ++ maybe (": " ++ show safetyErrs ++ " safety error(s)")
+                          (": " ++) phase1Blocked
+                        ++ "; halting before type checking (strict mode)."
                     flushLogs
                   else do
                     -- Check if all imported modules are loaded; defer TC if not
@@ -1100,9 +1107,25 @@ loadFileNewImpl nm = do
                     newNames = allEnvNames (currentEnvironment stFinal)
                     entry = ModuleEnv modPath newNames Set.empty [] [] Map.empty
                     menv' = menv { loadedModules = Map.insert modKey entry (loadedModules menv) }
-                put $ stFinal { currentModuleEnv = menv' }
-                -- Run deferred TC for any modules whose deps are now all loaded
-                runDeferredTC
+                    moduleSucceeded = tcErrorCount stFinal == 0
+                        && compilationBlocked stFinal == Nothing
+                if moduleSucceeded
+                  then do
+                    put $ stFinal { currentModuleEnv = menv' }
+                    -- Run deferred TC for any modules whose deps are now all loaded.
+                    runDeferredTC
+                  else do
+                    -- Keep the diagnostics and failure status, but restore all
+                    -- semantic compiler state from before this load.
+                    put $ loadSnapshot
+                      { currentFlags = currentFlags stFinal
+                      , currentSource = currentSource stFinal
+                      , currentSourceFile = currentSourceFile stFinal
+                      , loadedSources = loadedSources stFinal
+                      , tcErrorCount = tcErrorCount stFinal
+                      , compilationBlocked = compilationBlocked stFinal
+                      , diagnosticBuffer = diagnosticBuffer stFinal
+                      }
                 -- compile2JSpass
                 -- showAllLogsWSource
                 -- clearAllLogs
@@ -1159,7 +1182,8 @@ runCurrentModulePhase2 modNm = do
     flushLogs
     st <- get
     let errs = tcErrorCount st
-        shouldHalt = strictTypes (currentFlags st) && errs > 0
+        shouldHalt = strictTypes (currentFlags st)
+          && (errs > 0 || compilationBlocked st /= Nothing)
     if shouldHalt
       then do
         modify (\s -> s { compilationBlocked = Just
@@ -1360,8 +1384,11 @@ batchAction options mode = do
           DriverRun file -> file
           DriverBuild file -> file
           _ -> ""
-    when (driverBackend options == "native" && not (driverNoStdlib options)) $
-      loadFileQuiet "lib/Backend/LLVM/Native.tl"
+    when (driverBackend options == "native" && not (driverNoStdlib options)) $ do
+      state <- get
+      let nativeLoaded = Map.member "Backend.LLVM.Native"
+            (loadedModules (currentModuleEnv state))
+      unless nativeLoaded $ loadFileQuiet "lib/Backend/LLVM/Native.tl"
     loadFileNew sourceFile
     state <- get
     let frontOK = tcErrorCount state == 0 && compilationBlocked state == Nothing

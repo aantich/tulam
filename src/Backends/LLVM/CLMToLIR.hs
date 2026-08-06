@@ -412,8 +412,10 @@ lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr, valExpr])
   emitFresh "_mwr_" LTVoid (LGepStore coercedVal arrOp offsetOp LTInt64)
 
 -- Direct function application: CLMAPP (CLMID funcName) args
--- Resolution order: (1) declarative ExternMap, (2) legacy intrinsicToLIR,
--- (3) known top-level function, (4) local variable → closure dispatch
+-- Resolution order: (1) declarative ExternMap, (2) lexical value,
+-- (3) known compiled function, (4) legacy intrinsic fallback. A compiled
+-- Stage-R wrapper may deliberately share a historical intrinsic key and must
+-- receive its complete runtime telescope before target lowering.
 lowerExpr (CLMAPP (CLMID funcName) args) = do
   extMap <- getsS lsExternMap
   case resolveExtern extMap funcName of
@@ -428,36 +430,32 @@ lowerExpr (CLMAPP (CLMID funcName) args) = do
       let instr = mkInstr coercedOps
       emitFresh "t_" (instrResultType instr) instr
 
-    Nothing -> case intrinsicToLIR funcName of
-      Just mkInstr -> do
-        ops <- mapM lowerExpr args
-        let instr = mkInstr ops
-        emitFresh "t_" (instrResultType instr) instr
-
-      Nothing -> do
+    Nothing -> do
         fmap' <- getsS lsFuncMap
         mLocalOp <- lookupVar funcName
-        case (Map.member funcName fmap', mLocalOp) of
-          -- Known top-level function: direct call
-          (True, _) -> do
-            ops <- mapM lowerExpr args
-            let llvmName = "tulam_" ++ sanitizeName funcName
-                (_, expectedPtys, retTy) = case Map.lookup funcName fmap' of
-                  Just info -> info
-                  Nothing   -> (llvmName, map operandType ops, LTInt64)
-            coercedOps <- zipWithM coerceArg ops (expectedPtys ++ repeat LTInt64)
-            emitFresh "r_" retTy (LCall llvmName coercedOps retTy)
-
-          -- Local variable (closure or function pointer): closure dispatch
-          (False, Just localOp) -> do
+        case (Map.lookup funcName fmap', mLocalOp) of
+          -- Lexical binders shadow globals and legacy intrinsic names.
+          (_, Just localOp) -> do
             ops <- mapM lowerExpr args
             dispatchClosure localOp ops
 
-          -- Unknown function: assume it's a global (legacy fallback)
-          (False, Nothing) -> do
+          -- Known top-level function: direct call.
+          (Just (_, expectedPtys, retTy), Nothing) -> do
             ops <- mapM lowerExpr args
             let llvmName = "tulam_" ++ sanitizeName funcName
-            emitFresh "r_" LTInt64 (LCall llvmName ops LTInt64)
+            coercedOps <- zipWithM coerceArg ops (expectedPtys ++ repeat LTInt64)
+            emitFresh "r_" retTy (LCall llvmName coercedOps retTy)
+
+          (Nothing, Nothing) -> case intrinsicToLIR funcName of
+            Just mkInstr -> do
+              ops <- mapM lowerExpr args
+              let instr = mkInstr ops
+              emitFresh "t_" (instrResultType instr) instr
+            -- Unknown function: assume it's a global (legacy fallback).
+            Nothing -> do
+              ops <- mapM lowerExpr args
+              let llvmName = "tulam_" ++ sanitizeName funcName
+              emitFresh "r_" LTInt64 (LCall llvmName ops LTInt64)
 
 -- Immediately-applied lambda: beta-reduce (let bindings, if/then/else)
 -- CLMAPP (CLMLAM (CLMLam [vars] body)) [args] → bind vars=args, lower body
@@ -1380,12 +1378,9 @@ coerceToI64ForStore op = case operandType op of
 -- ============================================================================
 
 -- | Wrap a top-level function as a closure-compatible function.
--- Top-level functions don't have _cls param, but closure dispatch calls
--- funcptr(_cls, args...). This emits a thin wrapper:
---   define retTy @wrapper(ptr %_cls, paramTy1 %a0, ...) {
---     %r = call retTy @original(%a0, ...)
---     ret retTy %r
---   }
+-- Closure calls use one uniform machine-word ABI. The wrapper restores the
+-- original parameter types before the direct call and packs the result back
+-- into a word, including bit-preserving Float32/Float64 conversions.
 -- Returns the wrapper's name.
 wrapTopLevelAsClosure :: Name -> [LType] -> LType -> LowerM Name
 wrapTopLevelAsClosure llvmName paramTys retTy = do
@@ -1393,18 +1388,80 @@ wrapTopLevelAsClosure llvmName paramTys retTy = do
   prefix <- getsS lsGlobalPrefix
   modifyS $ \s -> s { lsLiftedCount = cnt + 1 }
   let wrapperName = "tulam_" ++ prefix ++ "wrap_" ++ show cnt
-      -- Wrapper params: _cls (ignored) + original params
-      wrapParams = ("_cls", LTPtr) : [("a" ++ show i, ty) | (i, ty) <- zip [(0::Int)..] paramTys]
-      -- Call the original function with just the real args
-      callArgs = [LVar ("a" ++ show i) ty | (i, ty) <- zip [(0::Int)..] paramTys]
+      indexedTypes = zip [(0 :: Int)..] paramTys
+      -- Dispatch always passes machine words after the closure pointer.
+      wrapParams = ("_cls", LTPtr) :
+        [("a" ++ show i, LTInt64) | (i, _) <- indexedTypes]
+      adaptedArgs = Prelude.map adaptClosureArgument indexedTypes
+      argInstrs = Prelude.concatMap fst adaptedArgs
+      callArgs = Prelude.map snd adaptedArgs
       callInstr = ("_wr", LCall llvmName callArgs retTy)
-      (term, instrs) = if retTy == LTVoid
-        then (LRetVoid, [callInstr])
-        else (LRet (LVar "_wr" retTy), [callInstr])
-      wrapFunc = LFunction wrapperName wrapParams retTy
-                   [LBlock "entry" instrs term] False ["alwaysinline"]
+      (resultInstrs, resultOp) = packClosureResult "_wr" retTy
+      wrapFunc = LFunction wrapperName wrapParams LTInt64
+        [LBlock "entry" (argInstrs ++ [callInstr] ++ resultInstrs)
+          (LRet resultOp)] False ["alwaysinline"]
   modifyS $ \s -> s { lsLiftedFuncs = wrapFunc : lsLiftedFuncs s }
   return wrapperName
+
+adaptClosureArgument :: (Int, LType) -> ([(Name, LInstr)], LOperand)
+adaptClosureArgument (index, targetType) =
+  let rawName = "a" ++ show index
+      raw = LVar rawName LTInt64
+      converted suffix ty instruction =
+        let convertedName = rawName ++ suffix
+        in ([(convertedName, instruction)], LVar convertedName ty)
+  in case targetType of
+      LTInt64 -> ([], raw)
+      LTWord64 -> ([], LVar rawName LTWord64)
+      LTPtr -> converted "_ptr" LTPtr (LIntToPtr raw)
+      LTFunPtr _ _ -> converted "_fn" targetType (LIntToPtr raw)
+      LTFloat64 -> converted "_f64" LTFloat64 (LBitcast raw LTFloat64)
+      LTFloat32 ->
+        let wideName = rawName ++ "_f64"
+            narrowName = rawName ++ "_f32"
+        in ( [ (wideName, LBitcast raw LTFloat64)
+             , (narrowName, LFPTrunc (LVar wideName LTFloat64) LTFloat32)
+             ]
+           , LVar narrowName LTFloat32
+           )
+      LTBool -> converted "_i1" LTBool (LTrunc raw LTBool)
+      LTChar -> converted "_i32" LTChar (LTrunc raw LTChar)
+      LTInt32 -> converted "_i32" LTInt32 (LTrunc raw LTInt32)
+      LTInt16 -> converted "_i16" LTInt16 (LTrunc raw LTInt16)
+      LTInt8 -> converted "_i8" LTInt8 (LTrunc raw LTInt8)
+      LTWord32 -> converted "_u32" LTWord32 (LTrunc raw LTWord32)
+      LTWord16 -> converted "_u16" LTWord16 (LTrunc raw LTWord16)
+      LTWord8 -> converted "_u8" LTWord8 (LTrunc raw LTWord8)
+      LTVoid -> ([], raw)
+
+packClosureResult :: Name -> LType -> ([(Name, LInstr)], LOperand)
+packClosureResult resultName resultType =
+  let result = LVar resultName resultType
+      packedName = resultName ++ "_i64"
+      packed instruction =
+        ([(packedName, instruction)], LVar packedName LTInt64)
+  in case resultType of
+      LTVoid -> ([], LLitInt 0 LTInt64)
+      LTInt64 -> ([], result)
+      LTWord64 -> ([], LVar resultName LTInt64)
+      LTPtr -> packed (LPtrToInt result LTInt64)
+      LTFunPtr _ _ -> packed (LPtrToInt result LTInt64)
+      LTFloat64 -> packed (LBitcast result LTInt64)
+      LTFloat32 ->
+        let wideName = resultName ++ "_f64"
+        in ( [ (wideName, LFPExt result LTFloat64)
+             , (packedName, LBitcast (LVar wideName LTFloat64) LTInt64)
+             ]
+           , LVar packedName LTInt64
+           )
+      LTBool -> packed (LZext result LTInt64)
+      LTChar -> packed (LSext result LTInt64)
+      LTInt32 -> packed (LSext result LTInt64)
+      LTInt16 -> packed (LSext result LTInt64)
+      LTInt8 -> packed (LSext result LTInt64)
+      LTWord32 -> packed (LZext result LTInt64)
+      LTWord16 -> packed (LZext result LTInt64)
+      LTWord8 -> packed (LZext result LTInt64)
 
 -- ============================================================================
 -- Closure dispatch
@@ -1836,18 +1893,20 @@ liftLambda vars body = do
       bindVar capName capVal
 
     resultOp <- lowerExpr body
+    closureResult <- if operandType resultOp == LTVoid
+      then return (LLitInt 0 LTInt64)
+      else coerceToI64ForStore resultOp
     st <- getS
-    let terminator = if operandType resultOp == LTVoid then LRetVoid else LRet resultOp
+    let terminator = LRet closureResult
         finalBlock = LBlock (lsCurrentBlock st) (reverse (lsCurrentInstrs st)) terminator
         allBlocks = reverse (finalBlock : lsBlocks st)
-        retTy = operandType resultOp
-    return (allBlocks, retTy, reverse (lsGlobals st), lsLiftedFuncs st, lsLiftedCount st)
+    return (allBlocks, reverse (lsGlobals st), lsLiftedFuncs st, lsLiftedCount st)
 
   case result of
     Left (LowerError err) -> throwL $ "in lifted lambda: " ++ err
-    Right ((blocks, retTy, globals, subLifted, newCount), _) -> do
+    Right ((blocks, globals, subLifted, newCount), _) -> do
       let liftedAttrs = computeFuncAttrs blocks
-          liftedFunc = LFunction liftedName allParams retTy blocks False liftedAttrs
+          liftedFunc = LFunction liftedName allParams LTInt64 blocks False liftedAttrs
       -- Add lifted function and any sub-lifted functions + globals to state
       modifyS $ \s -> s
         { lsLiftedFuncs = liftedFunc : subLifted ++ lsLiftedFuncs s

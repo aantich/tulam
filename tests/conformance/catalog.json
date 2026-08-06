@@ -1,6 +1,61 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "authority": "doc/LanguageReference.md",
+  "coveragePolicy": {
+    "minimumIndependentCasesPerFeature": 2,
+    "requireDistinctSourceFiles": true,
+    "copiedOrRenamedCasesShareIndependenceGroup": true
+  },
+  "completedPhaseGates": [
+    {
+      "phase": 4,
+      "title": "Evidence, coherence, laws, and repr",
+      "positiveCases": [
+        "structures-laws",
+        "repr-derive",
+        "phase4-evidence-laws",
+        "phase4-repr-coherence",
+        "phase4-evidence-resolution",
+        "phase4-evidence-sigma",
+        "phase4-law-safety",
+        "phase4-repr-properties"
+      ],
+      "negativeCases": [
+        "reject-ambiguous-evidence",
+        "reject-repr-signature-mismatch",
+        "reject-multiple-default-repr",
+        "reject-repr-invariant-mismatch",
+        "reject-missing-evidence",
+        "reject-missing-named-evidence",
+        "reject-incomparable-evidence",
+        "reject-law-not-proposition",
+        "reject-automatic-repr-composition",
+        "reject-duplicate-repr-edge",
+        "reject-repr-body-mismatch"
+      ]
+    }
+  ],
+  "plannedPhaseGates": [
+    {
+      "phase": 5,
+      "title": "Effect rows, handlers, and resumptions",
+      "positiveCases": [
+        "effects-actions",
+        "deep-resumptions",
+        "open-effect-rows",
+        "scoped-resume",
+        "default-deep-handler",
+        "handler-effect-transform"
+      ],
+      "negativeCases": [
+        "reject-affine-multi-resume",
+        "reject-unhandled-effect",
+        "reject-unhandled-effect-branch",
+        "reject-resume-escape",
+        "reject-default-handler-conflict"
+      ]
+    }
+  ],
   "families": [
     {"id": "modules", "title": "Source files and modules", "reference": "Section 2", "minimumCases": 2},
     {"id": "lexical", "title": "Lexical structure and literals", "reference": "Section 3", "minimumCases": 2},
@@ -276,33 +331,50 @@
       "file": "tests/conformance/programs/C03_FunctionsControl.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 10},
-      "features": ["functions.named", "functions.implicit", "functions.requires", "functions.lambda", "functions.application", "functions.fixity", "control.let", "control.if", "control.match", "control.annotation"],
-      "knownGap": {"phase": 4, "issue": "Constraint evidence completion", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+      "features": ["functions.named", "functions.implicit", "functions.requires", "functions.lambda", "functions.application", "functions.fixity", "control.let", "control.if", "control.match", "control.annotation"]
     },
     {
       "id": "structures-laws",
       "file": "tests/conformance/programs/C04_StructuresLaws.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 5},
-      "features": ["evidence.structure", "evidence.algebra-trait", "evidence.morphism-bridge", "evidence.extends-requires", "evidence.instances", "laws.syntax", "laws.semantics"],
-      "knownGap": {"phase": 4, "issue": "Explicit evidence, coherence, and law status", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+      "features": ["evidence.structure", "evidence.algebra-trait", "evidence.morphism-bridge", "evidence.extends-requires", "evidence.instances", "laws.syntax", "laws.semantics"]
     },
     {
       "id": "repr-derive",
       "file": "tests/conformance/programs/C05_ReprDerive.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 6},
-      "features": ["data.deriving", "evidence.derive-block", "primitives.repr", "primitives.invariant", "primitives.cast", "laws.semantics"],
-      "knownGap": {"phase": 4, "issue": "Coherent repr evidence and validated laws", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+      "features": ["data.deriving", "evidence.derive-block", "primitives.repr", "primitives.invariant", "primitives.cast", "laws.semantics"]
+    },
+    {
+      "id": "phase4-evidence-laws",
+      "file": "tests/conformance/programs/C13_Phase4EvidenceLaws.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["functions.requires", "functions.lambda", "functions.application", "evidence.structure", "evidence.algebra-trait", "evidence.extends-requires", "evidence.instances", "evidence.first-class", "evidence.coherence", "laws.syntax", "laws.semantics", "static.strict"]
+    },
+    {
+      "id": "phase4-repr-coherence",
+      "file": "tests/conformance/programs/C14_Phase4ReprCoherence.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["data.deriving", "evidence.derive-block", "evidence.coherence", "primitives.repr", "primitives.invariant", "primitives.cast", "static.strict"]
     },
     {
       "id": "effects-actions",
@@ -330,11 +402,10 @@
       "file": "tests/conformance/programs/C08_Classes.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 5},
-      "features": ["classes.declaration", "classes.objects", "classes.inheritance", "classes.abstract-sealed", "classes.implements", "classes.subtyping-casts", "evidence.instances"],
-      "knownGap": {"phase": 11, "issue": "Complete class modifiers, evidence, and target mapping", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+      "features": ["classes.declaration", "classes.objects", "classes.inheritance", "classes.abstract-sealed", "classes.implements", "classes.subtyping-casts", "evidence.instances"]
     },
     {
       "id": "sigma-existentials",
@@ -374,18 +445,17 @@
       "baseline": "xfail",
       "targets": ["frontend"],
       "features": ["targets.blocks", "targets.foreign", "interop.composition", "interop.extern", "interop.boundaries", "primitives.intrinsic"],
-      "knownGap": {"phase": 11, "issue": "Checked foreign metadata and target provider refinement", "observedStage": "target", "observedPattern": "Target dotnet: invalid expression"}
+      "knownGap": {"phase": 11, "issue": "Checked foreign metadata and target provider refinement", "observedStage": "frontend", "observedPattern": "target evidence does not refine a canonical declaration: F04Native\\(Int\\)"}
     },
     {
       "id": "first-class-evidence",
       "file": "tests/conformance/future/F05_FirstClassEvidence.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 1},
-      "features": ["evidence.structure", "evidence.algebra-trait", "evidence.instances", "evidence.first-class", "types.records"],
-      "knownGap": {"phase": 4, "issue": "First-class evidence representation and higher-order resolution", "observedStage": "lowering", "observedPattern": "TLC-CLM-0001.*residual dispatch"}
+      "features": ["evidence.structure", "evidence.algebra-trait", "evidence.instances", "evidence.first-class", "types.records"]
     },
     {
       "id": "deep-resumptions",
@@ -393,7 +463,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["frontend"],
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["types.effects", "effects.declaration", "effects.handlers", "effects.resumption", "effects.default"],
       "knownGap": {"phase": 5, "issue": "Deep handlers and qualified scoped resumptions", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F06_DeepResumptions.*unexpected.*r"}
     },
@@ -561,11 +632,10 @@
       "id": "reject-arbitrary-as",
       "file": "tests/conformance/negative/N09_ArbitraryAsCast.tl",
       "expectation": "reject",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["frontend"],
-      "diagnosticPattern": "repr|representation|mapping",
-      "features": ["primitives.cast", "interop.boundaries", "static.strict"],
-      "knownGap": {"phase": 4, "issue": "Resolve as exclusively through checked repr evidence", "observedStage": "frontend", "observedPattern": "Loading file:"}
+      "diagnosticPattern": "TLC-TYPE-0001.*repr conversion rejected.*no representation mapping",
+      "features": ["primitives.cast", "interop.boundaries", "static.strict"]
     },
     {
       "id": "reject-nonassoc-chain",
@@ -608,11 +678,10 @@
       "id": "reject-ambiguous-evidence",
       "file": "tests/conformance/negative/N12_AmbiguousEvidence.tl",
       "expectation": "reject",
-      "baseline": "xfail",
+      "baseline": "pass",
       "targets": ["frontend"],
-      "diagnosticPattern": "ambiguous|duplicate|overlap|coherence",
-      "features": ["evidence.instances", "evidence.coherence", "static.strict"],
-      "knownGap": {"phase": 4, "issue": "Reject ambiguous overlapping implicit evidence", "observedStage": "frontend", "observedPattern": "Loading file:"}
+      "diagnosticPattern": "TLC-ENV-0001.*ambiguous overlapping evidence",
+      "features": ["evidence.instances", "evidence.coherence", "static.strict"]
     },
     {
       "id": "reject-unhandled-effect",
@@ -641,6 +710,33 @@
       "targets": ["frontend"],
       "diagnosticPattern": "expected N15Vec\\(Int,Z\\).*got N15Vec\\(Int,Succ\\(Z\\)\\)|Type mismatch",
       "features": ["data.gadt", "data.construction", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "reject-repr-signature-mismatch",
+      "file": "tests/conformance/negative/N16_ReprSignatureMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-REPR-0004.*toRepr parameter must have type N16Digit",
+      "features": ["primitives.repr", "primitives.cast", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "reject-multiple-default-repr",
+      "file": "tests/conformance/negative/N17_ReprDefaultConflict.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-REPR-0003.*multiple default representations",
+      "features": ["primitives.repr", "evidence.coherence", "static.strict"]
+    },
+    {
+      "id": "reject-repr-invariant-mismatch",
+      "file": "tests/conformance/negative/N18_ReprInvariantMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-REPR-0005.*invariant.*storage type to Bool",
+      "features": ["primitives.repr", "primitives.invariant", "static.bidirectional", "static.strict"]
     },
     {
       "id": "top-level-value",
@@ -688,7 +784,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["frontend"],
+      "targets": ["llvm"],
+      "assertions": {"llvm": 0},
       "features": ["types.effects", "effects.rows"],
       "knownGap": {"phase": 5, "issue": "Parse and elaborate a pure open effect row", "observedStage": "parse", "observedPattern": "unexpected.*\\{"}
     },
@@ -728,7 +825,8 @@
       "entry": "run_all",
       "expectation": "execute",
       "baseline": "xfail",
-      "targets": ["frontend"],
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["effects.declaration", "effects.handlers", "effects.resumption"],
       "knownGap": {"phase": 5, "issue": "Bind and type scoped resume inside a handler clause", "observedStage": "type", "observedPattern": "Unbound variable: F20Once"}
     },
@@ -761,6 +859,222 @@
       "targets": ["llvm"],
       "assertions": {"llvm": 1},
       "features": ["types.sigma", "sigma.introduction", "data.dependent-fields", "data.tuples-records", "static.bidirectional"]
+    },
+    {
+      "id": "phase4-evidence-resolution",
+      "file": "tests/programs/P50_Phase4_EvidenceResolution.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
+      "features": ["functions.requires", "functions.lambda", "functions.application", "evidence.algebra-trait", "evidence.morphism-bridge", "evidence.instances", "evidence.first-class", "evidence.coherence", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase4-evidence-sigma",
+      "file": "tests/programs/P51_Phase4_EvidenceSigma.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["types.exists", "sigma.introduction", "sigma.elimination", "functions.requires", "functions.lambda", "functions.application", "evidence.instances", "evidence.first-class", "static.bidirectional"]
+    },
+    {
+      "id": "phase4-law-safety",
+      "file": "tests/programs/P52_Phase4_LawSafety.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["evidence.algebra-trait", "evidence.extends-requires", "evidence.instances", "laws.syntax", "laws.semantics", "static.strict"]
+    },
+    {
+      "id": "phase4-repr-properties",
+      "file": "tests/programs/P53_Phase4_ReprProperties.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
+      "features": ["data.construction", "data.deriving", "control.match", "evidence.coherence", "primitives.repr", "primitives.invariant", "primitives.cast", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "reject-missing-evidence",
+      "file": "tests/conformance/negative/N19_MissingEvidence.tl",
+      "entry": "n19_missing",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "diagnosticPattern": "TLC-EVID-0001.*missing evidence for N19Render",
+      "features": ["evidence.instances", "evidence.coherence", "static.strict"]
+    },
+    {
+      "id": "reject-missing-named-evidence",
+      "file": "tests/conformance/negative/N20_MissingNamedEvidence.tl",
+      "entry": "n20_missing_named",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "diagnosticPattern": "TLC-EVID-0001.*missing evidence for N20Render.*hexadecimal",
+      "features": ["evidence.instances", "evidence.coherence", "static.strict"]
+    },
+    {
+      "id": "reject-incomparable-evidence",
+      "file": "tests/conformance/negative/N21_IncomparableEvidence.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-ENV-0001.*ambiguous overlapping evidence.*N21Select",
+      "features": ["evidence.instances", "evidence.coherence", "static.strict"]
+    },
+    {
+      "id": "reject-law-not-proposition",
+      "file": "tests/conformance/negative/N22_LawNotProposition.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-TYPE-0001.*law expression is not a proposition or Bool",
+      "features": ["laws.syntax", "laws.semantics", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "reject-automatic-repr-composition",
+      "file": "tests/conformance/negative/N23_NoAutomaticReprComposition.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-TYPE-0001.*repr conversion rejected.*no representation mapping.*N23A.*N23C",
+      "features": ["primitives.repr", "primitives.cast", "evidence.coherence", "static.strict"]
+    },
+    {
+      "id": "reject-duplicate-repr-edge",
+      "file": "tests/conformance/negative/N24_DuplicateReprEdge.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-REPR-0002.*duplicate representation evidence",
+      "features": ["primitives.repr", "evidence.coherence", "static.strict"]
+    },
+    {
+      "id": "reject-repr-body-mismatch",
+      "file": "tests/conformance/negative/N25_ReprBodyMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-TYPE-0001.*Type mismatch: expected Int but got N25Digit",
+      "features": ["primitives.repr", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "independent-core-surface",
+      "file": "tests/conformance/programs/C15_IndependentCoreSurface.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["lexical.literals", "types.precedence", "data.spread", "data.construction", "primitives.declaration", "classes.declaration", "classes.objects", "classes.implements", "evidence.instances", "static.bidirectional"]
+    },
+    {
+      "id": "independent-module-surface",
+      "file": "tests/conformance/programs/C16_ModuleSurface.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["modules.header", "modules.import", "modules.import-filter", "modules.open", "modules.export", "modules.private"]
+    },
+    {
+      "id": "reject-existential-closure-escape",
+      "file": "tests/conformance/negative/N26_ExistentialClosureEscape.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-TYPE-0001.*existential witness escapes unpack scope",
+      "features": ["types.exists", "sigma.elimination", "sigma.escape-rejection", "functions.lambda", "static.strict"]
+    },
+    {
+      "id": "reject-unhandled-effect-branch",
+      "file": "tests/conformance/negative/N27_UnhandledEffectBranch.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "unhandled|effect row|pure|effectful",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.unhandled-rejection", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject an unhandled effect introduced by one conditional branch", "observedStage": "frontend", "observedPattern": "Loading file:"}
+    },
+    {
+      "id": "default-deep-handler",
+      "file": "tests/conformance/future/F23_DefaultDeepHandler.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.default", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Type default deep handlers and reinstall them around resumed continuations", "observedStage": "type", "observedPattern": "Type mismatch: expected Eff.*F23Step.*Unbound variable: F23Increment"}
+    },
+    {
+      "id": "lazy-composition",
+      "file": "tests/conformance/future/F24_LazyComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["primitives.declaration", "primitives.intrinsic", "laziness.type", "laziness.expression", "laziness.binders", "laziness.no-autoforce", "data.sum-fields"],
+      "knownGap": {"phase": 7, "issue": "Parse and elaborate lazy expressions together with lazy fields and binders", "observedStage": "parse", "observedPattern": "unexpected.*\\*.*expecting.*\\+.*;"}
+    },
+    {
+      "id": "target-refinement-interop",
+      "file": "tests/conformance/future/F25_TargetRefinementInterop.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "features": ["targets.blocks", "targets.foreign", "targets.refinement", "interop.composition", "interop.extern", "interop.boundaries", "evidence.instances"],
+      "knownGap": {"phase": 9, "issue": "Link a native foreign provider selected through target evidence refinement", "observedStage": "backend", "observedPattern": "TLC-TOOL-0001.*Undefined symbols.*f25_foreign_measure"}
+    },
+    {
+      "id": "concurrency-composition",
+      "file": "tests/conformance/future/F26_ConcurrencyComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "features": ["concurrency.scope-task", "concurrency.stm", "concurrency.channels", "concurrency.parallel", "concurrency.actors", "concurrency.no-keywords", "interop.boundaries"],
+      "knownGap": {"phase": 10, "issue": "Provide and type the complete structured-concurrency library composition", "observedStage": "type", "observedPattern": "Unbound variable: (atomically|withScope)"}
+    },
+    {
+      "id": "reject-resume-escape",
+      "file": "tests/conformance/negative/N28_ResumeEscape.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "resume.*scope|resumption.*escape|continuation.*escape",
+      "features": ["effects.declaration", "effects.handlers", "effects.resumption", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject a scoped resumption captured by an escaping closure", "observedStage": "frontend", "observedPattern": "Loading file:"}
+    },
+    {
+      "id": "reject-default-handler-conflict",
+      "file": "tests/conformance/negative/N29_DefaultHandlerConflict.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "default handler.*(conflict|coherent|multiple)|multiple default handlers",
+      "features": ["effects.declaration", "effects.handlers", "effects.default", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject incoherent default handlers in one deployment context", "observedStage": "frontend", "observedPattern": "Loading file:"}
+    },
+    {
+      "id": "handler-effect-transform",
+      "file": "tests/conformance/future/F27_HandlerEffectTransform.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Subtract a handled effect and retain effects introduced by the handler", "observedStage": "type", "observedPattern": "Type mismatch: expected Eff.*F27Read.*Unbound variable: F27TracedRead"}
     }
   ]
 }

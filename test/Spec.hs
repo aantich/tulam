@@ -30,12 +30,23 @@ import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
 import LLVMSpec (llvmTests)
 import BytecodeSpec (bytecodeTests)
 import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName, rewriteClassCalls)
-import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabField(..),
-                 ElabRef(..), ElabCallKind(..), TelescopeLayout(..),
-                 TelescopeSlot(..), retainedElabArgs, validateStageRExpr)
+import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabEvidence(..),
+                 ElabField(..),
+                 ElabRef(..), ElabArg(..), ElabCallKind(..), TelescopeLayout(..),
+                 TelescopeSlot(..), mkTelescopeLayout, retainedElabArgs,
+                 validateStageRExpr)
 import ElabMetadata (defaultExplicitBinderInfo, defaultImplicitBinderInfo,
-                     binderMultiplicity, Multiplicity(..))
-import ElabObligation (SemanticWitness(..), witnessSemanticId)
+                     binderMultiplicity, Multiplicity(..), SemanticKind(..),
+                     mkSemanticId, rootOrigin)
+import qualified ElabMetadata as EM
+import ElabObligation (ObligationOrigin(..), SemanticObligation(..), SemanticWitness(..),
+                       EvidenceFailure(..), EvidenceFailureKind(..),
+                       witnessSemanticId)
+import ElabToCLM (ElabCLMResult(..), LoweredCall(..), lowerElabLambda,
+                  specializeElabLambdaTypes)
+import Evidence
+import CompileDriver (EvidencePlanIssue(..), evidenceIssueCode,
+                      collectEvidenceIssuesR)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
 import CLMOptimize (CLMOptPass(..), allCLMPasses)
 import Backends.Bytecode.Compile (compileCLMModuleWithDebug)
@@ -265,6 +276,7 @@ main = do
                 let dispatcher = methodDispatcherName "speak"
                     plan = ClassDispatchPlan
                         (Map.singleton dispatcher (CLMLam [] CLMEMPTY))
+                        Map.empty
                         Map.empty
                     input = CLMLam [] $ CLMAPP
                         (CLMTYPED (CLMFieldAccess ("speak", 0) (CLMID "animal")) CLMEMPTY)
@@ -1172,6 +1184,77 @@ main = do
                             other -> expectationFailure $ "Unexpected call layout: " ++ show other
                         Nothing -> expectationFailure "Expected Stage-R call layout"
 
+                it "passes required evidence to a selected instance method" $ do
+                    let evidenceBinder = ElabBinder
+                          (mkSemanticId BinderIdentity Nothing SourceInteractive
+                            "evidence_0_Semigroup" 0)
+                          "evidence_0_Semigroup" (App (Id "Semigroup") [Id "Int"])
+                          (EM.BinderInfo EM.Implicit EM.Runtime Unrestricted EM.EvidenceRole)
+                          (rootOrigin SourceInteractive)
+                        valueBinder = ElabBinder
+                          (mkSemanticId BinderIdentity Nothing SourceInteractive "x" 1)
+                          "x" (Id "Int") defaultExplicitBinderInfo
+                          (rootOrigin SourceInteractive)
+                        methodSurface = (mkLambda "combine\0Int"
+                          [ Var "evidence_0_Semigroup"
+                              (App (Id "Semigroup") [Id "Int"]) UNDEFINED
+                          , Var "x" (Id "Int") UNDEFINED
+                          ] (Id "x") (Id "Int"))
+                        requirement = StructureObligation
+                          { oblMethod = "<evidence>"
+                          , oblId = mkSemanticId CallSiteIdentity Nothing
+                              SourceInteractive "Semigroup(Int)" 0
+                          , oblClass = "Semigroup"
+                          , oblTag = Nothing
+                          , oblTypeArgs = ["Int"]
+                          , oblExprArgs = []
+                          , oblOrigin = OriginTopLevelImplicit "combine\0Int"
+                          }
+                        requiredEvidence = ElabEvidence evidenceBinder
+                          (App (Id "Semigroup") [Id "Int"])
+                          requirement ["combine"]
+                        methodR = ElabLambda
+                          (mkSemanticId DeclarationIdentity Nothing SourceInteractive
+                            "combine\0Int" 0)
+                          "combine\0Int" [evidenceBinder, valueBinder]
+                          [requiredEvidence]
+                          (EVar (ElabRef (elabBinderId valueBinder) "x"
+                            (rootOrigin SourceInteractive)))
+                          (Id "Int") methodSurface (rootOrigin SourceInteractive)
+                        candidateId = mkSemanticId InstanceIdentity Nothing
+                          SourceInteractive "semigroup-int" 0
+                        candidate = EvidenceDecl candidateId "Semigroup" Nothing
+                          [Id "Int"] ["combine"] [] CanonicalEvidence SourceInteractive
+                        callerSurface = mkLambda "caller" [] UNDEFINED (Id "Int")
+                        callArg = ElabArg
+                          (ELit (LInt 7)) valueBinder
+                        callerR = ElabLambda
+                          (mkSemanticId DeclarationIdentity Nothing SourceInteractive
+                            "caller" 0)
+                          "caller" [] []
+                          (ECall
+                            (mkSemanticId CallSiteIdentity Nothing SourceInteractive
+                              "combine" 0)
+                            (rootOrigin SourceInteractive)
+                            (EvidenceCall (InstanceWitness "combine" candidateId
+                              "combine\0Int" ["Int"] Nothing))
+                            (EGlobal (ElabRef
+                              (mkSemanticId DeclarationIdentity Nothing SourceInteractive
+                                "combine" 0)
+                              "combine" (rootOrigin SourceInteractive)))
+                            [callArg] (mkTelescopeLayout [valueBinder]) (Id "Int"))
+                          (Id "Int") callerSurface (rootOrigin SourceInteractive)
+                        evidenceEnv = addEvidenceDecl candidate initialEnvironment
+                          { instanceLambdas = Map.singleton "combine\0Int" methodSurface
+                          , instanceLambdasR = Map.singleton "combine\0Int" methodR
+                          }
+                        lowered = elabCLMLambda
+                          (lowerElabLambda evidenceEnv Map.empty Map.empty callerR)
+                    case lowered of
+                      CLMLam [] (CLMAPP (CLMID "combine\0Int")
+                          [CLMTUPLE _, CLMLIT (LInt 7)]) -> pure ()
+                      other -> expectationFailure $ "Expected evidence argument: " ++ show other
+
                 it "rejects declarations in executable bodies" $ do
                     validateStageRExpr (EDeclaration (ModuleDecl ["Bad"]))
                         `shouldSatisfy` (not . null)
@@ -1200,17 +1283,41 @@ main = do
                             other -> expectationFailure $ "Unexpected Stage-R body: " ++ show other
                         Nothing -> expectationFailure "Expected Stage-R lambda"
 
-                it "records method and super call intent explicitly" $ do
-                    let calls = NTuple
-                            [ (Nothing, App (RecFieldAccess ("speak", 0) (Id "animal")) [])
+                it "records constructor, method, and super call intent explicitly" $ do
+                    let animalClass = ClassMeta
+                            { cmOwnFields = []
+                            , cmAllFields = []
+                            , cmParent = Nothing
+                            , cmMethods = Map.empty
+                            , cmStaticMethods = Map.empty
+                            , cmFieldIndices = Map.empty
+                            , cmModifier = ClassNormal
+                            , cmChildren = []
+                            , cmImplements = []
+                            , cmSuperArgs = []
+                            , cmExtern = Nothing
+                            , cmTag = 0
+                            , cmSourceFile = ""
+                            }
+                        env = initialEnvironment
+                            { classDecls = Map.singleton "Animal" animalClass }
+                        calls = NTuple
+                            [ (Nothing, App (RecFieldAccess ("new", 0) (Id "Animal")) [])
+                            , (Nothing, App (RecFieldAccess ("speak", 0)
+                                (Typed (Id "animal") (Id "Animal"))) [])
                             , (Nothing, App (RecFieldAccess ("speak", 0) (Id "super")) [])
                             ]
                         lam = mkLambda "methodCalls"
                             [Var "animal" (Id "Animal") UNDEFINED]
-                            calls (NTuple [(Nothing, Id "String"), (Nothing, Id "String")])
-                    case toStageRLambda initialEnvironment Map.empty ("methodCalls", lam) of
+                            calls (NTuple
+                                [ (Nothing, Id "Animal")
+                                , (Nothing, Id "String")
+                                , (Nothing, Id "String")
+                                ])
+                    case toStageRLambda env Map.empty ("methodCalls", lam) of
                         Just (_, rlam) -> case elabLamBody rlam of
-                            ETuple [ElabField _ (ECall _ _ (MethodCall "speak") _ _ _ _),
+                            ETuple [ElabField _ (ECall _ _ (MethodCall "new") _ _ _ _),
+                                    ElabField _ (ECall _ _ (MethodCall "speak") _ _ _ _),
                                     ElabField _ (ECall _ _ (SuperCall "speak") _ _ _ _)] _ _ -> pure ()
                             other -> expectationFailure $ "Unexpected Stage-R calls: " ++ show other
                         Nothing -> expectationFailure "Expected Stage-R lambda"
@@ -1249,6 +1356,677 @@ main = do
                                     (elabLamBody rlam)
                             in peel lowered `shouldBe` App (Id "__sitofp_i64") [Id "n"]
                         Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                describe "direct Stage-R to CLM lowering" $ do
+                    it "applies the Stage-R telescope layout exactly once" $ do
+                        let lam = mkLambda "flatRuntime"
+                                  [ Var "a" (Implicit Type) UNDEFINED
+                                  , Var "x" (Id "Int") UNDEFINED
+                                  , Var "y" (Id "Int") UNDEFINED
+                                  ]
+                                  (NTuple [(Just "x", Id "x"), (Just "y", Id "y")])
+                                  (NTuple [(Just "x", Id "Int"), (Just "y", Id "Int")])
+                        case toStageRLambda initialEnvironment Map.empty ("flatRuntime", lam) of
+                            Just (_, rlam) ->
+                                let result = lowerElabLambda initialEnvironment Map.empty Map.empty rlam
+                                in elabCLMLambda result `shouldBe`
+                                    CLMLam
+                                      [("x", CLMID "Int"), ("y", CLMID "Int")]
+                                      (CLMTUPLE
+                                        [(Just "x", CLMID "x"), (Just "y", CLMID "y")])
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                describe "evidence coherence" $ do
+                    let declaration key patternType tag origin = EvidenceDecl
+                            (mkSemanticId InstanceIdentity Nothing SourceInteractive key 0)
+                            "Choice" tag [patternType] ["choose"] [] origin SourceInteractive
+                        generic = declaration "generic" (Id "a") Nothing CanonicalEvidence
+                        listGeneric = declaration "list-generic"
+                            (App (Id "List") [Id "a"]) Nothing CanonicalEvidence
+                        listInt = declaration "list-int"
+                            (App (Id "List") [Id "Int"]) Nothing CanonicalEvidence
+
+                    it "blocks duplicate canonical instance heads before replacement" $ do
+                        let source line = SourceInfo line 1 "DuplicateEvidence.tl" ""
+                            duplicate line =
+                              (Instance "Choice" Nothing [Id "Int"] [] [], source line)
+                            action = do
+                              first <- processBinding (duplicate 1) initialEnvironment
+                              second <- processBinding (duplicate 2) first
+                              pure second
+                        (result, final) <- runIntStateResult action emptyIntState
+                        compilationBlocked final `shouldBe`
+                          Just "ambiguous overlapping evidence for Choice(Int)"
+                        Prelude.length (lookupEvidenceDecls "Choice" [Id "Int"] Nothing result)
+                          `shouldBe` 1
+
+                    it "selects the unique most-specific matching head" $ do
+                        let env = addEvidenceDecl listInt
+                                (addEvidenceDecl listGeneric initialEnvironment)
+                        case resolveEvidence "Choice" [App (Id "List") [Id "Int"]]
+                               Nothing env of
+                            EvidenceResolved selected ->
+                                evidenceDeclId (matchedEvidence selected)
+                                  `shouldBe` evidenceDeclId listInt
+                            other -> expectationFailure $ "Unexpected resolution: " ++ show other
+
+                    it "rejects alpha-equivalent generic overlaps" $ do
+                        let left = declaration "left" (App (Id "List") [Id "a"])
+                                Nothing CanonicalEvidence
+                            right = declaration "right" (App (Id "List") [Id "b"])
+                                Nothing CanonicalEvidence
+                        evidenceHeadsIncoherent left right `shouldBe` True
+
+                    it "reports incomparable overlaps deterministically" $ do
+                        let left = declaration "left"
+                                (App (Id "Pair") [Id "Int", Id "a"])
+                                Nothing CanonicalEvidence
+                            right = declaration "right"
+                                (App (Id "Pair") [Id "b", Id "Bool"])
+                                Nothing CanonicalEvidence
+                            env = addEvidenceDecl right
+                                (addEvidenceDecl left initialEnvironment)
+                        evidenceHeadsIncoherent left right `shouldBe` True
+                        case resolveEvidence "Choice"
+                               [App (Id "Pair") [Id "Int", Id "Bool"]]
+                               Nothing env of
+                            EvidenceAmbiguous candidates ->
+                                let heads = Prelude.map
+                                        (evidenceHeadText . matchedEvidence) candidates
+                                in heads `shouldBe` sort heads
+                            other -> expectationFailure $ "Expected ambiguity, got: " ++ show other
+
+                    it "considers named evidence only for the requested tag" $ do
+                        let named = declaration "named" (Id "Int")
+                                (Just "alternate") CanonicalEvidence
+                            unnamed = declaration "unnamed" (Id "Int")
+                                Nothing CanonicalEvidence
+                            env = addEvidenceDecl named
+                                (addEvidenceDecl unnamed initialEnvironment)
+                        case resolveEvidence "Choice" [Id "Int"] Nothing env of
+                            EvidenceResolved selected ->
+                                evidenceTag (matchedEvidence selected) `shouldBe` Nothing
+                            other -> expectationFailure $ "Unexpected unnamed result: " ++ show other
+                        case resolveEvidence "Choice" [Id "Int"]
+                               (Just "alternate") env of
+                            EvidenceResolved selected ->
+                                evidenceTag (matchedEvidence selected)
+                                  `shouldBe` Just "alternate"
+                            other -> expectationFailure $ "Unexpected named result: " ++ show other
+
+                    it "preserves a named instance body through Stage-R preparation" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P48_Phase4_EvidenceLaws.tl") st)
+                            initLogState
+                        let stageR = instanceLambdasR (currentEnvironment finalSt)
+                            canonicalKey = mkInstanceKey "p48_display" ["Int"] Nothing
+                            alternateKey = mkInstanceKey "p48_display" ["Int"]
+                                (Just "alternate")
+                            renderedBody key = show . elabLamBody <$> Map.lookup key stageR
+                        renderedBody alternateKey `shouldNotBe` renderedBody canonicalKey
+                        renderedBody alternateKey `shouldSatisfy`
+                            maybe False (isInfixOf "alt:")
+
+                    it "prefers canonical evidence before derived evidence" $ do
+                        let derived = declaration "derived" (Id "Int") Nothing DerivedEvidence
+                            env = addEvidenceDecl derived
+                                (addEvidenceDecl generic initialEnvironment)
+                        case resolveEvidence "Choice" [Id "Int"] Nothing env of
+                            EvidenceResolved selected ->
+                                evidenceDeclId (matchedEvidence selected)
+                                  `shouldBe` evidenceDeclId generic
+                            other -> expectationFailure $ "Unexpected priority result: " ++ show other
+
+                    it "records the selected declaration identity in type-checker witnesses" $ do
+                        let choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            compilerEnv = addEvidenceDecl listInt
+                                (addEvidenceDecl listGeneric
+                                  (addNamedStructure choice initialEnvironment))
+                            checkerEnv = emptyTCEnv
+                                { envCompiler = Just compilerEnv }
+                            checkerState = (initTCState TCStrict)
+                                { constraints = [CStructure "Choice" Nothing
+                                    [App (Id "List") [Id "Int"]]
+                                    (Just "choose")]
+                                }
+                        case runTC resolveConstraints checkerEnv checkerState of
+                            Right (_, finalState) ->
+                                case Map.lookup "choose" (witnessMap finalState) of
+                                    Just witness@InstanceWitness{} -> do
+                                        witnessId witness `shouldBe` evidenceDeclId listInt
+                                        witnessKey witness `shouldBe`
+                                            mkInstanceKey "choose" ["List(Int)"] Nothing
+                                    other -> expectationFailure $
+                                        "Expected selected instance witness, got: " ++ show other
+                            Left errors -> expectationFailure $
+                                "Unexpected type-checking failure: " ++ show errors
+
+                    it "closes Stage-R semantic calls over the selected evidence identity" $ do
+                        let listIntType = App (Id "List") [Id "Int"]
+                            choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            methodWrapper = mkLambda "choose"
+                                [ Var "evidence" (Implicit
+                                    (App (Id "Choice") [Id "a"])) UNDEFINED
+                                , Var "x" (Id "a") UNDEFINED
+                                ] UNDEFINED (Id "a")
+                            compilerEnv = addEvidenceDecl listInt
+                                (addEvidenceDecl listGeneric
+                                  (addNamedLambda methodWrapper
+                                    (addNamedStructure choice initialEnvironment)))
+                            caller = mkLambda "chooseInts"
+                                [Var "xs" listIntType UNDEFINED]
+                                (Typed (App (Id "choose")
+                                  [Id "xs"]) listIntType)
+                                listIntType
+                        case toStageRLambda compilerEnv Map.empty
+                               ("chooseInts", caller) of
+                            Just (_, stageLambda) ->
+                                case elabLamBody stageLambda of
+                                    ECall _ _ (EvidenceCall witness@InstanceWitness{})
+                                          _ _ _ _ -> do
+                                        witnessId witness `shouldBe`
+                                            evidenceDeclId listInt
+                                        witnessKey witness `shouldBe`
+                                            mkInstanceKey "choose" ["List(Int)"] Nothing
+                                    other -> expectationFailure $
+                                        "Expected closed evidence call, got: " ++ show other
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "retains missing evidence as a typed Stage-R failure" $ do
+                        let listIntType = App (Id "List") [Id "Int"]
+                            choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            methodWrapper = mkLambda "choose"
+                                [ Var "evidence" (Implicit
+                                    (App (Id "Choice") [Id "a"])) UNDEFINED
+                                , Var "x" (Id "a") UNDEFINED
+                                ] UNDEFINED (Id "a")
+                            compilerEnv = addNamedLambda methodWrapper
+                                (addNamedStructure choice initialEnvironment)
+                            caller = mkLambda "chooseInts"
+                                [Var "xs" listIntType UNDEFINED]
+                                (Typed (App (Id "choose")
+                                  [Typed (Id "xs") listIntType]) listIntType)
+                                listIntType
+                        case toStageRLambda compilerEnv Map.empty
+                               ("chooseInts", caller) of
+                            Just (_, stageLambda) ->
+                                case elabLamBody stageLambda of
+                                    ECall _ _ (EvidenceFailureCall failure) _ _ _ _ -> do
+                                        evidenceFailureKind failure `shouldBe`
+                                            EvidenceNotFound
+                                        evidenceFailureTypes failure `shouldBe`
+                                            [listIntType]
+                                    other -> expectationFailure $
+                                        "Expected missing-evidence call, got: " ++ show other
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "retries failed evidence after Stage-R specialization" $ do
+                        let listType variable = App (Id "List") [Id variable]
+                            listIntType = listType "Int"
+                            choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            methodWrapper = mkLambda "choose"
+                                [ Var "evidence" (Implicit
+                                    (App (Id "Choice") [Id "a"])) UNDEFINED
+                                , Var "x" (Id "a") UNDEFINED
+                                ] UNDEFINED (Id "a")
+                            compilerEnv = addEvidenceDecl listInt
+                                (addNamedLambda methodWrapper
+                                  (addNamedStructure choice initialEnvironment))
+                            generic = mkLambda "chooseItems"
+                                [Var "xs" (listType "a") UNDEFINED]
+                                (App (Id "choose") [Id "xs"])
+                                (listType "a")
+                            specialized = generic
+                                { lamName = "chooseItems\0$List"
+                                , params = [Var "xs" listIntType UNDEFINED]
+                                , lamType = listIntType
+                                }
+                        case toStageRLambda compilerEnv Map.empty
+                               ("chooseItems", generic) of
+                            Nothing -> expectationFailure "Expected generic Stage-R lambda"
+                            Just (_, genericR) ->
+                                let specializedR = specializeElabLambdaTypes compilerEnv
+                                        (lamName specialized) specialized genericR
+                                in case elabLamBody specializedR of
+                                    ECall _ _ (EvidenceCall witness@InstanceWitness{})
+                                          _ _ _ _ -> do
+                                        witnessId witness `shouldBe` evidenceDeclId listInt
+                                        witnessKey witness `shouldBe`
+                                            mkInstanceKey "choose" ["List(Int)"] Nothing
+                                    other -> expectationFailure $
+                                        "Expected specialized evidence call, got: " ++ show other
+
+                    it "preflights requires evidence before backend lowering" $ do
+                        let listIntType = App (Id "List") [Id "Int"]
+                            choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            baseEnv = addNamedStructure choice initialEnvironment
+                            picker = (mkLambda "pick"
+                                [Var "x" (Id "a") UNDEFINED]
+                                (Id "x") (Id "a"))
+                                  { lamRequires = [App (Id "Choice") [Id "a"]] }
+                        case toStageRLambda baseEnv Map.empty ("pick", picker) of
+                            Nothing -> expectationFailure "Expected callee Stage-R lambda"
+                            Just (_, pickerR) -> do
+                                let surfaceEnv = addNamedLambda picker baseEnv
+                                    compilerEnv = surfaceEnv
+                                      { topLambdasR = Map.insert "pick" pickerR
+                                          (topLambdasR surfaceEnv) }
+                                    caller = mkLambda "callPick"
+                                      [Var "xs" listIntType UNDEFINED]
+                                      (Typed (App (Id "pick")
+                                        [Typed (Id "xs") listIntType]) listIntType)
+                                      listIntType
+                                case toStageRLambda compilerEnv Map.empty
+                                       ("callPick", caller) of
+                                    Nothing -> expectationFailure
+                                        "Expected caller Stage-R lambda"
+                                    Just (_, callerR) ->
+                                        case collectEvidenceIssuesR "native"
+                                               compilerEnv "callPick" callerR of
+                                            [issue] -> do
+                                                evidenceIssueCode issue `shouldBe`
+                                                    "TLC-EVID-0001"
+                                                evidenceIssueOwner issue `shouldBe`
+                                                    "callPick"
+                                            issues -> expectationFailure $
+                                                "Expected one evidence preflight issue, got: "
+                                                  ++ show issues
+
+                    it "preflights direct requires calls from lexical argument types" $ do
+                        let listIntType = App (Id "List") [Id "Int"]
+                            choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            picker = (mkLambda "pick"
+                                [Var "x" (Id "a") UNDEFINED]
+                                (Id "x") (Id "a"))
+                                  { lamRequires = [App (Id "Choice") [Id "a"]] }
+                            baseEnv = addEvidenceDecl listInt
+                                (addNamedLambda picker
+                                  (addNamedStructure choice initialEnvironment))
+                        case toStageRLambda baseEnv Map.empty ("pick", picker) of
+                            Nothing -> expectationFailure "Expected callee Stage-R lambda"
+                            Just (_, pickerR) -> do
+                                let compilerEnv = baseEnv
+                                      { topLambdasR = Map.insert "pick" pickerR
+                                          (topLambdasR baseEnv) }
+                                    caller = mkLambda "callPickLexical"
+                                      [Var "xs" listIntType UNDEFINED]
+                                      (Typed (App (Id "pick")
+                                        [Typed (Id "xs") (Id "a")])
+                                        listIntType)
+                                      listIntType
+                                case toStageRLambda compilerEnv Map.empty
+                                       ("callPickLexical", caller) of
+                                    Nothing -> expectationFailure
+                                        "Expected caller Stage-R lambda"
+                                    Just (_, callerR) ->
+                                        collectEvidenceIssuesR "native" compilerEnv
+                                          "callPickLexical" callerR `shouldBe` []
+
+                    it "resolves nested evidence calls in sequentially loaded modules" $ do
+                        initial <- setupEnv
+                        final <- evalStateT
+                          (execStateT
+                            (loadFileQuiet "tests/awfy/Harness.tl") initial)
+                          initLogState
+                        let compilerEnv = currentEnvironment final
+                        case Map.lookup "benchSummary" (topLambdasR compilerEnv) of
+                            Nothing -> expectationFailure
+                                "Expected sequentially compiled benchSummary Stage-R"
+                            Just stageLambda ->
+                                collectEvidenceIssuesR "native" compilerEnv
+                                  "benchSummary" stageLambda `shouldBe` []
+
+                    it "reports ambiguous matching heads during constraint resolution" $ do
+                        let choice = Structure
+                                (mkLambda "Choice"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "choose"
+                                    [Var "x" (Id "a") UNDEFINED]
+                                    UNDEFINED (Id "a"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            left = declaration "left"
+                                (App (Id "Pair") [Id "Int", Id "a"])
+                                Nothing CanonicalEvidence
+                            right = declaration "right"
+                                (App (Id "Pair") [Id "b", Id "Bool"])
+                                Nothing CanonicalEvidence
+                            compilerEnv = addEvidenceDecl right
+                                (addEvidenceDecl left
+                                  (addNamedStructure choice initialEnvironment))
+                            checkerEnv = emptyTCEnv
+                                { envCompiler = Just compilerEnv }
+                            checkerState = (initTCState TCStrict)
+                                { constraints = [CStructure "Choice" Nothing
+                                    [App (Id "Pair") [Id "Int", Id "Bool"]]
+                                    (Just "choose")]
+                                }
+                        case runTC resolveConstraints checkerEnv checkerState of
+                            Left errors -> Prelude.map showTCError errors
+                                `shouldSatisfy` Prelude.any
+                                  (isInfixOf "Ambiguous evidence for Choice")
+                            Right _ -> expectationFailure
+                                "Ambiguous evidence should fail strict type checking"
+
+                    it "propagates an annotated result into return-directed evidence calls" $ do
+                        let converter = (mkLambda "convert"
+                                [ Var "a" (Implicit (U (LConst 0))) UNDEFINED
+                                , Var "b" (Implicit (U (LConst 0))) UNDEFINED
+                                , Var "item" (Id "a") UNDEFINED
+                                ] (Id "item") (Id "b"))
+                              { lamRequires = [App (Id "Convert") [Id "a", Id "b"]] }
+                            env = addNamedLambda converter initialEnvironment
+                            expression = Typed
+                              (Typed (App (Id "convert") [Lit (LInt 1)]) (Id "b"))
+                              (Id "String")
+                        elaborateExpr env Map.empty (Just (Id "String")) expression
+                          `shouldBe` Typed
+                            (Typed
+                              (Typed
+                                (App (Id "convert") [Typed (Lit (LInt 1)) (Id "Int")])
+                                (Id "String"))
+                              (Id "b"))
+                            (Id "String")
+
+                    it "closes return-directed evidence in a Tulam source program" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P50_Phase4_EvidenceResolution.tl") st)
+                            initLogState
+                        let compilerEnv = currentEnvironment finalSt
+                        case Map.lookup "p50_int_text" (topLambdasR compilerEnv) of
+                            Nothing -> expectationFailure "Expected p50_int_text Stage-R"
+                            Just stageLambda ->
+                                case collectEvidenceIssuesR "native" compilerEnv
+                                       "p50_int_text" stageLambda of
+                                    [] -> pure ()
+                                    issues -> expectationFailure $
+                                      show issues ++ "\nStage-R: " ++ show (elabLamBody stageLambda)
+
+                    it "keeps generic and concrete applied evidence heads distinct" $ do
+                        semanticTypeKey (App (Id "List") [Id "a"])
+                          `shouldBe` "List(a)"
+                        semanticTypeKey (App (Id "List") [Id "Int"])
+                          `shouldBe` "List(Int)"
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P50_Phase4_EvidenceResolution.tl") st)
+                            initLogState
+                        let providers = instanceLambdas (currentEnvironment finalSt)
+                        Map.member (mkInstanceKey "p50_describe" ["List(a)"] Nothing)
+                            providers `shouldBe` True
+                        Map.member (mkInstanceKey "p50_describe" ["List(Int)"] Nothing)
+                            providers `shouldBe` True
+
+                describe "law and representation validation" $ do
+                    let lawId = mkSemanticId DeclarationIdentity Nothing
+                            SourceInteractive "Choice.identity" 0
+                        evidenceId = mkSemanticId InstanceIdentity Nothing
+                            SourceInteractive "Choice(Int)" 0
+                        law = LawDecl lawId "Choice"
+                            (mkLambda "identity" [Var "x" (Id "Int") UNDEFINED]
+                              UNDEFINED UNDEFINED)
+                            (PropEq (Id "x") (Id "x"))
+                            ValidationUnchecked [] SourceInteractive
+                        evidence = EvidenceDecl evidenceId "Choice" Nothing
+                            [Id "Int"] ["choose"] [] CanonicalEvidence SourceInteractive
+
+                    it "tracks validation independently for each law/evidence pair" $ do
+                        let env = addEvidenceDecl evidence
+                                (addLawDecl law initialEnvironment)
+                        lookupLawValidation lawId evidenceId env
+                          `shouldBe` Just ValidationUnchecked
+                        lawValidationPairs env `shouldSatisfy` \pairs -> case pairs of
+                            [(_, selected, ValidationUnchecked)] ->
+                                evidenceDeclId selected == evidenceId
+                            _ -> False
+
+                    it "centralizes the optimizer trust policy" $ do
+                        let env0 = addEvidenceDecl evidence
+                                (addLawDecl law initialEnvironment)
+                        case setLawValidationStatus lawId evidenceId
+                               ValidationTested env0 of
+                            Left problem -> expectationFailure problem
+                            Right tested -> do
+                                optimizerMayUseLaw OptimizerSoundOnly lawId evidenceId tested
+                                  `shouldBe` False
+                                optimizerMayUseLaw OptimizerAllowTrusted lawId evidenceId tested
+                                  `shouldBe` False
+                        case setLawValidationStatus lawId evidenceId
+                               ValidationTrusted env0 of
+                            Left problem -> expectationFailure problem
+                            Right trusted -> do
+                                optimizerMayUseLaw OptimizerSoundOnly lawId evidenceId trusted
+                                  `shouldBe` False
+                                optimizerMayUseLaw OptimizerAllowTrusted lawId evidenceId trusted
+                                  `shouldBe` True
+                        case setLawValidationStatus lawId evidenceId
+                               ValidationProved env0 of
+                            Left problem -> expectationFailure problem
+                            Right proved ->
+                                optimizerMayUseLaw OptimizerSoundOnly lawId evidenceId proved
+                                  `shouldBe` True
+
+                    it "does not select a repr default by insertion order" $ do
+                        let toInt = mkLambda "toRepr"
+                                [Var "x" (Id "Digit") UNDEFINED]
+                                (Lit (LInt 0)) (Id "Int")
+                            fromInt = mkLambda "fromRepr"
+                                [Var "x" (Id "Int") UNDEFINED]
+                                (Id "Digit") (Id "Digit")
+                            toString = mkLambda "toRepr"
+                                [Var "x" (Id "Digit") UNDEFINED]
+                                (Lit (LString "")) (Id "String")
+                            fromString = mkLambda "fromRepr"
+                                [Var "x" (Id "String") UNDEFINED]
+                                (Id "Digit") (Id "Digit")
+                            ambiguous = addRepr "Digit" "String" False
+                                toString fromString Nothing
+                                  (addRepr "Digit" "Int" False
+                                    toInt fromInt Nothing initialEnvironment)
+                            coherent = addRepr "Digit" "String" True
+                                toString fromString Nothing
+                                  (addRepr "Digit" "Int" False
+                                    toInt fromInt Nothing initialEnvironment)
+                        resolveDefaultRepr "Digit" ambiguous `shouldSatisfy` \result ->
+                            case result of Left message -> "ambiguous" `isInfixOf` message; _ -> False
+                        case resolveDefaultRepr "Digit" coherent of
+                            Right selected -> reprStorageType selected `shouldBe` "String"
+                            Left problem -> expectationFailure problem
+
+                    it "validates repr conversion and invariant signatures" $ do
+                        let validTo = Function (mkLambda "toRepr"
+                                [Var "x" (Id "Digit") UNDEFINED]
+                                (Lit (LInt 0)) (Id "Int"))
+                            validFrom = Function (mkLambda "fromRepr"
+                                [Var "x" (Id "Int") UNDEFINED]
+                                (Id "Digit") (Id "Digit"))
+                            badTo = Function (mkLambda "toRepr"
+                                [Var "x" (Id "Int") UNDEFINED]
+                                (Lit (LInt 0)) (Id "Int"))
+                            validInvariant = Just (Function (mkLambda "invariant"
+                                [Var "x" (Id "Int") UNDEFINED]
+                                (Id "True") (Id "Bool")))
+                            badInvariant = Just (Function (mkLambda "invariant"
+                                [Var "x" (Id "Digit") UNDEFINED]
+                                (Lit (LInt 0)) (Id "Int")))
+                        validateReprContract (Id "Digit") (Id "Int")
+                            [validTo, validFrom] validInvariant `shouldBe` []
+                        validateReprContract (Id "Digit") (Id "Int")
+                            [badTo, validFrom] Nothing `shouldSatisfy`
+                              Prelude.any (\issue -> reprIssueCode issue == "TLC-REPR-0004")
+                        validateReprContract (Id "Digit") (Id "Int")
+                            [validTo, validFrom] badInvariant `shouldSatisfy`
+                              Prelude.any (\issue -> reprIssueCode issue == "TLC-REPR-0005")
+
+                    it "type checks repr conversion bodies" $ do
+                        let compilerEnv = currentEnvironment st
+                            checkerEnv = buildTCEnvFromEnvironment compilerEnv
+                            badTo = Function (mkLambda "toRepr"
+                                [Var "x" (Id "Bool") UNDEFINED]
+                                (Id "True") (Id "Int"))
+                            validFrom = Function (mkLambda "fromRepr"
+                                [Var "x" (Id "Int") UNDEFINED]
+                                (Id "False") (Id "Bool"))
+                            declaration = Repr (Id "Bool") (Id "Int") False
+                                [badTo, validFrom] Nothing
+                        case runTC (checkTopLevel declaration) checkerEnv
+                               (initTCState TCStrict) of
+                            Left errors -> Prelude.map showTCError errors
+                                `shouldSatisfy` Prelude.any (isInfixOf "Type mismatch")
+                            Right _ -> expectationFailure
+                                "A repr conversion body with the wrong result type must fail"
+
+                    it "elaborates repr member projections before Stage-R lowering" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P53_Phase4_ReprProperties.tl") st)
+                            initLogState
+                        let compilerEnv = currentEnvironment finalSt
+                            packed = Prelude.filter
+                              ((== "P53PackedBit") . reprStorageType)
+                              (lookupRepr "P53Bit" compilerEnv)
+                        case packed of
+                            [evidence] -> case Map.lookup (reprFromStorageKey evidence)
+                                               (instanceLambdasR compilerEnv) of
+                                Nothing -> expectationFailure
+                                    "Expected Stage-R fromRepr provider"
+                                Just stageLambda -> do
+                                    show (elabLamBody stageLambda)
+                                      `shouldSatisfy` isInfixOf "EProject (\"encoded\",0)"
+                                    show (elabLamBody stageLambda)
+                                      `shouldNotSatisfy` isInfixOf "EProject (\"encoded\",-1)"
+                            other -> expectationFailure $
+                                "Expected one P53PackedBit repr, got: " ++ show other
+
+                describe "direct Stage-R to CLM lowering" $ do
+                    it "carries stable call identity and intent across the boundary" $ do
+                        let lam = mkLambda "caller" []
+                                  (App (Id "callee") [Lit (LInt 7)]) (Id "Int")
+                        case toStageRLambda initialEnvironment Map.empty ("caller", lam) of
+                            Just (_, rlam) ->
+                                let result = lowerElabLambda initialEnvironment Map.empty Map.empty rlam
+                                in case (elabCLMLambda result, elabCLMCalls result) of
+                                    (CLMLam [] (CLMAPP (CLMID "callee") [CLMLIT (LInt 7)]),
+                                     [LoweredCall callId _ DirectCall]) ->
+                                        show callId `shouldSatisfy` (not . Prelude.null)
+                                    other -> expectationFailure $
+                                        "Unexpected direct lowering result: " ++ show other
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "applies target overlays only to the same evidence head" $ do
+                        let digitKey = mkInstanceKey "==" ["Digit"] Nothing
+                            boolKey = mkInstanceKey "==" ["Bool"] Nothing
+                            canonical = mkLambda "=="
+                                [Var "x" (Id "Digit") UNDEFINED,
+                                 Var "y" (Id "Digit") UNDEFINED]
+                                (Id "True") (Id "Bool")
+                            boolTarget = mkLambda "=="
+                                [Var "x" (Id "Bool") UNDEFINED,
+                                 Var "y" (Id "Bool") UNDEFINED]
+                                Intrinsic (Id "Bool")
+                            env = addInstanceLambda "==" ["Digit"] Nothing
+                                canonical initialEnvironment
+                            targetMap = Map.singleton boolKey boolTarget
+                            lam = mkLambda "compareDigits"
+                                [Var "x" (Id "Digit") UNDEFINED,
+                                 Var "y" (Id "Digit") UNDEFINED]
+                                (Typed (App (Id "==")
+                                  [Typed (Id "x") (Id "Digit"),
+                                   Typed (Id "y") (Id "Digit")]) (Id "Bool"))
+                                (Id "Bool")
+                        case toStageRLambda env Map.empty ("compareDigits", lam) of
+                            Just (_, rlam) ->
+                                elabCLMLambda (lowerElabLambda env targetMap Map.empty rlam)
+                                  `shouldBe` CLMLam
+                                    [("x", CLMID "Digit"), ("y", CLMID "Digit")]
+                                    (CLMAPP (CLMID digitKey) [CLMID "x", CLMID "y"])
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "resolves evidence from scoped argument expression types" $ do
+                        let digitKey = mkInstanceKey "==" ["Digit"] Nothing
+                            canonical = mkLambda "=="
+                                [Var "x" (Id "Digit") UNDEFINED,
+                                 Var "y" (Id "Digit") UNDEFINED]
+                                (Id "True") (Id "Bool")
+                            env = addInstanceLambda "==" ["Digit"] Nothing
+                                canonical initialEnvironment
+                            lam = mkLambda "defaultCompare"
+                                [Var "x" (Id "Digit") UNDEFINED,
+                                 Var "y" (Id "Digit") UNDEFINED]
+                                (App (Id "==") [Id "x", Id "y"])
+                                (Id "Bool")
+                        case toStageRLambda env Map.empty ("defaultCompare", lam) of
+                            Just (_, rlam) ->
+                                elabCLMLambda (lowerElabLambda env Map.empty Map.empty rlam)
+                                  `shouldBe` CLMLam
+                                    [("x", CLMID "Digit"), ("y", CLMID "Digit")]
+                                    (CLMAPP (CLMID digitKey) [CLMID "x", CLMID "y"])
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "lowers callable record fields as closure applications" $ do
+                        let dictionaryType = Id "Dictionary"
+                            fieldType = Pi Nothing (Id "Int") (Id "String")
+                            field = Typed
+                                (RecFieldAccess ("display", 0)
+                                  (Typed (Id "dictionary") dictionaryType))
+                                fieldType
+                            lam = mkLambda "useDictionary"
+                                [ Var "dictionary" dictionaryType UNDEFINED
+                                , Var "item" (Id "Int") UNDEFINED
+                                ]
+                                (Typed (App field [Typed (Id "item") (Id "Int")])
+                                  (Id "String"))
+                                (Id "String")
+                        case toStageRLambda initialEnvironment Map.empty
+                               ("useDictionary", lam) of
+                            Just (_, rlam) ->
+                                elabCLMLambda (lowerElabLambda initialEnvironment
+                                  Map.empty Map.empty rlam) `shouldBe`
+                                    CLMLam
+                                      [("dictionary", CLMID "Dictionary"),
+                                       ("item", CLMID "Int")]
+                                      (CLMAPP
+                                        (CLMFieldAccess ("display", 0)
+                                          (CLMID "dictionary"))
+                                        [CLMID "item"])
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
 
             -- T1.4: countCLMIAP surfaces residual implicit-param dispatch.
             describe "T1.4 countCLMIAP (residual dispatch detection)" $ do
