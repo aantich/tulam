@@ -39,20 +39,73 @@
     {
       "phase": 5,
       "title": "Effect rows, handlers, and resumptions",
+      "minimumPositiveCases": 15,
+      "minimumNegativeCases": 18,
       "positiveCases": [
         "effects-actions",
         "deep-resumptions",
         "open-effect-rows",
         "scoped-resume",
         "default-deep-handler",
-        "handler-effect-transform"
+        "handler-effect-transform",
+        "effect-row-algebra",
+        "nested-handler-scope",
+        "resumption-modes",
+        "action-sequencing",
+        "default-lexical-precedence",
+        "exception-abort",
+        "effectful-class-method",
+        "parameterized-effects",
+        "handler-return-transform"
       ],
       "negativeCases": [
         "reject-affine-multi-resume",
         "reject-unhandled-effect",
         "reject-unhandled-effect-branch",
         "reject-resume-escape",
-        "reject-default-handler-conflict"
+        "reject-default-handler-conflict",
+        "reject-duplicate-effect-label",
+        "reject-handler-missing-operation",
+        "reject-handler-argument-mismatch",
+        "reject-resume-value-mismatch",
+        "reject-resume-outside-handler",
+        "reject-abortive-resume",
+        "reject-linear-path-without-resume",
+        "reject-unrelated-handler-discharge",
+        "reject-residual-effect-dropped",
+        "reject-default-does-not-purify",
+        "reject-open-row-effect-loss",
+        "reject-duplicate-handler-operation",
+        "reject-handler-introduced-effect-hidden"
+      ],
+      "coverageAreas": [
+        {"id": "row-inference-normalization", "cases": ["effects-actions", "effect-row-algebra", "reject-duplicate-effect-label"]},
+        {"id": "open-row-unification", "cases": ["open-effect-rows", "reject-open-row-effect-loss"]},
+        {"id": "row-subsumption-residuals", "cases": ["effect-row-algebra", "handler-effect-transform", "reject-unrelated-handler-discharge", "reject-residual-effect-dropped"]},
+        {"id": "handler-completeness-operation-typing", "cases": ["parameterized-effects", "reject-handler-missing-operation", "reject-handler-argument-mismatch", "reject-resume-value-mismatch", "reject-duplicate-handler-operation"]},
+        {"id": "handler-parameterization-scope", "cases": ["effects-actions", "parameterized-effects", "nested-handler-scope"]},
+        {"id": "deep-handler-semantics", "cases": ["deep-resumptions", "default-deep-handler", "nested-handler-scope"]},
+        {"id": "abortive-resumptions", "cases": ["resumption-modes", "exception-abort", "handler-return-transform", "reject-abortive-resume"]},
+        {"id": "linear-resumptions", "cases": ["resumption-modes", "reject-linear-path-without-resume"]},
+        {"id": "affine-resumptions", "cases": ["scoped-resume", "reject-affine-multi-resume"]},
+        {"id": "multi-shot-resumptions", "cases": ["deep-resumptions", "resumption-modes", "reject-affine-multi-resume"]},
+        {"id": "resumption-scope-escape", "cases": ["scoped-resume", "reject-resume-escape", "reject-resume-outside-handler"]},
+        {"id": "handler-result-introduced-effects", "cases": ["handler-effect-transform", "handler-return-transform", "reject-handler-introduced-effect-hidden"]},
+        {"id": "defaults-lexical-precedence", "cases": ["default-deep-handler", "default-lexical-precedence", "reject-default-handler-conflict", "reject-default-does-not-purify"]},
+        {"id": "action-sequencing-order", "cases": ["effects-actions", "action-sequencing", "effect-row-algebra"]},
+        {"id": "unhandled-effect-rejection", "cases": ["reject-unhandled-effect", "reject-unhandled-effect-branch", "reject-residual-effect-dropped", "reject-open-row-effect-loss"]},
+        {"id": "exception-behavior", "cases": ["exception-abort", "handler-return-transform"]},
+        {"id": "class-effect-composition", "minimumCases": 1, "cases": ["effectful-class-method"]}
+      ],
+      "deferredInteractions": [
+        {"id": "effects-laziness", "ownerPhases": [7], "status": "needs-focused-programs", "reason": "Phase 7 must define and test effect-indexed suspension without allowing pure Lazy values to capture effects."},
+        {"id": "target-handler-equivalence", "ownerPhases": [8, 11], "status": "needs-focused-programs", "reason": "Target planning must exist before portable and target-specific handlers can be compared through one canonical operation."},
+        {"id": "effects-async-stm", "ownerPhases": [10, 12], "status": "needs-focused-programs", "reason": "The async, cancellation, and transaction libraries must expose their approved effect contracts before focused composition programs can be written."}
+      ],
+      "blockedCoverage": [
+        {"id": "normal-return-transformation", "approvalRequired": true, "reason": "The approved documents require explicit handler return transformation but define no surface clause for normally returned values."},
+        {"id": "resource-cleanup-finalization", "approvalRequired": true, "reason": "No approved standard resource contract exposes release on completion, abort, cancellation, and failure for a Tulam program to observe."},
+        {"id": "same-name-operation-resolution", "approvalRequired": true, "reason": "Operation IDs are qualified internally, but the source rule for selecting between two effects that declare the same operation name is not specified."}
       ]
     }
   ],
@@ -477,7 +530,7 @@
       "expectation": "execute",
       "baseline": "xfail",
       "targets": ["llvm"],
-      "assertions": {"llvm": 1},
+      "assertions": {"llvm": 4},
       "features": ["types.effects", "effects.declaration", "effects.handlers", "effects.resumption", "effects.default"],
       "knownGap": {"phase": 5, "issue": "Deep handlers and qualified scoped resumptions", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F06_DeepResumptions.*unexpected.*r"}
     },
@@ -798,7 +851,7 @@
       "expectation": "execute",
       "baseline": "xfail",
       "targets": ["llvm"],
-      "assertions": {"llvm": 0},
+      "assertions": {"llvm": 3},
       "features": ["types.effects", "effects.rows"],
       "knownGap": {"phase": 5, "issue": "Parse and elaborate a pure open effect row", "observedStage": "parse", "observedPattern": "unexpected.*\\{"}
     },
@@ -839,9 +892,9 @@
       "expectation": "execute",
       "baseline": "xfail",
       "targets": ["llvm"],
-      "assertions": {"llvm": 1},
+      "assertions": {"llvm": 3},
       "features": ["effects.declaration", "effects.handlers", "effects.resumption"],
-      "knownGap": {"phase": 5, "issue": "Bind and type scoped resume inside a handler clause", "observedStage": "type", "observedPattern": "Unbound variable: F20Once"}
+      "knownGap": {"phase": 5, "issue": "Bind and type scoped resume inside a handler clause", "observedStage": "type", "observedPattern": "Unbound variable: F20Affine"}
     },
     {
       "id": "telescope-projection-in-type",
@@ -1028,7 +1081,7 @@
       "expectation": "execute",
       "baseline": "xfail",
       "targets": ["llvm"],
-      "assertions": {"llvm": 1},
+      "assertions": {"llvm": 2},
       "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.default", "actions.expression"],
       "knownGap": {"phase": 5, "issue": "Type default deep handlers and reinstall them around resumed continuations", "observedStage": "type", "observedPattern": "Type mismatch: expected Eff.*F23Step.*Unbound variable: F23Increment"}
     },
@@ -1089,9 +1142,238 @@
       "expectation": "execute",
       "baseline": "xfail",
       "targets": ["llvm"],
-      "assertions": {"llvm": 1},
+      "assertions": {"llvm": 2},
       "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "actions.expression"],
       "knownGap": {"phase": 5, "issue": "Subtract a handled effect and retain effects introduced by the handler", "observedStage": "type", "observedPattern": "Type mismatch: expected Eff.*F27Read.*Unbound variable: F27TracedRead"}
+    },
+    {
+      "id": "effect-row-algebra",
+      "file": "tests/conformance/future/F28_EffectRowAlgebra.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "actions.expression", "static.subtyping"],
+      "knownGap": {"phase": 5, "issue": "Normalize, union, and directionally include closed effect rows", "observedStage": "type", "observedPattern": "Unbound variable: F28LeftOne"}
+    },
+    {
+      "id": "nested-handler-scope",
+      "file": "tests/conformance/future/F29_NestedHandlerScope.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "effects.declaration", "effects.handlers", "effects.resumption", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Implement nested lexical handler scope and deep reinstatement", "observedStage": "type", "observedPattern": "Unbound variable: F29AddTen"}
+    },
+    {
+      "id": "resumption-modes",
+      "file": "tests/conformance/future/F30_ResumptionModes.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["types.effects", "functions.requires", "effects.declaration", "effects.handlers", "effects.resumption", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Implement Abort, Linear, Affine, and Many resumption evidence", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F30_ResumptionModes.*unexpected.*r"}
+    },
+    {
+      "id": "action-sequencing",
+      "file": "tests/conformance/future/F31_ActionSequencing.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "actions.declaration", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Type and lower all action statement forms with effect rows", "observedStage": "type", "observedPattern": "Unbound variable: F31AddOne"}
+    },
+    {
+      "id": "default-lexical-precedence",
+      "file": "tests/conformance/future/F32_DefaultLexicalPrecedence.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.default", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Resolve lexical handlers before coherent deployment defaults", "observedStage": "type", "observedPattern": "Unbound variable: F32Explicit"}
+    },
+    {
+      "id": "exception-abort",
+      "file": "tests/conformance/future/F33_ExceptionAbort.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.application", "types.effects", "functions.requires", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "actions.expression"],
+      "knownGap": {"phase": 5, "issue": "Implement parameterized abortive exception effects", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F33_ExceptionAbort.*unexpected.*r"}
+    },
+    {
+      "id": "effectful-class-method",
+      "file": "tests/conformance/future/F34_EffectfulClassMethod.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["types.effects", "functions.lambda", "classes.declaration", "classes.objects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption"],
+      "knownGap": {"phase": 5, "issue": "Preserve latent effect rows through class methods and closures", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F34_EffectfulClassMethod.*unexpected.*\\{"}
+    },
+    {
+      "id": "parameterized-effects",
+      "file": "tests/conformance/future/F35_ParameterizedEffects.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.application", "types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption"],
+      "knownGap": {"phase": 5, "issue": "Type parameterized effect contracts and handler installations", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F35_ParameterizedEffects.*unexpected.*\\("}
+    },
+    {
+      "id": "handler-return-transform",
+      "file": "tests/conformance/future/F36_HandlerReturnTransform.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "xfail",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["types.application", "types.effects", "data.sum-fields", "control.match", "functions.requires", "effects.declaration", "effects.handlers", "effects.resumption"],
+      "knownGap": {"phase": 5, "issue": "Represent abortive handler result-type transformation", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*F36_HandlerReturnTransform.*unexpected.*r"}
+    },
+    {
+      "id": "reject-duplicate-effect-label",
+      "file": "tests/conformance/negative/N30_DuplicateEffectLabel.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "duplicate effect (row )?label ['\"]?read|effect row label ['\"]?read['\"]? occurs more than once",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject duplicate labels while normalizing effect rows", "observedStage": "type", "observedPattern": "Type mismatch: expected Eff \\{read:N30Read, read:N30Read\\} Int but got Int"}
+    },
+    {
+      "id": "reject-handler-missing-operation",
+      "file": "tests/conformance/negative/N31_HandlerMissingOperation.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "handler N31Incomplete (is )?missing (required )?operation n31_right",
+      "features": ["effects.declaration", "effects.handlers", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Check handler completeness against its effect contract", "observedStage": "frontend", "observedPattern": "N31_HandlerMissingOperation"}
+    },
+    {
+      "id": "reject-handler-argument-mismatch",
+      "file": "tests/conformance/negative/N32_HandlerArgumentMismatch.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "handler operation n32_convert.*parameter.*expected Int.*String|n32_convert.*inherited.*Int.*declared.*String",
+      "features": ["effects.declaration", "effects.handlers", "static.bidirectional", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Check handler operation parameters against inherited Pi types", "observedStage": "frontend", "observedPattern": "Loading file: tests/conformance/negative/N32_HandlerArgumentMismatch.tl"}
+    },
+    {
+      "id": "reject-resume-value-mismatch",
+      "file": "tests/conformance/negative/N33_ResumeValueMismatch.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "resume argument.*expected Int.*String|cannot resume.*String.*operation result.*Int",
+      "features": ["effects.declaration", "effects.handlers", "effects.resumption", "static.bidirectional", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Type resume arguments from operation result types", "observedStage": "frontend", "observedPattern": "Loading file: tests/conformance/negative/N33_ResumeValueMismatch.tl"}
+    },
+    {
+      "id": "reject-resume-outside-handler",
+      "file": "tests/conformance/negative/N34_ResumeOutsideHandler.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "resume is only available inside a resumable handler operation|resume.*outside.*handler operation scope",
+      "features": ["effects.resumption", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Diagnose resume outside a handler operation scope", "observedStage": "type", "observedPattern": "Unbound variable: resume"}
+    },
+    {
+      "id": "reject-abortive-resume",
+      "file": "tests/conformance/negative/N35_AbortiveEffectResumed.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "Abort-qualified effect.*cannot resume|cannot resume.*Abort-qualified effect",
+      "features": ["functions.requires", "effects.declaration", "effects.handlers", "effects.resumption", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject resume for an Abort-qualified effect", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*N35_AbortiveEffectResumed.*unexpected.*r"}
+    },
+    {
+      "id": "reject-linear-path-without-resume",
+      "file": "tests/conformance/negative/N36_LinearPathWithoutResume.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "Linear continuation.*exactly once on every path|linear handler.*path.*does not resume",
+      "features": ["control.if", "functions.requires", "effects.declaration", "effects.handlers", "effects.resumption", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Require one resume on every Linear handler path", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*N36_LinearPathWithoutResume.*unexpected.*r"}
+    },
+    {
+      "id": "reject-unrelated-handler-discharge",
+      "file": "tests/conformance/negative/N37_UnrelatedHandlerDoesNotDischarge.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "unhandled effect label ['\"]?right|residual effect N37Right.*pure result",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.unhandled-rejection", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Preserve effects not implemented by the installed handler", "observedStage": "type", "observedPattern": "Unbound variable: N37HandleLeft"}
+    },
+    {
+      "id": "reject-residual-effect-dropped",
+      "file": "tests/conformance/negative/N38_ResidualEffectDropped.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "unhandled effect label ['\"]?right|residual effect N38Right.*pure result",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.unhandled-rejection", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Subtract only the handled label and retain every residual effect", "observedStage": "type", "observedPattern": "Type mismatch: expected Eff \\{left:N38Left, right:N38Right\\} Int but got Int.*Unbound variable: N38HandleLeft"}
+    },
+    {
+      "id": "reject-default-does-not-purify",
+      "file": "tests/conformance/negative/N39_DefaultDoesNotPurify.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "default handler does not remove.*N39Read.*source type|unhandled effect label ['\"]?read.*pure result",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.default", "effects.unhandled-rejection", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Keep default-handled effects visible in source signatures", "observedStage": "frontend", "observedPattern": "N39_DefaultDoesNotPurify"}
+    },
+    {
+      "id": "reject-open-row-effect-loss",
+      "file": "tests/conformance/negative/N40_OpenRowEffectLoss.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "cannot discard open effect (row )?tail|open effect row.*cannot inhabit.*pure result",
+      "features": ["types.effects", "effects.rows", "effects.unhandled-rejection", "functions.lambda", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Prevent higher-order functions from dropping an open effect tail", "observedStage": "parse", "observedPattern": "TLC-PARSE-0001.*N40_OpenRowEffectLoss.*unexpected.*\\{"}
+    },
+    {
+      "id": "reject-duplicate-handler-operation",
+      "file": "tests/conformance/negative/N41_DuplicateHandlerOperation.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "handler N41Duplicate.*operation n41_read.*more than once|duplicate handler operation n41_read",
+      "features": ["effects.declaration", "effects.handlers", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Reject competing operation implementations within one handler", "observedStage": "frontend", "observedPattern": "N41_DuplicateHandlerOperation"}
+    },
+    {
+      "id": "reject-handler-introduced-effect-hidden",
+      "file": "tests/conformance/negative/N42_HandlerIntroducedEffectHidden.tl",
+      "expectation": "reject",
+      "baseline": "xfail",
+      "targets": ["frontend"],
+      "diagnosticPattern": "handler N42TracedRead introduces.*N42Trace.*pure result|unhandled handler effect label ['\"]?trace",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.unhandled-rejection", "actions.expression", "static.strict"],
+      "knownGap": {"phase": 5, "issue": "Add handler implementation effects to the handled result row", "observedStage": "type", "observedPattern": "Unbound variable: N42TracedRead"}
     }
   ]
 }

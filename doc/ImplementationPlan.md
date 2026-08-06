@@ -525,10 +525,29 @@ refinement composes with this rule when Phase 8 introduces target plans.
 - cleanup and exception behavior is differential-tested.
 
 The catalog registers this gate before implementation in `plannedPhaseGates`:
-six positive Tulam programs must execute through LLVM native and five negative
-programs must reject. The matrix covers ordinary and nested handlers, open
-rows, deep/default handlers, scoped and affine resumptions, unhandled effects,
-resumption escape, default coherence, and handler-induced effect rows.
+15 positive Tulam programs containing 46 LLVM assertions must execute and 18
+negative programs must reject for their specified effect diagnostic. Seventeen
+enforced coverage areas exercise closed/open row algebra, normalization,
+subsumption and residuals, handler completeness and typing, parameterization,
+lexical/deep scope, all four resumption modes, escape analysis, handler result
+and effect transformation, defaults, action order, unhandled effects,
+exceptions, and class/effect composition. Every positive case has a nonzero
+assertion count, every Phase 5 known gap belongs to the gate, and every gate
+case belongs to a named coverage area.
+
+Interactions whose other half is owned by a later phase are registered as
+deferred obligations rather than misreported as covered. Effects with laziness
+are owned by Phase 7, target-handler equivalence by Phases 8/11, and async/STM
+by Phases 10/12. Three design-level test prerequisites remain explicit and must not
+be filled in by implementation guesswork: the surface has no approved handler
+clause for transforming normally returned values, and the standard resource
+contract has no approved observable cleanup/finalization API. In addition,
+operation IDs are normatively qualified inside the compiler but the source
+resolution rule for two effects declaring the same operation name is
+unspecified. The existing abortive transformation tests do not pretend to cover
+normal return. These contracts are recorded in `blockedCoverage` and require
+the surface/library approval gate before their final Tulam programs can be
+added.
 
 ## 11. Phase 6: Runtime and Backend Semantic Parity
 
@@ -856,17 +875,20 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 Phases 0 through 4 are complete. The highest-value sequence is now:
 
-1. start Phase 5 by normalizing effect rows and assigning stable Stage-R
+1. resolve the three documented Phase 5 test-design prerequisites without
+   inventing syntax or standard-library contracts, then add their approved
+   Tulam programs to the enforced gate;
+2. start Phase 5 by normalizing effect rows and assigning stable Stage-R
    identities to every effect operation and handler obligation;
-2. implement deep handler scope and lexically scoped `resume`, then enforce the
+3. implement deep handler scope and lexically scoped `resume`, then enforce the
    approved affine default and explicit `Abort`, `Linear`, and `Many`
    requirements without changing surface rules;
-3. lower statically known one-shot handlers to direct control flow and add
+4. lower statically known one-shot handlers to direct control flow and add
    selective CPS/runtime frames for dynamic or multi-shot resumptions;
-4. rebase actions, mutation, Console, FileIO, State, exceptions, cancellation,
+5. rebase actions, mutation, Console, FileIO, State, exceptions, cancellation,
    and cleanup on the same effect model, with focused tulam positive and
    negative programs for every family;
-5. close the remaining LLVM effects XFAIL and benchmark direct-handler lowering
+6. close the remaining LLVM effects XFAIL and benchmark direct-handler lowering
    before proceeding to Phase 6 runtime/memory parity.
 
 The complete surface-language conformance catalog is the main acceptance gate

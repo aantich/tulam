@@ -9,10 +9,10 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 100,
-        "programs": 91,
-        "resultRows": 91,
+        "programs": 113,
+        "resultRows": 113,
         "passRows": 64,
-        "knownGapRows": 27,
+        "knownGapRows": 49,
         "failures": 0,
         "unexpectedPasses": 0
       },

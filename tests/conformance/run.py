@@ -192,24 +192,109 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
         phase = gate["phase"]
         positive_ids = gate.get("positiveCases", [])
         negative_ids = gate.get("negativeCases", [])
-        if len(set(positive_ids)) < 2 or len(set(negative_ids)) < 2:
+        minimum_positive = gate.get("minimumPositiveCases", 2)
+        minimum_negative = gate.get("minimumNegativeCases", 2)
+        if (len(set(positive_ids)) < minimum_positive
+                or len(set(negative_ids)) < minimum_negative):
             raise ValueError(
-                f"planned phase {phase} needs multiple positive and negative programs"
+                f"planned phase {phase} needs at least {minimum_positive} positive "
+                f"and {minimum_negative} negative programs"
             )
+        if (len(positive_ids) != len(set(positive_ids))
+                or len(negative_ids) != len(set(negative_ids))
+                or set(positive_ids) & set(negative_ids)):
+            raise ValueError(f"planned phase {phase} has duplicate or conflicting case ids")
+        gate_ids = set(positive_ids) | set(negative_ids)
         for case_id in positive_ids:
             case = cases_by_id.get(case_id)
             if case is None:
                 raise ValueError(f"planned phase {phase} has unknown case {case_id}")
             if (case["expectation"] != "execute" or "llvm" not in case["targets"]
-                    or "llvm" not in case.get("assertions", {})):
+                    or not isinstance(case.get("assertions", {}).get("llvm"), int)
+                    or case["assertions"]["llvm"] <= 0):
                 raise ValueError(
-                    f"planned phase {phase} positive case {case_id} must define LLVM execution"
+                    f"planned phase {phase} positive case {case_id} must define "
+                    "at least one LLVM assertion"
                 )
             if (case["baseline"] == "xfail"
                     and case["knownGap"].get("phase") != phase):
                 raise ValueError(
                     f"planned phase {phase} case {case_id} belongs to another gap phase"
                 )
+
+        coverage_areas = gate.get("coverageAreas", [])
+        area_ids = [area["id"] for area in coverage_areas]
+        if not coverage_areas or len(area_ids) != len(set(area_ids)):
+            raise ValueError(
+                f"planned phase {phase} needs uniquely named coverage areas"
+            )
+        covered_ids: set[str] = set()
+        for area in coverage_areas:
+            area_case_ids = area.get("cases", [])
+            minimum_cases = area.get("minimumCases", 2)
+            if len(set(area_case_ids)) < minimum_cases:
+                raise ValueError(
+                    f"planned phase {phase} coverage area {area['id']} needs "
+                    f"at least {minimum_cases} independent programs"
+                )
+            unknown = set(area_case_ids) - gate_ids
+            if unknown:
+                raise ValueError(
+                    f"planned phase {phase} coverage area {area['id']} references "
+                    f"cases outside its gate: {', '.join(sorted(unknown))}"
+                )
+            covered_ids.update(area_case_ids)
+        uncovered = gate_ids - covered_ids
+        if uncovered:
+            raise ValueError(
+                f"planned phase {phase} gate cases lack a coverage area: "
+                + ", ".join(sorted(uncovered))
+            )
+
+        deferred_interactions = gate.get("deferredInteractions", [])
+        deferred_ids = [interaction.get("id") for interaction in deferred_interactions]
+        if len(deferred_ids) != len(set(deferred_ids)):
+            raise ValueError(f"planned phase {phase} has duplicate deferred interactions")
+        for interaction in deferred_interactions:
+            owner_phases = interaction.get("ownerPhases", [])
+            interaction_ids = interaction.get("cases", [])
+            if (not interaction.get("id") or not owner_phases
+                    or not interaction.get("status")
+                    or not interaction.get("reason")):
+                raise ValueError(
+                    f"planned phase {phase} has incomplete deferred interaction "
+                    f"{interaction.get('id', '<unnamed>')}"
+                )
+            unknown = set(interaction_ids) - set(cases_by_id)
+            if unknown:
+                raise ValueError(
+                    f"planned phase {phase} deferred interaction "
+                    f"{interaction['id']} has unknown cases: "
+                    + ", ".join(sorted(unknown))
+                )
+
+        blocked_coverage = gate.get("blockedCoverage", [])
+        blocked_ids = [blocked.get("id") for blocked in blocked_coverage]
+        if len(blocked_ids) != len(set(blocked_ids)):
+            raise ValueError(f"planned phase {phase} has duplicate blocked coverage")
+        for blocked in blocked_coverage:
+            if (not blocked.get("id") or not blocked.get("approvalRequired")
+                    or not blocked.get("reason")):
+                raise ValueError(
+                    f"planned phase {phase} has an incomplete blocked-coverage entry"
+                )
+
+        unowned_gaps = {
+            case["id"]
+            for case in cases
+            if case.get("baseline") == "xfail"
+            and case.get("knownGap", {}).get("phase") == phase
+        } - gate_ids
+        if unowned_gaps:
+            raise ValueError(
+                f"phase {phase} known gaps are absent from its planned gate: "
+                + ", ".join(sorted(unowned_gaps))
+            )
         for case_id in negative_ids:
             case = cases_by_id.get(case_id)
             if case is None:

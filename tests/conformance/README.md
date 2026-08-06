@@ -46,6 +46,25 @@ Useful focused runs:
 ./tests/run_conformance.sh --list
 ```
 
+The planned Phase 5 gate is already executable as a test-first specification:
+15 positive programs define 46 required LLVM assertions and 18 negative
+programs define required static rejections. Run exactly that 33-case family
+while implementing effects with:
+
+```bash
+./tests/run_conformance.sh --family effects --no-build
+```
+
+`plannedPhaseGates[].coverageAreas` assigns every Phase 5 case to a semantic
+obligation. Catalog validation rejects zero-assertion positives, an undersized
+positive or negative matrix, unowned Phase 5 gaps, unknown cases, or a gate case
+that is not represented in the matrix. Cross-phase laziness, target, and
+concurrency interactions remain explicit obligations under
+`deferredInteractions` and retain their own implementation-phase ownership.
+`blockedCoverage` records contracts that cannot receive honest source programs
+until their programmer-visible rule or standard-library API is explicitly
+approved; those entries are never counted as covered cases.
+
 The runner builds the compiler unless `--no-build` is supplied. It writes a
 machine-readable report to `tests/conformance/results/latest.json` by default
 and always runs every selected case instead of stopping at the first failure.
@@ -90,8 +109,8 @@ do not substitute for either side of that gate.
 
 Before implementation begins, register the same matrix in
 `plannedPhaseGates`. Planned positive cases must already target LLVM and declare
-their assertion counts; planned negative cases must already expect rejection.
-This makes the completion boundary executable before compiler work can shift
-it.
+at least one assertion; planned negative cases must already expect rejection.
+Each planned case must belong to an enforced coverage area. This makes the
+completion boundary executable before compiler work can shift it.
 
 Do not change a normative expectation to preserve an implementation quirk.
