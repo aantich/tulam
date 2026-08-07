@@ -56,6 +56,6 @@ function main()
     let {
         u1 = putStrLn("Starting Sieve benchmark ...");
         total = newRef(0);
-        u2 = benchIter("Sieve", 10, 0, total);
+        u2 = benchIter("Sieve", 1000, 0, total);
         t = readRef(total)
-    } in benchSummary("Sieve", t, 10);
+    } in benchSummary("Sieve", t, 1000);

@@ -76,6 +76,6 @@ function main()
     let {
         u1 = putStrLn("Starting Towers benchmark ...");
         total = newRef(0);
-        u2 = benchIter("Towers", 10, 0, total);
+        u2 = benchIter("Towers", 1000, 0, total);
         t = readRef(total)
-    } in benchSummary("Towers", t, 10);
+    } in benchSummary("Towers", t, 1000);

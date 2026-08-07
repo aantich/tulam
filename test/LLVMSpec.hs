@@ -7,18 +7,23 @@ import System.Directory (doesFileExist, removeFile)
 import Control.Exception (bracket_)
 import qualified Data.HashMap.Strict as Map
 
-import Surface (Expr(Id, Typed, U, Pi), ConsTag(..), Literal(LInt, LFloat), Level(LConst))
+import Surface (Expr(..), ConsTag(..), Literal(LInt, LFloat), Level(LConst))
 import CLM
 import Backends.LLVM.LIR
 import Backends.LLVM.LIRToLLVM (EmitOptions(..), defaultEmitOptions,
                                 emitModule, emitModuleWithOptions,
                                 addRuntimeExterns)
 import Backends.LLVM.NativeCompile (fpContractClangArgs)
+import Backends.LLVM.NativeProvider (nativeMutableStorageMap)
 import qualified Data.HashSet as HSet
-import Backends.LLVM.CLMToLIR (lowerFunction, LowerError(..), sanitizeName,
+import Backends.LLVM.CLMToLIR (lowerFunction, lowerFunctionWithEscapes,
+                                analyzeNonEscapingParameters,
+                                MutableStorage(..),
+                                LowerError(..), sanitizeName,
                                 ExternInfo(..), ExternKind(..), ExternMap)
 import Backends.LLVM.ProviderPlan
 import Compiler.TargetProvider
+import Compiler.RuntimeCore
 import State (CurrentFlags(fpContractMode), FPContractMode(..), defaultFlags,
               fpContractModeName, parseFPContractMode)
 
@@ -34,6 +39,7 @@ testProviderPlan = TargetProviderPlan
   , providerTypeRepresentations = Map.fromList
       [ (SemanticTypeId "Int", TypeRepresentation LTInt64 LTInt64)
       , (SemanticTypeId "Bool", TypeRepresentation LTBool LTBool)
+      , (SemanticTypeId "Float32", TypeRepresentation LTFloat32 LTFloat32)
       , (SemanticTypeId "Unit", TypeRepresentation LTPtr LTVoid)
       ]
   , providerDefaultRepresentation = TypeRepresentation LTPtr LTPtr
@@ -104,6 +110,29 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       llvmReturnType testProviderPlan annotatedUnit `shouldBe` LTVoid
       llvmReturnType testProviderPlan boolFunction `shouldBe` LTBool
 
+    it "lifts selected atomic storage through mutable containers" $ do
+      let program = RuntimeCoreProgram
+            { runtimeEntryPoints = []
+            , runtimeFunctions = Map.empty
+            , runtimeSignatures = Map.fromList
+                [ ("typed", RuntimeSignature
+                    [ App (Id "MutArray") [Id "Float32"]
+                    , App (Id "Ref") [Id "Bool"]
+                    ]
+                    (EffType RowEmpty (App (Id "Array") [Id "Int"])))
+                ]
+            , runtimeOrigins = Map.empty
+            }
+      nativeMutableStorageMap testProviderPlan program `shouldBe`
+        Map.fromList
+          [ ("typed",
+              ( [ Just (ArrayStorage LTFloat32)
+                , Just (RefStorage LTBool)
+                ]
+              , Just (ArrayStorage LTInt64)
+              ))
+          ]
+
   describe "LLVM IR emission" $ do
     it "emits valid fibonacci module" $ do
       let ir = emitModule (addRuntimeExterns fibModule)
@@ -119,6 +148,35 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
     it "sizes and escapes Unicode globals by UTF-8 bytes" $ do
       let ir = emitModule (LModule "unicode" [LGlobalString "lambda" "λ"] [] [])
       ir `shouldContain` "@lambda = private unnamed_addr constant [3 x i8] c\"\\CE\\BB\\00\""
+
+    it "assigns distinct deterministic IDs to distinct attribute sets" $ do
+      let leaf = LFunction "leaf" [] LTInt64
+            [LBlock "entry" [] (LRet (LLitInt 1 LTInt64))]
+            False ["nounwind", "alwaysinline"]
+          helper = LFunction "helper" [] LTInt64
+            [LBlock "entry" [] (LRet (LLitInt 2 LTInt64))]
+            False ["nounwind", "inlinehint"]
+          repeated = leaf { lfuncName = "leaf_again" }
+          ir = emitModule (LModule "attributes" [] [leaf, helper, repeated] [])
+      ir `shouldContain` "define i64 @leaf() #0"
+      ir `shouldContain` "define i64 @helper() #1"
+      ir `shouldContain` "define i64 @leaf_again() #0"
+      ir `shouldContain` "attributes #0 = { nounwind alwaysinline }"
+      ir `shouldContain` "attributes #1 = { nounwind inlinehint }"
+
+    it "uses a fixed byte header and provider-selected array stride" $ do
+      let arrayFunction = LFunction "array_get"
+            [("array", LTPtr), ("index", LTInt64)] LTFloat32
+            [LBlock "entry"
+              [("item", LGepLoad (LVar "array" LTPtr)
+                (LVar "index" LTInt64) LTFloat32)]
+              (LRet (LVar "item" LTFloat32))]
+            False []
+          ir = emitModule (LModule "typed_array" [] [arrayFunction] [])
+      ir `shouldContain` "getelementptr i8, ptr %array, i64 8"
+      ir `shouldContain` "getelementptr float"
+      ir `shouldContain` "load float"
+      ir `shouldContain` "align 4"
 
   describe "Native compilation" $ do
     it "compiles and runs fibonacci(10) = 55" $ do
@@ -224,6 +282,40 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
                   (tripleFuncs ++ updateFuncs ++ [mainFunc]) []
           out <- compileAndRun (emitModule lmod)
           out `shouldBe` Right "15\n"
+
+    it "keeps references local through closed recursive helper parameters" $ do
+      let workerLam = CLMLam [("r", CLMID "Ref"), ("n", CLMID "Int")] $
+            CLMPROG
+              [ CLMAPP (CLMID "__readref") [CLMID "r"]
+              , CLMAPP (CLMID "worker") [CLMID "r", CLMID "n"]
+              ]
+          captureLam = CLMLam [("r", CLMID "Ref")] $
+            CLMCON (ConsTag "Box" 1) [CLMID "r"]
+          rootLam = CLMLam [] $
+            CLMAPP
+              (CLMLAM (CLMLam [("r", CLMID "Ref")] $
+                CLMPROG
+                  [ CLMAPP (CLMID "worker") [CLMID "r", CLMLIT (LInt 0)]
+                  , CLMAPP (CLMID "__readref") [CLMID "r"]
+                  ]))
+              [CLMAPP (CLMID "__newref") [CLMLIT (LInt 5)]]
+          functions = Map.fromList
+            [("worker", workerLam), ("capture", captureLam), ("root", rootLam)]
+          summaries = analyzeNonEscapingParameters functions
+          funcMap = Map.fromList
+            [ ("worker", ("tulam_worker", [LTPtr, LTInt64], LTVoid))
+            , ("capture", ("tulam_capture", [LTPtr], LTPtr))
+            , ("root", ("tulam_root", [], LTInt64))
+            ]
+      Map.lookup "worker" summaries `shouldBe` Just (HSet.fromList [0, 1])
+      Map.lookup "capture" summaries `shouldBe` Just HSet.empty
+      result <- lowerFunctionWithEscapes summaries "root" rootLam funcMap
+        Map.empty HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "closed escape lowering failed: " ++ show err
+        Right (functions', _) -> do
+          show functions' `shouldContain` "LAlloca LTInt64"
+          show functions' `shouldNotContain` "LCall \"__newref\""
 
     it "lowers recursive CLM fibonacci" $ do
       -- fibonacci(n) = if n <= 1 then n else fib(n-1) + fib(n-2)

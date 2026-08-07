@@ -8,18 +8,22 @@ module Backends.LLVM.NativeProvider
   ( NativeLoweringContext(..)
   , NativeLoweredProgram(..)
   , nativeFunctionTypeMap
+  , nativeMutableStorageMap
   , lowerRuntimeCoreToLIR
   ) where
 
 import Backends.LLVM.CLMToLIR
   ( LowerError
-  , lowerFunction
+  , MutableFunctionStorage
+  , MutableStorage(..)
+  , analyzeNonEscapingParameters
+  , lowerFunctionWithStorage
   , sanitizeName
   )
 import Backends.LLVM.LIR
 import Backends.LLVM.ProviderPlan
 import Compiler.RuntimeCore
-import Surface (Name)
+import Surface (Expr(..), Name)
 
 import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
@@ -49,6 +53,37 @@ nativeFunctionTypeMap providerPlan program = Map.mapWithKey lowerSignature
       , llvmReturnType providerPlan (runtimeResultType signature)
       )
 
+-- | Lift the frozen atomic representation choice through the standard mutable
+-- containers found in checked runtime signatures. Native arrays are
+-- homogeneous and contiguous, so no second per-element mapping table is
+-- needed: their element storage is exactly the provider-selected value
+-- storage for @a@.
+nativeMutableStorageMap :: LLVMProviderPlan
+                        -> RuntimeCoreProgram
+                        -> MutableFunctionStorage
+nativeMutableStorageMap providerPlan = Map.map lowerSignature . runtimeSignatures
+  where
+    lowerSignature signature =
+      ( map mutableStorage (runtimeParamTypes signature)
+      , mutableStorage (runtimeResultType signature)
+      )
+
+    mutableStorage expression = case stripComputationType expression of
+      App (Id "Ref") [elementType] ->
+        Just (RefStorage (llvmValueType providerPlan elementType))
+      App (Id "MutArray") [elementType] ->
+        Just (ArrayStorage (llvmValueType providerPlan elementType))
+      App (Id "Array") [elementType] ->
+        Just (ArrayStorage (llvmValueType providerPlan elementType))
+      _ -> Nothing
+
+    stripComputationType expression = case expression of
+      Typed value _ -> stripComputationType value
+      LevelConstrained _ value -> stripComputationType value
+      Pi _ _ result -> stripComputationType result
+      EffType _ result -> stripComputationType result
+      other -> other
+
 lowerRuntimeCoreToLIR
   :: NativeLoweringContext
   -> RuntimeCoreProgram
@@ -56,8 +91,11 @@ lowerRuntimeCoreToLIR
 lowerRuntimeCoreToLIR context program = do
   let providerPlan = nativeProviderPlan context
       typeMap = nativeFunctionTypeMap providerPlan program
+      mutableStorage = nativeMutableStorageMap providerPlan program
       externs = llvmExternMap providerPlan
-  lowered <- mapM (lowerOne externs typeMap)
+      nonEscapingParams = analyzeNonEscapingParameters
+        (runtimeFunctions program)
+  lowered <- mapM (lowerOne nonEscapingParams mutableStorage externs typeMap)
     (Map.toList (runtimeFunctions program))
   pure $ case sequence lowered of
     Left problem -> Left problem
@@ -69,8 +107,9 @@ lowerRuntimeCoreToLIR context program = do
           , nativeFunctionTypes = typeMap
           }
   where
-    lowerOne externs typeMap (name, coreLambda) = do
-      result <- lowerFunction name coreLambda typeMap
+    lowerOne nonEscapingParams mutableStorage externs typeMap (name, coreLambda) = do
+      result <- lowerFunctionWithStorage nonEscapingParams mutableStorage
+        name coreLambda typeMap
         externs
         (nativeNullaryConstructors context)
         (nativeClassLayouts context)

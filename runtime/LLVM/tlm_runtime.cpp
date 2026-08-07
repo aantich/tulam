@@ -1,9 +1,11 @@
 // tulam Runtime System — Implementation
 // Phase A.1: malloc-based allocation, no real GC.
 #include "tlm_runtime.hpp"
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <limits>
 #include <new>
 
 // ---- Allocation (bump-pointer arena with free lists) ----
@@ -248,7 +250,69 @@ extern "C" int32_t __char_pred(int32_t c) { return c - 1; }
 extern "C" int32_t __int_to_char(int64_t i) { return static_cast<int32_t>(i); }
 extern "C" int64_t __char_to_int(int32_t c) { return static_cast<int64_t>(c); }
 
-// ---- Mutable arrays (i64 arrays for Phase A.1) ----
+// ---- Mutable arrays ----
+
+template <typename Element>
+static void fill_mutable_payload(unsigned char* payload, size_t count,
+                                 uint64_t initBits) {
+    Element value{};
+    std::memcpy(&value, &initBits, sizeof(value));
+    std::fill_n(reinterpret_cast<Element*>(payload), count, value);
+}
+
+// Provider-internal allocation ABI. The compiler selects elementBytes from
+// the frozen element representation; this runtime merely realizes a length
+// header followed by a contiguous homogeneous payload.
+extern "C" void* tlm_mutarray_alloc(int64_t size, uint64_t initBits,
+                                      int64_t elementBytes) {
+    if (size < 0 || elementBytes <= 0 || elementBytes > 8) {
+        std::fprintf(stderr, "tulam runtime error: invalid mutable-array layout\n");
+        std::abort();
+    }
+
+    const auto count = static_cast<size_t>(size);
+    const auto stride = static_cast<size_t>(elementBytes);
+    if (count > (std::numeric_limits<size_t>::max() - sizeof(int64_t)) / stride) {
+        std::fprintf(stderr, "tulam runtime error: mutable-array size overflow\n");
+        std::abort();
+    }
+
+    const size_t totalBytes = sizeof(int64_t) + count * stride;
+    auto* storage = static_cast<unsigned char*>(std::malloc(totalBytes));
+    if (storage == nullptr) {
+        std::fprintf(stderr, "tulam runtime error: out of memory\n");
+        std::abort();
+    }
+    std::memcpy(storage, &size, sizeof(size));
+    auto* payload = storage + sizeof(int64_t);
+    if (initBits == 0) {
+        std::memset(payload, 0, count * stride);
+    } else {
+        switch (stride) {
+        case 1:
+            fill_mutable_payload<uint8_t>(payload, count, initBits);
+            break;
+        case 2:
+            fill_mutable_payload<uint16_t>(payload, count, initBits);
+            break;
+        case 4:
+            fill_mutable_payload<uint32_t>(payload, count, initBits);
+            break;
+        case 8:
+            fill_mutable_payload<uint64_t>(payload, count, initBits);
+            break;
+        default:
+            for (size_t index = 0; index < count; ++index) {
+                std::memcpy(payload + index * stride, &initBits, stride);
+            }
+            break;
+        }
+    }
+    return storage;
+}
+
+// Compatibility ABI for declarative externs used as first-class values. The
+// specialized direct path above is the canonical mutable-array lowering.
 
 extern "C" int64_t* __newmutarray(int64_t size, int64_t initVal) {
     auto* arr = static_cast<int64_t*>(std::malloc(static_cast<size_t>(size + 1) * sizeof(int64_t)));

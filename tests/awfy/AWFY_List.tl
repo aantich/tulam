@@ -57,6 +57,6 @@ function main()
     let {
         u1 = putStrLn("Starting List benchmark ...");
         total = newRef(0);
-        u2 = benchIter("List", 10, 0, total);
+        u2 = benchIter("List", 1000, 0, total);
         t = readRef(total)
-    } in benchSummary("List", t, 10);
+    } in benchSummary("List", t, 1000);

@@ -2,7 +2,7 @@
 
 This is the native-runtime memory-management design. Its numbered rollout is a
 subsystem checklist, not project phase ordering; project status and sequencing
-are owned by `../ImplementationPlan.md` Phase 6.
+are owned by `../ImplementationPlan.md` Phase 7.
 
 Precise, deterministic memory management for the tulam native LLVM backend.
 Replaces the Phase A.1 leak-and-exit arena strategy with per-object reference

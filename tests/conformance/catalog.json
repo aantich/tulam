@@ -61,7 +61,10 @@
         "qualified-effect-operations",
         "contextual-handler-names",
         "target-provider-recursion",
-        "mutable-target-providers"
+        "mutable-target-providers",
+        "typed-mutable-storage",
+        "pointer-mutable-storage",
+        "bool-mutable-storage"
       ],
       "negativeCases": [
         "reject-affine-multi-resume",
@@ -112,7 +115,7 @@
         {"id": "unhandled-effect-rejection", "cases": ["reject-unhandled-effect", "reject-unhandled-effect-branch", "reject-residual-effect-dropped", "reject-open-row-effect-loss"]},
         {"id": "exception-behavior", "cases": ["exception-abort", "handler-return-transform", "handler-exit-paths"]},
         {"id": "class-effect-composition", "cases": ["effectful-class-method", "phase5-qualified-effects", "qualified-effect-operations"]},
-        {"id": "target-provider-lowering", "cases": ["target-provider-recursion", "mutable-target-providers"]}
+        {"id": "target-provider-lowering", "cases": ["target-provider-recursion", "mutable-target-providers", "typed-mutable-storage", "pointer-mutable-storage", "bool-mutable-storage"]}
       ],
       "deferredInteractions": [
         {"id": "lexical-handler-recursion", "ownerPhases": [7], "status": "catalogued-known-gap", "cases": ["lexical-effect-recursion"], "reason": "LLVM needs handler-specialized recursive CPS workers or equivalent runtime frames so lexical handlers remain active across recursive calls."},
@@ -1519,6 +1522,39 @@
       "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 4},
+      "features": ["types.effects", "primitives.declaration", "effects.declaration", "effects.rows", "effects.handlers", "effects.default", "actions.expression", "targets.refinement"]
+    },
+    {
+      "id": "typed-mutable-storage",
+      "focusedPhase": 5,
+      "file": "tests/conformance/programs/C27_TypedMutableStorage.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.effects", "primitives.declaration", "effects.declaration", "effects.rows", "effects.handlers", "effects.default", "actions.expression", "targets.refinement"]
+    },
+    {
+      "id": "pointer-mutable-storage",
+      "focusedPhase": 5,
+      "file": "tests/conformance/programs/C28_PointerMutableStorage.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
+      "features": ["types.effects", "types.sum-product", "primitives.declaration", "effects.declaration", "effects.rows", "effects.handlers", "effects.default", "actions.expression", "targets.refinement"]
+    },
+    {
+      "id": "bool-mutable-storage",
+      "focusedPhase": 5,
+      "file": "tests/conformance/programs/C29_BoolMutableStorage.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 1},
       "features": ["types.effects", "primitives.declaration", "effects.declaration", "effects.rows", "effects.handlers", "effects.default", "actions.expression", "targets.refinement"]
     },
     {

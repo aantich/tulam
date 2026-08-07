@@ -89,6 +89,6 @@ function main()
     let {
         u1 = putStrLn("Starting Queens benchmark ...");
         total = newRef(0);
-        u2 = benchIter("Queens", 10, 0, total);
+        u2 = benchIter("Queens", 1000, 0, total);
         t = readRef(total)
-    } in benchSummary("Queens", t, 10);
+    } in benchSummary("Queens", t, 1000);

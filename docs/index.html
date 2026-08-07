@@ -269,7 +269,7 @@
 <section id="benchmarks">
   <div class="inner">
     <h2 class="section-title">AWFY Performance</h2>
-    <p class="section-sub">Native tulam compared with the bundled C++, JavaScript, and Haskell implementations of all nine Are We Fast Yet workloads.</p>
+    <p class="section-sub">Native tulam compared with the bundled C++ implementation of all nine Are We Fast Yet workloads.</p>
 
     <div class="bench-table-wrap">
       <table class="bench-table">
@@ -278,28 +278,27 @@
             <th>Benchmark</th>
             <th>Tulam native</th>
             <th>C++</th>
-            <th>JavaScript</th>
-            <th>Haskell</th>
+            <th>Native / C++</th>
           </tr>
         </thead>
         <tbody>
-          <tr><td>Sieve</td><td class="col-tulam">26 µs</td><td>10 µs</td><td>130 µs</td><td>37 µs</td></tr>
-          <tr><td>Queens</td><td class="col-tulam">14 µs</td><td>10 µs</td><td>98 µs</td><td>4 µs</td></tr>
-          <tr><td>Bounce</td><td class="col-tulam">14 µs</td><td>8 µs</td><td>210 µs</td><td>25 µs</td></tr>
-          <tr><td>Permute</td><td class="col-tulam">15 µs</td><td>15 µs</td><td>106 µs</td><td>48 µs</td></tr>
-          <tr><td>Storage</td><td class="col-tulam">51 µs</td><td>267 µs</td><td>259 µs</td><td>79 µs</td></tr>
-          <tr><td>Towers</td><td class="col-tulam">62 µs</td><td>19 µs</td><td>152 µs</td><td>62 µs</td></tr>
-          <tr><td>List</td><td class="col-tulam">34 µs</td><td>12 µs</td><td>68 µs</td><td>8 µs</td></tr>
-          <tr><td>Mandelbrot</td><td class="col-tulam">27.2 ms</td><td>26.6 ms</td><td>27.4 ms</td><td>12.7 ms</td></tr>
-          <tr><td>NBody</td><td class="col-tulam">12.8 ms</td><td>11.8 ms</td><td>17.7 ms</td><td>32.9 ms</td></tr>
+          <tr><td>Sieve</td><td class="col-tulam">23 µs</td><td>20 µs</td><td>1.15x</td></tr>
+          <tr><td>Queens</td><td class="col-tulam">15 µs</td><td>13 µs</td><td>1.15x</td></tr>
+          <tr><td>Bounce</td><td class="col-tulam">17 µs</td><td>12 µs</td><td>1.42x</td></tr>
+          <tr><td>Permute</td><td class="col-tulam">24 µs</td><td>23 µs</td><td>1.04x</td></tr>
+          <tr><td>Storage</td><td class="col-tulam">54 µs</td><td>482 µs</td><td>0.11x</td></tr>
+          <tr><td>Towers</td><td class="col-tulam">69 µs</td><td>42 µs</td><td>1.64x</td></tr>
+          <tr><td>List</td><td class="col-tulam">27 µs</td><td>20 µs</td><td>1.35x</td></tr>
+          <tr><td>Mandelbrot</td><td class="col-tulam">67.2 ms</td><td>68.6 ms</td><td>0.98x</td></tr>
+          <tr><td>NBody</td><td class="col-tulam">29.3 ms</td><td>24.9 ms</td><td>1.18x</td></tr>
         </tbody>
         <tfoot>
-          <tr><td>Geomean vs tulam</td><td class="col-tulam">1.00x</td><td>0.76x</td><td>3.71x</td><td>1.01x</td></tr>
+          <tr><td>Geometric mean</td><td class="col-tulam">0.94x C++</td><td>1.00x</td><td>0.94x</td></tr>
         </tfoot>
       </table>
     </div>
 
-    <p class="bench-note"><span class="bench-win-dot"></span>Local arm64 run on 2026-08-06 using <code>benchmarks/awfy/run_benchmarks.sh</code>: 10 measured iterations per workload (3 for NBody and Mandelbrot), with compilation and startup excluded. Tulam uses <code>--fp-contract=off</code>, C++ uses clang++ 17 <code>-O3</code>, Haskell uses GHC 9.6.7 <code>-O2</code>, and JavaScript uses Node.js 23.2. Lower is better; the geomean row is runtime relative to tulam.</p>
+    <p class="bench-note"><span class="bench-win-dot"></span>Local arm64 run on 2026-08-07 using <code>benchmarks/awfy/run_benchmarks.sh</code>: one warm-up plus the median of five independent process runs, with compilation and startup excluded. Small workloads use 1,000 self-timed iterations, Storage uses 100, and NBody/Mandelbrot use 3. Tulam uses <code>--fp-contract=off</code>; C++ uses clang++ C++17 <code>-O3</code>. Lower is better.</p>
 
     <div class="status-grid">
       <div class="status-card">
@@ -337,7 +336,7 @@
 <section id="status">
   <div class="inner">
     <h2 class="section-title">Current Status</h2>
-    <p class="section-sub">The design is normative; implementation support is incremental. Snapshot: 2026-08-06.</p>
+    <p class="section-sub">The design is normative; implementation support is incremental. Snapshot: 2026-08-07.</p>
 
     <div class="status-grid">
       <div class="status-card">
@@ -352,8 +351,8 @@
       <div class="status-card">
         <h3>Verified Test Gates</h3>
         <ul class="status-list">
-          <li class="done">141-case surface-language catalog</li>
-          <li class="done">23 phase programs with 145 native assertions</li>
+          <li class="done">146-case surface-language catalog</li>
+          <li class="done">26 phase programs with 148 native assertions</li>
           <li class="done">31 project, product, dependency, and lock checks</li>
           <li class="done">Nine verified native AWFY workloads</li>
         </ul>

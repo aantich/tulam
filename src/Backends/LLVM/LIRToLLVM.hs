@@ -48,9 +48,13 @@ emitModuleWithOptions options m = unlines $
     ++ [""]
     ++ concatMap emitGlobal (lmodGlobals m)
     ++ [""]
-    ++ concatMap (\f -> emitFunction options f ++ [""]) (lmodFuncs m)
-    ++ emitAttributeGroups (lmodFuncs m)
+    ++ concatMap (\f -> emitFunction options attributeGroups f ++ [""])
+         (lmodFuncs m)
+    ++ emitAttributeGroups attributeGroups
   where
+    attributeGroups = zip
+      (nub [lfuncAttrs f | f <- lmodFuncs m, not (null (lfuncAttrs f))])
+      [0 :: Int ..]
     -- Default target triple. Future: detect from host or make configurable.
     targetTriple = "arm64-apple-darwin" :: String
 
@@ -91,8 +95,8 @@ hexDigit d
   | otherwise = toEnum (fromEnum 'A' + d - 10)
 
 -- | Emit a function definition with optional attribute group reference.
-emitFunction :: EmitOptions -> LFunction -> [String]
-emitFunction options f =
+emitFunction :: EmitOptions -> [([String], Int)] -> LFunction -> [String]
+emitFunction options attributeGroups f =
   [ "define " ++ emitType (lfuncRetType f) ++ " @" ++ lfuncName f
     ++ "(" ++ intercalate ", " params ++ ")"
     ++ attrRef ++ " {"
@@ -102,7 +106,9 @@ emitFunction options f =
     params = [ emitType ty ++ " %" ++ nm | (nm, ty) <- lfuncParams f ]
     attrRef = case lfuncAttrs f of
       [] -> ""
-      _  -> " #" ++ show (attrGroupId (lfuncAttrs f))
+      attrs -> case lookup attrs attributeGroups of
+        Just groupId -> " #" ++ show groupId
+        Nothing -> error "emitFunction: missing LLVM attribute group"
 
 -- | Emit a basic block.
 emitBlock :: EmitOptions -> LBlock -> [String]
@@ -158,24 +164,39 @@ emitNamedInstrs _ (name, LIsNotNull obj) =
 
 -- Stack allocation (Phase N1: Ref-to-Alloca)
 emitNamedInstrs _ (name, LAlloca ty) =
-  [ "  %" ++ name ++ " = alloca " ++ emitType ty ++ ", align 8" ]
+  [ "  %" ++ name ++ " = alloca " ++ emitType ty ++ ", align "
+      ++ show (storageAlignment ty) ]
 
 -- Raw pointer store/load (no object header offset) — Phase N1
 emitNamedInstrs _ (_name, LStoreRaw val ptr ty) =
-  [ "  store " ++ emitType ty ++ " " ++ emitOperandBare val ++ ", " ++ emitTypedOperand ptr ++ ", align 8" ]
+  [ "  store " ++ emitType ty ++ " " ++ emitOperandBare val ++ ", "
+      ++ emitTypedOperand ptr ++ ", align " ++ show (storageAlignment ty) ]
 emitNamedInstrs _ (name, LLoadRaw ptr ty) =
-  [ "  %" ++ name ++ " = load " ++ emitType ty ++ ", " ++ emitTypedOperand ptr ++ ", align 8" ]
+  [ "  %" ++ name ++ " = load " ++ emitType ty ++ ", "
+      ++ emitTypedOperand ptr ++ ", align " ++ show (storageAlignment ty) ]
 
--- Indexed GEP load/store (for MutArray element access) — Phase N1
+-- Indexed mutable-array access. The length is an i64 header and the payload
+-- begins at byte offset 8; element stride and alignment come from its selected
+-- provider storage type.
 emitNamedInstrs _ (name, LGepLoad ptr idx ty) =
-  let gepName = name ++ "_gep"
-  in [ "  %" ++ gepName ++ " = getelementptr " ++ emitType ty ++ ", " ++ emitTypedOperand ptr ++ ", " ++ emitTypedOperand idx
-     , "  %" ++ name ++ " = load " ++ emitType ty ++ ", ptr %" ++ gepName ++ ", align 8"
+  let dataName = name ++ "_data"
+      gepName = name ++ "_gep"
+  in [ "  %" ++ dataName ++ " = getelementptr i8, " ++ emitTypedOperand ptr
+         ++ ", i64 8"
+     , "  %" ++ gepName ++ " = getelementptr " ++ emitType ty ++ ", ptr %"
+         ++ dataName ++ ", " ++ emitTypedOperand idx
+     , "  %" ++ name ++ " = load " ++ emitType ty ++ ", ptr %" ++ gepName
+         ++ ", align " ++ show (storageAlignment ty)
      ]
 emitNamedInstrs _ (name, LGepStore val ptr idx ty) =
-  let gepName = name ++ "_gep"
-  in [ "  %" ++ gepName ++ " = getelementptr " ++ emitType ty ++ ", " ++ emitTypedOperand ptr ++ ", " ++ emitTypedOperand idx
-     , "  store " ++ emitType ty ++ " " ++ emitOperandBare val ++ ", ptr %" ++ gepName ++ ", align 8"
+  let dataName = name ++ "_data"
+      gepName = name ++ "_gep"
+  in [ "  %" ++ dataName ++ " = getelementptr i8, " ++ emitTypedOperand ptr
+         ++ ", i64 8"
+     , "  %" ++ gepName ++ " = getelementptr " ++ emitType ty ++ ", ptr %"
+         ++ dataName ++ ", " ++ emitTypedOperand idx
+     , "  store " ++ emitType ty ++ " " ++ emitOperandBare val ++ ", ptr %"
+         ++ gepName ++ ", align " ++ show (storageAlignment ty)
      ]
 
 -- Free (Phase 4)
@@ -186,6 +207,9 @@ emitNamedInstrs _ (_name, LFree obj) =
 emitNamedInstrs options (name, instr)
   | instrResultType instr == LTVoid = ["  " ++ emitInstr options instr]
   | otherwise = ["  %" ++ name ++ " = " ++ emitInstr options instr]
+
+storageAlignment :: LType -> Int
+storageAlignment = max 1 . min 8 . typeSize
 
 -- The runtime header distinguishes tuples from user constructors, while the
 -- payload remains one contiguous n-field object.
@@ -423,20 +447,14 @@ showLLVMDouble d
 -- Function attributes (Phase 3)
 -- ============================================================================
 
--- | Compute a deterministic attribute group ID from an attribute set.
--- Uses a simple hash: sum of sorted attribute strings mapped to small integers.
-attrGroupId :: [String] -> Int
-attrGroupId attrs = sum [idx | (idx, _) <- zip [1..] (nub attrs)] `mod` 100
-
 -- | Emit attribute group definitions used by functions in the module.
-emitAttributeGroups :: [LFunction] -> [String]
-emitAttributeGroups funcs =
-  let groups = nub [lfuncAttrs f | f <- funcs, not (null (lfuncAttrs f))]
-  in if null groups then []
-     else [""] ++ map emitAttrGroup groups
+emitAttributeGroups :: [([String], Int)] -> [String]
+emitAttributeGroups groups
+  | null groups = []
+  | otherwise = [""] ++ map emitAttrGroup groups
   where
-    emitAttrGroup attrs =
-      "attributes #" ++ show (attrGroupId attrs) ++ " = { "
+    emitAttrGroup (attrs, groupId) =
+      "attributes #" ++ show groupId ++ " = { "
       ++ unwords attrs ++ " }"
 
 -- ============================================================================
@@ -469,6 +487,8 @@ runtimeExterns =
   , extern "__mutwrite"     [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
   , extern "__newmutarray"  [("", LTInt64), ("", LTInt64)] LTPtr
   , extern "__mutlength"    [("", LTPtr)] LTInt64
+  , extern "tlm_mutarray_alloc"
+      [("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
   ]
   where
     extern name params ret = LFunction name params ret [] True []

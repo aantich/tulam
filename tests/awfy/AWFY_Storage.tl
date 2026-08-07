@@ -58,6 +58,6 @@ function main()
     let {
         u1 = putStrLn("Starting Storage benchmark ...");
         total = newRef(0);
-        u2 = benchIter("Storage", 10, 0, total);
+        u2 = benchIter("Storage", 100, 0, total);
         t = readRef(total)
-    } in benchSummary("Storage", t, 10);
+    } in benchSummary("Storage", t, 100);

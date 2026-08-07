@@ -5,6 +5,12 @@
 -- CLMLam/CLMLamCases, CLMFieldAccess, CLMPROG, CLMBIND, CLMERR, CLMEMPTY, CLMU.
 module Backends.LLVM.CLMToLIR
   ( lowerFunction
+  , lowerFunctionWithEscapes
+  , lowerFunctionWithStorage
+  , NonEscapingParams
+  , analyzeNonEscapingParameters
+  , MutableStorage(..)
+  , MutableFunctionStorage
   , LowerError(..)
   , sanitizeName
   -- * Declarative extern mapping (replaces hardcoded intrinsicToLIR)
@@ -59,6 +65,23 @@ data ExternKind
 
 -- | Map from extern function name to its specification.
 type ExternMap = HashMap Name ExternInfo
+
+-- | Function parameter positions whose values are observed locally but never
+-- captured, returned, or stored.  The summary is computed over one closed
+-- RuntimeCore artifact and is therefore safe to use across recursive SCCs.
+type NonEscapingParams = HashMap Name (HSet.HashSet Int)
+
+-- | Provider-selected element storage for the two mutable container families.
+-- The semantic container remains opaque; only its already-selected element
+-- representation crosses into native lowering.
+data MutableStorage
+  = RefStorage LType
+  | ArrayStorage LType
+  deriving (Show, Eq)
+
+-- | Mutable storage carried by checked runtime signatures. Parameter entries
+-- line up with runtime parameters and the final entry describes the result.
+type MutableFunctionStorage = HashMap Name ([Maybe MutableStorage], Maybe MutableStorage)
 
 -- | Freeze checked target extern declarations using representation decisions
 -- supplied by the provider plan.  This module understands LLVM operations, but
@@ -202,6 +225,8 @@ data LowerState = LowerState
   , lsBodyUseCounts :: HashMap Name Int    -- Whole-body variable use counts (Phase N5)
   , lsFuncParams   :: HSet.HashSet Name   -- Function parameter names (Phase N5: don't free params)
   , lsClassMeta    :: HashMap Name (Int, Int)  -- Phase N8: className -> (classTag, fieldCount)
+  , lsMutableEnv   :: HashMap Name MutableStorage
+  , lsMutableFunctions :: MutableFunctionStorage
   }
 
 type LowerM = ExceptT LowerError (StateT LowerState IO)
@@ -353,30 +378,43 @@ lowerExpr (CLMID name) = do
           Nothing -> throwL $ "unknown value reference '" ++ name
             ++ "' reached native LIR lowering"
 
--- Phase N1: Ref operations — always inline as direct load/store.
--- readRef/__readref(ref) → direct load i64 from pointer (no function call)
+-- Mutable storage operations are specialized from the provider-selected
+-- element representation. The operation association still comes from the
+-- selected Native.tl handler; the provider owns only its memory encoding.
+lowerExpr expression
+  | Just initializer <- newRefInitializer expression =
+      fst <$> lowerHeapRef initializer
+
+lowerExpr expression
+  | Just (sizeExpression, initializer) <- newMutArrayInitializer expression =
+      fst <$> lowerMutableArray sizeExpression initializer
+
+-- readRef/__readref(ref) -> direct typed load from the selected element layout.
 lowerExpr (CLMAPP (CLMID fn_) [refExpr])
   | isReadRefName fn_ = do
   refOp <- lowerExpr refExpr
-  emitFresh "refval_" LTInt64 (LLoadRaw refOp LTInt64)
+  elementType <- mutableElementType RefStorage refExpr LTInt64
+  emitFresh "refval_" elementType (LLoadRaw refOp elementType)
 
--- writeRef/__writeref(ref, val) → direct store i64 to pointer (no function call)
+-- writeRef/__writeref(ref, val) -> direct typed store.
 lowerExpr (CLMAPP (CLMID fn_) [refExpr, valExpr])
   | isWriteRefName fn_ = do
   refOp <- lowerExpr refExpr
   valOp <- lowerExpr valExpr
-  coercedVal <- coerceArg valOp LTInt64
-  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp LTInt64)
+  elementType <- mutableElementType RefStorage refExpr (operandType valOp)
+  coercedVal <- coerceArg valOp elementType
+  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp elementType)
 
 -- modifyRef(ref, fn(x) = body) → inline as load + apply + store
 lowerExpr (CLMAPP (CLMID fn_) [refExpr, CLMLAM (CLMLam [(varName, _)] body)])
   | isModifyRefName fn_ = do
   refOp <- lowerExpr refExpr
-  curVal <- emitFresh "refval_" LTInt64 (LLoadRaw refOp LTInt64)
+  elementType <- mutableElementType RefStorage refExpr LTInt64
+  curVal <- emitFresh "refval_" elementType (LLoadRaw refOp elementType)
   bindVar varName curVal
   newVal <- lowerExpr body
-  coercedVal <- coerceArg newVal LTInt64
-  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp LTInt64)
+  coercedVal <- coerceArg newVal elementType
+  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp elementType)
 
 -- A non-literal updater uses the ordinary closure calling convention. Keeping
 -- this in LIR avoids a target-runtime operation whose ABI would have to encode
@@ -384,33 +422,32 @@ lowerExpr (CLMAPP (CLMID fn_) [refExpr, CLMLAM (CLMLam [(varName, _)] body)])
 lowerExpr (CLMAPP (CLMID fn_) [refExpr, updateExpr])
   | isModifyRefName fn_ = do
   refOp <- lowerExpr refExpr
-  curVal <- emitFresh "refval_" LTInt64 (LLoadRaw refOp LTInt64)
+  elementType <- mutableElementType RefStorage refExpr LTInt64
+  curVal <- emitFresh "refval_" elementType (LLoadRaw refOp elementType)
   updateOp <- lowerExpr updateExpr
-  newVal <- dispatchClosure updateOp [curVal]
-  coercedVal <- coerceArg newVal LTInt64
-  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp LTInt64)
+  packedNewVal <- dispatchClosure updateOp [curVal]
+  newVal <- unpackClosureWord packedNewVal elementType
+  emitFresh "_wref_" LTVoid (LStoreRaw newVal refOp elementType)
 
--- Phase N1: Inline MutArray operations as GEP + load/store.
--- __mutread(arr, index) → load i64 from arr[index+1] (skip length header at arr[0])
+-- Inline MutArray operations as a byte header plus a typed contiguous payload.
 lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr])
   | fn_ == "__mutread" || fn_ == "mutRead" = do
   arrOp <- lowerExpr arrExpr
   idxOp <- lowerExpr idxExpr
   coercedIdx <- coerceArg idxOp LTInt64
-  -- Add 1 to skip length header at index 0
-  offsetOp <- emitFresh "moff_" LTInt64 (LAdd coercedIdx (LLitInt 1 LTInt64))
-  emitFresh "mrd_" LTInt64 (LGepLoad arrOp offsetOp LTInt64)
+  elementType <- mutableElementType ArrayStorage arrExpr LTInt64
+  emitFresh "mrd_" elementType (LGepLoad arrOp coercedIdx elementType)
 
--- __mutwrite(arr, index, value) → store i64 to arr[index+1]
+-- __mutwrite(arr, index, value) -> typed payload store.
 lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr, valExpr])
   | fn_ == "__mutwrite" || fn_ == "mutWrite" = do
   arrOp <- lowerExpr arrExpr
   idxOp <- lowerExpr idxExpr
   valOp <- lowerExpr valExpr
   coercedIdx <- coerceArg idxOp LTInt64
-  coercedVal <- coerceArg valOp LTInt64
-  offsetOp <- emitFresh "moff_" LTInt64 (LAdd coercedIdx (LLitInt 1 LTInt64))
-  emitFresh "_mwr_" LTVoid (LGepStore coercedVal arrOp offsetOp LTInt64)
+  elementType <- mutableElementType ArrayStorage arrExpr (operandType valOp)
+  coercedVal <- coerceArg valOp elementType
+  emitFresh "_mwr_" LTVoid (LGepStore coercedVal arrOp coercedIdx elementType)
 
 -- Direct function application: CLMAPP (CLMID funcName) args
 -- Resolution order: (1) declarative ExternMap, (2) lexical value,
@@ -452,7 +489,7 @@ lowerExpr (CLMAPP (CLMID funcName) args) = do
 -- Immediately-applied lambda: beta-reduce (let bindings, if/then/else)
 -- CLMAPP (CLMLAM (CLMLam [vars] body)) [args] → bind vars=args, lower body
 lowerExpr (CLMAPP (CLMLAM (CLMLam vars body)) args) = do
-  ops <- mapM lowerExpr args
+  ops <- zipWithM lowerImmediateArgument vars args
   -- Bind each param to its argument value
   mapM_ (\((name, _), op) -> bindVar name op) (zip vars ops)
   lowerExpr body
@@ -460,7 +497,7 @@ lowerExpr (CLMAPP (CLMLAM (CLMLam vars body)) args) = do
 -- Immediately-applied case lambda: bind params, then lower case chain
 -- CLMAPP (CLMLAM (CLMLamCases [vars] cases)) [args] → bind vars=args, match cases
 lowerExpr (CLMAPP (CLMLAM (CLMLamCases vars cases)) args) = do
-  ops <- mapM lowerExpr args
+  ops <- zipWithM lowerImmediateArgument vars args
   mapM_ (\((name, _), op) -> bindVar name op) (zip vars ops)
   -- Lower cases as a chain of checks (same as lowerCaseChain but inline)
   lowerCaseExprChain cases
@@ -526,24 +563,25 @@ lowerExpr (CLMPROG (e:es)) = lowerExpr e >> lowerExpr (CLMPROG es)
 lowerExpr (CLMBIND name (CLMAPP (CLMID fn_) [initExpr]))
   | isNewRefName fn_ = do
   allocaSet <- getsS lsAllocaRefs
-  if HSet.member name allocaSet
-    then do
-      -- Non-escaping ref: use stack alloca instead of heap allocation
-      initOp <- lowerExpr initExpr
-      coercedInit <- coerceArg initOp LTInt64
-      allocaOp <- emitFresh "sref_" LTPtr (LAlloca LTInt64)
-      emitFresh "_sinit_" LTVoid (LStoreRaw coercedInit allocaOp LTInt64)
-      bindVar name allocaOp
-      return allocaOp
-    else do
-      -- Escaping ref: use runtime heap allocation
-      op <- lowerExpr (CLMAPP (CLMID "__newref") [initExpr])
+  (op, storage) <- if HSet.member name allocaSet
+    then lowerStackRef initExpr
+    else lowerHeapRef initExpr
+  bindVar name op
+  bindMutableStorage name (Just storage)
+  return op
+
+lowerExpr (CLMBIND name expression)
+  | Just (sizeExpression, initializer) <- newMutArrayInitializer expression = do
+      (op, storage) <- lowerMutableArray sizeExpression initializer
       bindVar name op
+      bindMutableStorage name (Just storage)
       return op
 
 lowerExpr (CLMBIND name expr) = do
   op <- lowerExpr expr
   bindVar name op
+  storage <- mutableStorageForExpression expr
+  bindMutableStorage name storage
   return op
 
 -- Error
@@ -666,18 +704,179 @@ lowerExpr (CLMMUTARRAY arrayId) = throwL $
 lowerExpr (CLMARRAY elems) = do
   ops <- mapM lowerExpr elems
   let n = length ops
-  -- Allocate mutable array via runtime: __newmutarray(size, 0)
-  arr <- emitFresh "arr_" LTPtr
-           (LCall "__newmutarray" [LLitInt (fromIntegral n) LTInt64, LLitInt 0 LTInt64] LTPtr)
-  -- Store each element (offset by 1 for length header)
+      elementType = case ops of
+        first:_ -> operandType first
+        [] -> LTInt64
+      initialValue = case ops of
+        first:_ -> first
+        [] -> LLitInt 0 LTInt64
+  initialWord <- packStorageWord initialValue
+  arr <- emitFresh "arr_" LTPtr (LCall "tlm_mutarray_alloc"
+    [ LLitInt (fromIntegral n) LTInt64
+    , initialWord
+    , LLitInt (fromIntegral (typeSize elementType)) LTInt64
+    ] LTPtr)
   forM_ (zip [0..] ops) $ \(i, op) -> do
-    coercedVal <- coerceToI64ForStore op
+    coercedVal <- coerceArg op elementType
     let idx = LLitInt (fromIntegral (i :: Int)) LTInt64
-    offsetOp <- emitFresh "aoff_" LTInt64 (LAdd idx (LLitInt 1 LTInt64))
-    void $ emitFresh "_as_" LTVoid (LGepStore coercedVal arr offsetOp LTInt64)
+    void $ emitFresh "_as_" LTVoid
+      (LGepStore coercedVal arr idx elementType)
   return arr
 
 lowerExpr CLMPRIMCALL = throwL "bare primitive marker reached native LIR lowering"
+
+-- | Lower an ANF/let argument, intercepting a locally bound newRef before the
+-- ordinary extern call allocates it on the heap.
+lowerImmediateArgument :: CLMVar -> CLMExpr -> LowerM LOperand
+lowerImmediateArgument (binder, _) argument = do
+  allocaSet <- getsS lsAllocaRefs
+  case newRefInitializer argument of
+    Just initializer -> do
+      (op, storage) <- if HSet.member binder allocaSet
+        then lowerStackRef initializer
+        else lowerHeapRef initializer
+      bindMutableStorage binder (Just storage)
+      return op
+    Nothing -> case newMutArrayInitializer argument of
+      Just (sizeExpression, initializer) -> do
+        (op, storage) <- lowerMutableArray sizeExpression initializer
+        bindMutableStorage binder (Just storage)
+        return op
+      Nothing -> do
+        op <- lowerExpr argument
+        storage <- mutableStorageForExpression argument
+        bindMutableStorage binder storage
+        return op
+
+newRefInitializer :: CLMExpr -> Maybe CLMExpr
+newRefInitializer (CLMAPP (CLMID functionName) [initializer])
+  | isNewRefName functionName = Just initializer
+newRefInitializer (CLMTYPED value _) = newRefInitializer value
+newRefInitializer _ = Nothing
+
+newMutArrayInitializer :: CLMExpr -> Maybe (CLMExpr, CLMExpr)
+newMutArrayInitializer (CLMAPP (CLMID functionName) [sizeExpression, initializer])
+  | isNewMutArrayName functionName = Just (sizeExpression, initializer)
+newMutArrayInitializer (CLMTYPED value _) = newMutArrayInitializer value
+newMutArrayInitializer _ = Nothing
+
+lowerStackRef :: CLMExpr -> LowerM (LOperand, MutableStorage)
+lowerStackRef initializer = do
+  initOp <- lowerExpr initializer
+  let elementType = operandType initOp
+  coercedInit <- coerceArg initOp elementType
+  refOp <- emitFresh "sref_" LTPtr (LAlloca elementType)
+  _ <- emitFresh "_sinit_" LTVoid
+    (LStoreRaw coercedInit refOp elementType)
+  return (refOp, RefStorage elementType)
+
+lowerHeapRef :: CLMExpr -> LowerM (LOperand, MutableStorage)
+lowerHeapRef initializer = do
+  initOp <- lowerExpr initializer
+  initialWord <- packStorageWord initOp
+  refOp <- emitFresh "href_" LTPtr
+    (LCall "__newref" [initialWord] LTPtr)
+  return (refOp, RefStorage (operandType initOp))
+
+lowerMutableArray :: CLMExpr -> CLMExpr
+                  -> LowerM (LOperand, MutableStorage)
+lowerMutableArray sizeExpression initializer = do
+  sizeOp <- lowerExpr sizeExpression >>= (`coerceArg` LTInt64)
+  initOp <- lowerExpr initializer
+  let elementType = operandType initOp
+  when (elementType == LTVoid) $
+    throwL "cannot allocate mutable storage for a void element"
+  initialWord <- packStorageWord initOp
+  arrayOp <- emitFresh "marr_" LTPtr (LCall "tlm_mutarray_alloc"
+    [ sizeOp
+    , initialWord
+    , LLitInt (fromIntegral (typeSize elementType)) LTInt64
+    ] LTPtr)
+  return (arrayOp, ArrayStorage elementType)
+
+bindMutableStorage :: Name -> Maybe MutableStorage -> LowerM ()
+bindMutableStorage _ Nothing = return ()
+bindMutableStorage name (Just storage) = modifyS $ \state -> state
+  { lsMutableEnv = Map.insert name storage (lsMutableEnv state) }
+
+mutableStorageForExpression :: CLMExpr -> LowerM (Maybe MutableStorage)
+mutableStorageForExpression expression = case expression of
+  CLMID name -> do
+    localStorage <- getsS (Map.lookup name . lsMutableEnv)
+    case localStorage of
+      Just storage -> return (Just storage)
+      Nothing -> getsS (maybe Nothing snd . Map.lookup name . lsMutableFunctions)
+  CLMAPP (CLMID functionName) _ ->
+    getsS (maybe Nothing snd . Map.lookup functionName . lsMutableFunctions)
+  CLMTYPED value _ -> mutableStorageForExpression value
+  _ -> return Nothing
+
+mutableElementType
+  :: (LType -> MutableStorage)
+  -> CLMExpr
+  -> LType
+  -> LowerM LType
+mutableElementType expectedFamily expression fallback = do
+  storage <- mutableStorageForExpression expression
+  case (expectedFamily fallback, storage) of
+    (RefStorage _, Just (RefStorage elementType)) -> return elementType
+    (ArrayStorage _, Just (ArrayStorage elementType)) -> return elementType
+    (RefStorage _, Just (ArrayStorage _)) ->
+      throwL "mutable-array storage used as a mutable reference"
+    (ArrayStorage _, Just (RefStorage _)) ->
+      throwL "mutable-reference storage used as a mutable array"
+    (_, Nothing) -> return fallback
+
+-- | Pack one provider-selected scalar storage value into the runtime's
+-- transport word without changing its bits. The element width is carried
+-- separately, so narrow array storage remains compact.
+packStorageWord :: LOperand -> LowerM LOperand
+packStorageWord operand = case operandType operand of
+  LTInt64 -> return operand
+  LTWord64 -> return operand
+  LTPtr -> emitFresh "storage_ptr_" LTInt64 (LPtrToInt operand LTInt64)
+  LTFunPtr _ _ -> emitFresh "storage_fn_" LTInt64
+    (LPtrToInt operand LTInt64)
+  LTFloat64 -> emitFresh "storage_f64_" LTInt64
+    (LBitcast operand LTInt64)
+  LTFloat32 -> do
+    bits <- emitFresh "storage_f32_bits_" LTInt32
+      (LBitcast operand LTInt32)
+    emitFresh "storage_f32_" LTInt64 (LZext bits LTInt64)
+  LTBool -> emitFresh "storage_bool_" LTInt64 (LZext operand LTInt64)
+  LTChar -> emitFresh "storage_char_" LTInt64 (LZext operand LTInt64)
+  LTInt32 -> emitFresh "storage_i32_" LTInt64 (LZext operand LTInt64)
+  LTInt16 -> emitFresh "storage_i16_" LTInt64 (LZext operand LTInt64)
+  LTInt8 -> emitFresh "storage_i8_" LTInt64 (LZext operand LTInt64)
+  LTWord32 -> emitFresh "storage_u32_" LTInt64 (LZext operand LTInt64)
+  LTWord16 -> emitFresh "storage_u16_" LTInt64 (LZext operand LTInt64)
+  LTWord8 -> emitFresh "storage_u8_" LTInt64 (LZext operand LTInt64)
+  LTVoid -> return (LLitInt 0 LTInt64)
+
+-- | Restore the uniform closure ABI word to the provider-selected value type.
+-- Float32 closure values intentionally travel as widened Float64 values; this
+-- mirrors 'adaptClosureArgument' and 'packClosureResult'.
+unpackClosureWord :: LOperand -> LType -> LowerM LOperand
+unpackClosureWord word targetType = case targetType of
+  LTInt64 -> return word
+  LTWord64 -> emitFresh "closure_u64_" LTWord64 (LCopy word)
+  LTPtr -> emitFresh "closure_ptr_" LTPtr (LIntToPtr word)
+  LTFunPtr parameters result -> emitFresh "closure_fn_"
+    (LTFunPtr parameters result) (LIntToPtr word)
+  LTFloat64 -> emitFresh "closure_f64_" LTFloat64
+    (LBitcast word LTFloat64)
+  LTFloat32 -> do
+    wide <- emitFresh "closure_f64_" LTFloat64 (LBitcast word LTFloat64)
+    emitFresh "closure_f32_" LTFloat32 (LFPTrunc wide LTFloat32)
+  LTBool -> emitFresh "closure_bool_" LTBool (LTrunc word LTBool)
+  LTChar -> emitFresh "closure_char_" LTChar (LTrunc word LTChar)
+  LTInt32 -> emitFresh "closure_i32_" LTInt32 (LTrunc word LTInt32)
+  LTInt16 -> emitFresh "closure_i16_" LTInt16 (LTrunc word LTInt16)
+  LTInt8 -> emitFresh "closure_i8_" LTInt8 (LTrunc word LTInt8)
+  LTWord32 -> emitFresh "closure_u32_" LTWord32 (LTrunc word LTWord32)
+  LTWord16 -> emitFresh "closure_u16_" LTWord16 (LTrunc word LTWord16)
+  LTWord8 -> emitFresh "closure_u8_" LTWord8 (LTrunc word LTWord8)
+  LTVoid -> return LLitNull
 
 -- ============================================================================
 -- Pattern check lowering
@@ -749,7 +948,32 @@ lowerFunction :: Name -> CLMLam -> HashMap Name (Name, [LType], LType)
               -> HSet.HashSet Name   -- ^ Constructor names represented as null (from compilation plan)
               -> HashMap Name (Int, Int)  -- ^ Phase N8: className -> (tag, fieldCount)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
-lowerFunction name clmLam funcMap extMap nullaryTags classMeta = do
+lowerFunction = lowerFunctionWithEscapes Map.empty
+
+lowerFunctionWithEscapes
+              :: NonEscapingParams
+              -> Name
+              -> CLMLam
+              -> HashMap Name (Name, [LType], LType)
+              -> ExternMap
+              -> HSet.HashSet Name
+              -> HashMap Name (Int, Int)
+              -> IO (Either LowerError ([LFunction], [LGlobal]))
+lowerFunctionWithEscapes nonEscapingParams =
+  lowerFunctionWithStorage nonEscapingParams Map.empty
+
+lowerFunctionWithStorage
+              :: NonEscapingParams
+              -> MutableFunctionStorage
+              -> Name
+              -> CLMLam
+              -> HashMap Name (Name, [LType], LType)
+              -> ExternMap
+              -> HSet.HashSet Name
+              -> HashMap Name (Int, Int)
+              -> IO (Either LowerError ([LFunction], [LGlobal]))
+lowerFunctionWithStorage nonEscapingParams mutableFunctions name clmLam funcMap extMap
+    nullaryTags classMeta = do
   case Map.lookup name funcMap of
     Nothing -> return $ Left $ LowerError
       ("missing checked runtime signature for function '" ++ name ++ "'")
@@ -766,11 +990,18 @@ lowerFunction name clmLam funcMap extMap nullaryTags classMeta = do
     lowerChecked paramTypes retTy = do
       let params = zipWith (\(n, _) ty -> (sanitizeName n, ty)) vars paramTypes
           initEnv = Map.fromList [(n, LVar (sanitizeName n) ty) | (n, ty) <- params]
+          parameterStorage = case Map.lookup name mutableFunctions of
+            Just (entries, _) -> entries ++ repeat Nothing
+            Nothing -> repeat Nothing
+          initMutableEnv = Map.fromList
+            [ (variableName, storage)
+            | ((variableName, _), Just storage) <- zip vars parameterStorage
+            ]
       -- Phase N1: Analyze which Ref variables can be stack-allocated
           clmBody = case clmLam of
                       CLMLam _ body -> body
                       CLMLamCases _ cases -> CLMPROG cases
-          allocaRefs = analyzeNonEscapingRefs clmBody
+          allocaRefs = analyzeNonEscapingRefs nonEscapingParams clmBody
       -- Phase N5: Compute whole-body variable use counts for last-use deallocation
           bodyUseCounts = countVarUses clmBody
           funcParamNames = HSet.fromList (map fst vars)
@@ -785,6 +1016,8 @@ lowerFunction name clmLam funcMap extMap nullaryTags classMeta = do
             , lsBodyUseCounts = bodyUseCounts
             , lsFuncParams = funcParamNames
             , lsClassMeta = classMeta
+            , lsMutableEnv = initMutableEnv
+            , lsMutableFunctions = mutableFunctions
             }
       result <- runLowerM initState $ case clmLam of
         CLMLam _vars body -> do
@@ -1159,7 +1392,29 @@ lowerCaseExprChainLinear cases = do
 -- ============================================================================
 
 emptyLowerState :: LowerState
-emptyLowerState = LowerState 0 0 [] [] "entry" [] Map.empty Map.empty Map.empty Map.empty "" [] 0 Map.empty HSet.empty HSet.empty Map.empty HSet.empty Map.empty
+emptyLowerState = LowerState
+  { lsNextVar = 0
+  , lsNextBlock = 0
+  , lsBlocks = []
+  , lsCurrentInstrs = []
+  , lsCurrentBlock = "entry"
+  , lsGlobals = []
+  , lsStringMap = Map.empty
+  , lsEnv = Map.empty
+  , lsFuncMap = Map.empty
+  , lsExternMap = Map.empty
+  , lsGlobalPrefix = ""
+  , lsLiftedFuncs = []
+  , lsLiftedCount = 0
+  , lsSingletonMap = Map.empty
+  , lsNullaryAsNull = HSet.empty
+  , lsAllocaRefs = HSet.empty
+  , lsBodyUseCounts = Map.empty
+  , lsFuncParams = HSet.empty
+  , lsClassMeta = Map.empty
+  , lsMutableEnv = Map.empty
+  , lsMutableFunctions = Map.empty
+  }
 
 clmLamParams :: CLMLam -> [CLMVar]
 clmLamParams (CLMLam vars _)      = vars
@@ -1607,14 +1862,181 @@ canFreeAfterMatch scrutName cases globalUseCounts funcParams =
 -- Ref-to-Alloca escape analysis (Phase N1)
 -- ============================================================================
 
+-- | Compute the greatest fixed point of non-capturing parameter positions for
+-- a closed set of functions.  Starting optimistic is important for recursive
+-- SCCs: a reference threaded through a recursive parameter remains local when
+-- every other use in the cycle is local as well.
+analyzeNonEscapingParameters :: HashMap Name CLMLam -> NonEscapingParams
+analyzeNonEscapingParameters functions = converge initial
+  where
+    initial = Map.map (HSet.fromList . parameterIndexes) functions
+    parameterIndexes lambda = [0 .. length (clmLamParams lambda) - 1]
+
+    converge summaries =
+      let next = Map.mapWithKey (safePositions summaries) functions
+      in if next == summaries then next else converge next
+
+    safePositions summaries _ lambda = HSet.fromList
+      [ index
+      | (index, (parameter, _)) <- zip [0..] (clmLamParams lambda)
+      , parameterIsNonEscaping summaries parameter lambda
+      ]
+
+parameterIsNonEscaping :: NonEscapingParams -> Name -> CLMLam -> Bool
+parameterIsNonEscaping summaries parameter lambda = case lambda of
+  CLMLam _ body -> expressionKeepsLocal summaries parameter body
+  CLMLamCases _ bodies -> all (expressionKeepsLocal summaries parameter) bodies
+
+expressionKeepsLocal :: NonEscapingParams -> Name -> CLMExpr -> Bool
+expressionKeepsLocal summaries parameter expression = case expression of
+  CLMID name -> name /= parameter
+  CLMAPP (CLMLAM (CLMLam _ body)) arguments ->
+    expressionKeepsLocal summaries parameter body
+      && all (expressionKeepsLocal summaries parameter) arguments
+  CLMAPP (CLMLAM (CLMLamCases _ cases)) arguments ->
+    all (expressionKeepsLocal summaries parameter) cases
+      && all (expressionKeepsLocal summaries parameter) arguments
+  CLMAPP (CLMID functionName) arguments ->
+    all (argumentKeepsLocal functionName) (zip [0..] arguments)
+  CLMAPP callee arguments ->
+    not (containsName parameter callee)
+      && all (not . containsName parameter) arguments
+  CLMPAP callee arguments ->
+    not (containsName parameter callee)
+      && all (not . containsName parameter) arguments
+  CLMIAP callee arguments ->
+    not (containsName parameter callee)
+      && all (not . containsName parameter) arguments
+  CLMBIND _ value -> expressionKeepsLocal summaries parameter value
+  CLMPROG values -> all (expressionKeepsLocal summaries parameter) values
+  CLMCASE checks body ->
+    all (patternCheckKeepsLocal parameter) checks
+      && expressionKeepsLocal summaries parameter body
+  CLMTYPED value _ -> expressionKeepsLocal summaries parameter value
+  CLMFieldAccess _ value -> fieldBaseKeepsLocal value
+  CLMLAM nested -> not (lambdaContainsName parameter nested)
+  CLMCON _ fields -> all (not . containsName parameter) fields
+  CLMTUPLE fields -> all (not . containsName parameter . snd) fields
+  CLMARRAY values -> all (not . containsName parameter) values
+  CLMMCALL receiver _ arguments ->
+    not (containsName parameter receiver)
+      && all (not . containsName parameter) arguments
+  CLMSCALL receiver _ arguments ->
+    not (containsName parameter receiver)
+      && all (not . containsName parameter) arguments
+  CLMNEW _ fields -> all (not . containsName parameter) fields
+  CLMEFFECT _ arguments -> all (not . containsName parameter) arguments
+  CLMREQUEST _ arguments continuation ->
+    all (not . containsName parameter) arguments
+      && not (lambdaContainsName parameter continuation)
+  CLMRESUME value -> not (containsName parameter value)
+  CLMHANDLE body handler ->
+    not (containsName parameter body)
+      && all (not . containsName parameter . snd) (clmHandlerLets handler)
+      && all (not . containsName parameter . snd)
+           (clmHandlerOperations handler)
+      && maybe True (not . containsName parameter . snd)
+           (clmHandlerReturn handler)
+      && maybe True (not . containsName parameter)
+           (clmHandlerFinally handler)
+  CLMENSURE body finalizer ->
+    expressionKeepsLocal summaries parameter body
+      && expressionKeepsLocal summaries parameter finalizer
+  _ -> True
+  where
+    argumentKeepsLocal functionName (index, argument)
+      | not (containsName parameter argument) = True
+      | otherwise = simpleVariable argument == Just parameter
+          && (localNonEscapingPosition functionName index
+              || HSet.member index
+                   (Map.lookupDefault HSet.empty functionName summaries))
+
+    fieldBaseKeepsLocal value
+      | containsName parameter value = simpleVariable value == Just parameter
+      | otherwise = True
+
+patternCheckKeepsLocal :: Name -> CLMPatternCheck -> Bool
+patternCheckKeepsLocal parameter check = case check of
+  CLMCheckTag _ value -> localObservation value
+  CLMCheckLit _ value -> localObservation value
+  where
+    localObservation value
+      | containsName parameter value = simpleVariable value == Just parameter
+          || fieldRootIs parameter value
+      | otherwise = True
+
+fieldRootIs :: Name -> CLMExpr -> Bool
+fieldRootIs parameter (CLMFieldAccess _ value) =
+  simpleVariable value == Just parameter || fieldRootIs parameter value
+fieldRootIs _ _ = False
+
+simpleVariable :: CLMExpr -> Maybe Name
+simpleVariable (CLMID name) = Just name
+simpleVariable (CLMTYPED value _) = simpleVariable value
+simpleVariable _ = Nothing
+
+localNonEscapingPosition :: Name -> Int -> Bool
+localNonEscapingPosition functionName index = index == 0 && functionName `elem`
+  [ "__readref", "readRef"
+  , "__writeref", "writeRef"
+  , "__modifyref", "modifyRef"
+  , "__mutread", "mutRead"
+  , "__mutwrite", "mutWrite"
+  , "__mutlength", "mutLength"
+  ]
+
+containsName :: Name -> CLMExpr -> Bool
+containsName sought expression = case expression of
+  CLMID name -> name == sought
+  CLMLAM lambda -> lambdaContainsName sought lambda
+  CLMBIND bound value -> bound /= sought && containsName sought value
+  CLMAPP callee arguments -> any (containsName sought) (callee : arguments)
+  CLMPAP callee arguments -> any (containsName sought) (callee : arguments)
+  CLMIAP callee arguments -> any (containsName sought) (callee : arguments)
+  CLMCON _ fields -> any (containsName sought) fields
+  CLMTUPLE fields -> any (containsName sought . snd) fields
+  CLMFieldAccess _ value -> containsName sought value
+  CLMCASE checks body -> any checkContains checks || containsName sought body
+  CLMPROG values -> any (containsName sought) values
+  CLMTYPED value _ -> containsName sought value
+  CLMARRAY values -> any (containsName sought) values
+  CLMMCALL receiver _ arguments ->
+    any (containsName sought) (receiver : arguments)
+  CLMSCALL receiver _ arguments ->
+    any (containsName sought) (receiver : arguments)
+  CLMNEW _ fields -> any (containsName sought) fields
+  CLMEFFECT _ arguments -> any (containsName sought) arguments
+  CLMREQUEST _ arguments continuation ->
+    any (containsName sought) arguments || lambdaContainsName sought continuation
+  CLMRESUME value -> containsName sought value
+  CLMHANDLE body handler ->
+    containsName sought body
+      || any (containsName sought . snd) (clmHandlerLets handler)
+      || any (containsName sought . snd) (clmHandlerOperations handler)
+      || maybe False (containsName sought . snd) (clmHandlerReturn handler)
+      || maybe False (containsName sought) (clmHandlerFinally handler)
+  CLMENSURE body finalizer ->
+    containsName sought body || containsName sought finalizer
+  _ -> False
+  where
+    checkContains (CLMCheckTag _ value) = containsName sought value
+    checkContains (CLMCheckLit _ value) = containsName sought value
+
+lambdaContainsName :: Name -> CLMLam -> Bool
+lambdaContainsName sought lambda =
+  let (parameters, bodies) = case lambda of
+        CLMLam vars body -> (map fst vars, [body])
+        CLMLamCases vars cases -> (map fst vars, cases)
+  in sought `notElem` parameters && any (containsName sought) bodies
+
 -- | Analyze a CLM expression to find Ref variables that don't escape.
 -- A ref is "non-escaping" if it's created by __newref and only used in
 -- __readref, __writeref, and __modifyref calls — never passed to other
 -- functions, stored in constructors, or returned.
-analyzeNonEscapingRefs :: CLMExpr -> HSet.HashSet Name
-analyzeNonEscapingRefs expr =
+analyzeNonEscapingRefs :: NonEscapingParams -> CLMExpr -> HSet.HashSet Name
+analyzeNonEscapingRefs summaries expr =
   let refBinds = collectRefBinds expr           -- names bound to __newref results
-      allUses  = collectRefUses expr             -- (name, isSafeUse) pairs
+      allUses  = collectRefUses summaries expr   -- (name, isSafeUse) pairs
       -- A ref escapes if it has ANY unsafe use
       escapingRefs = HSet.fromList
         [ n | (n, safe) <- allUses, not safe ]
@@ -1625,6 +2047,11 @@ isNewRefName :: Name -> Bool
 isNewRefName "__newref" = True
 isNewRefName "newRef"   = True
 isNewRefName _          = False
+
+isNewMutArrayName :: Name -> Bool
+isNewMutArrayName "__newmutarray" = True
+isNewMutArrayName "newMutArray" = True
+isNewMutArrayName _ = False
 
 -- | Names that are safe ref operations (read/write/modify).
 isSafeRefOp :: Name -> Bool
@@ -1658,6 +2085,26 @@ isModifyRefName _             = False
 collectRefBinds :: CLMExpr -> HSet.HashSet Name
 collectRefBinds (CLMBIND name (CLMAPP (CLMID fn_) _))
   | isNewRefName fn_ = HSet.singleton name
+collectRefBinds (CLMAPP (CLMLAM (CLMLam vars body)) arguments) =
+  HSet.unions
+    [ HSet.fromList
+        [ binder
+        | ((binder, _), argument) <- zip vars arguments
+        , Just _ <- [newRefInitializer argument]
+        ]
+    , collectRefBinds body
+    , HSet.unions (map collectRefBinds arguments)
+    ]
+collectRefBinds (CLMAPP (CLMLAM (CLMLamCases vars cases)) arguments) =
+  HSet.unions
+    [ HSet.fromList
+        [ binder
+        | ((binder, _), argument) <- zip vars arguments
+        , Just _ <- [newRefInitializer argument]
+        ]
+    , HSet.unions (map collectRefBinds cases)
+    , HSet.unions (map collectRefBinds arguments)
+    ]
 collectRefBinds (CLMPROG es) = mconcat (map collectRefBinds es)
 collectRefBinds (CLMBIND _ e) = collectRefBinds e
 collectRefBinds (CLMCASE _ body) = collectRefBinds body
@@ -1670,32 +2117,49 @@ collectRefBinds _ = HSet.empty
 -- | Collect (name, isSafeUse) pairs for all variable references.
 -- A "safe" use is one where the ref is only used as the first argument to
 -- readRef/writeRef/modifyRef. All other uses are "unsafe" (escaping).
-collectRefUses :: CLMExpr -> [(Name, Bool)]
-collectRefUses (CLMAPP (CLMID fn_) [CLMID n])
-  | isReadRefName fn_ = [(n, True)]
-collectRefUses (CLMAPP (CLMID fn_) [CLMID n, val])
-  | isWriteRefName fn_ = (n, True) : collectRefUses val
-collectRefUses (CLMAPP (CLMID fn_) [CLMID n, fn2])
-  | isModifyRefName fn_ = (n, True) : collectRefUses fn2
+collectRefUses :: NonEscapingParams -> CLMExpr -> [(Name, Bool)]
+collectRefUses summaries (CLMAPP (CLMID fn_) [ref])
+  | isReadRefName fn_, Just n <- simpleVariable ref = [(n, True)]
+collectRefUses summaries (CLMAPP (CLMID fn_) [ref, val])
+  | isWriteRefName fn_, Just n <- simpleVariable ref =
+      (n, True) : collectRefUses summaries val
+collectRefUses summaries (CLMAPP (CLMID fn_) [ref, updater])
+  | isModifyRefName fn_, Just n <- simpleVariable ref =
+      (n, True) : collectRefUses summaries updater
+collectRefUses summaries
+    (CLMAPP (CLMLAM (CLMLam _ body)) arguments) =
+  collectRefUses summaries body
+    ++ concatMap (collectRefUses summaries) arguments
+collectRefUses summaries
+    (CLMAPP (CLMLAM (CLMLamCases _ cases)) arguments) =
+  concatMap (collectRefUses summaries) cases
+    ++ concatMap (collectRefUses summaries) arguments
 -- Any other use of a variable is potentially escaping
-collectRefUses (CLMAPP (CLMID fn_) args)
+collectRefUses summaries (CLMAPP (CLMID fn_) args)
   | isSafeRefOp fn_ =
     -- ref arg is not a simple CLMID, so it might be computed — mark all refs in args
     concatMap collectRefUsesUnsafe args
-  | otherwise = concatMap collectRefUsesUnsafe args
-collectRefUses (CLMAPP f args) =
+  | otherwise = concat
+      [ case simpleVariable argument of
+          Just name | HSet.member index safePositions -> [(name, True)]
+          _ -> collectRefUsesUnsafe argument
+      | (index, argument) <- zip [0..] args
+      ]
+  where
+    safePositions = Map.lookupDefault HSet.empty fn_ summaries
+collectRefUses _ (CLMAPP f args) =
   concatMap collectRefUsesUnsafe (f : args)
-collectRefUses (CLMBIND _ e) = collectRefUses e
-collectRefUses (CLMPROG es) = concatMap collectRefUses es
-collectRefUses (CLMCASE _ body) = collectRefUses body
-collectRefUses (CLMTYPED e _) = collectRefUses e
-collectRefUses (CLMCON _ fields) = concatMap collectRefUsesUnsafe fields
-collectRefUses (CLMTUPLE fields) = concatMap (collectRefUsesUnsafe . snd) fields
-collectRefUses (CLMFieldAccess _ e) = collectRefUses e
-collectRefUses (CLMLAM (CLMLam _ b)) = collectRefUses b
-collectRefUses (CLMLAM (CLMLamCases _ cs)) = concatMap collectRefUses cs
-collectRefUses (CLMIAP f args) = concatMap collectRefUsesUnsafe (f : args)
-collectRefUses _ = []
+collectRefUses summaries (CLMBIND _ e) = collectRefUses summaries e
+collectRefUses summaries (CLMPROG es) = concatMap (collectRefUses summaries) es
+collectRefUses summaries (CLMCASE _ body) = collectRefUses summaries body
+collectRefUses summaries (CLMTYPED e _) = collectRefUses summaries e
+collectRefUses _ (CLMCON _ fields) = concatMap collectRefUsesUnsafe fields
+collectRefUses _ (CLMTUPLE fields) = concatMap (collectRefUsesUnsafe . snd) fields
+collectRefUses summaries (CLMFieldAccess _ e) = collectRefUses summaries e
+collectRefUses _ (CLMLAM (CLMLam _ b)) = collectRefUsesUnsafe b
+collectRefUses _ (CLMLAM (CLMLamCases _ cs)) = concatMap collectRefUsesUnsafe cs
+collectRefUses _ (CLMIAP f args) = concatMap collectRefUsesUnsafe (f : args)
+collectRefUses _ _ = []
 
 -- | Mark all variable references as unsafe (escaping).
 collectRefUsesUnsafe :: CLMExpr -> [(Name, Bool)]

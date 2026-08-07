@@ -6,7 +6,7 @@
 # results in a formatted comparison table.
 #
 # Usage:
-#   ./benchmarks/awfy/run_benchmarks.sh [--backends=cpp,hs,js,native] [--iters=N]
+#   ./benchmarks/awfy/run_benchmarks.sh [--backends=cpp,native] [--iters=N] [--samples=N]
 #
 # Backends:
 #   cpp     — C++ reference implementation
@@ -30,10 +30,11 @@ REF_JS="$SCRIPT_DIR/reference/js"
 REF_CPP="$SCRIPT_DIR/reference/cpp"
 REF_HS="$SCRIPT_DIR/reference/haskell"
 CPP_HARNESS="${TMPDIR:-/tmp}/tulam_awfy_cpp_harness.$$"
-ITERS=10
+ITERS=1000
+SAMPLES=5
 
 BENCHMARKS=(List Queens Permute Sieve Towers NBody Bounce Storage Mandelbrot)
-DEFAULT_BACKENDS="cpp,hs,js,native"
+DEFAULT_BACKENDS="cpp,native"
 
 # Inner iterations for JS/C++ reference implementations.
 # For most benchmarks: 1 (match tulam's single-call-per-measurement).
@@ -55,6 +56,7 @@ get_iters() {
   case $bench in
     NBody)      echo 3 ;;
     Mandelbrot) echo 3 ;;
+    Storage)    echo 100 ;;
     *)          echo $ITERS ;;
   esac
 }
@@ -65,12 +67,19 @@ for arg in "$@"; do
   case $arg in
     --backends=*) BACKENDS="${arg#*=}" ;;
     --iters=*)    ITERS="${arg#*=}" ;;
+    --samples=*)  SAMPLES="${arg#*=}" ;;
     --help)
-      echo "Usage: $0 [--backends=cpp,hs,js,native] [--iters=N]"
+      echo "Usage: $0 [--backends=cpp,native] [--iters=N] [--samples=ODD]"
+      echo "Haskell and JavaScript references remain available via --backends."
       echo "The ghci reference runner is available only when named explicitly."
       exit 0 ;;
   esac
 done
+
+if ! [[ "$SAMPLES" =~ ^[1-9][0-9]*$ ]] || [ $((SAMPLES % 2)) -ne 1 ]; then
+  echo "ERROR: --samples must be a positive odd integer."
+  exit 2
+fi
 
 IFS=',' read -ra BACKEND_LIST <<< "$BACKENDS"
 
@@ -220,12 +229,14 @@ run_native() {
     echo "SKIP"
     return
   fi
-  if ! (cd "$PROJECT_ROOT" && "$TULAM_BIN" build "$tlfile" \
-      --backend native --entry main --output "$binary" --color never \
-      --fp-contract=off) \
-      > /dev/null 2>&1 || [ ! -x "$binary" ]; then
-    echo "ERR"
-    return
+  if [ ! -x "$binary" ] || [ "$tlfile" -nt "$binary" ]; then
+    if ! (cd "$PROJECT_ROOT" && "$TULAM_BIN" build "$tlfile" \
+        --backend native --entry main --output "$binary" --color never \
+        --fp-contract=off) \
+        > /dev/null 2>&1 || [ ! -x "$binary" ]; then
+      echo "ERR"
+      return
+    fi
   fi
   local output
   if ! output=$("$binary" 2>&1); then
@@ -247,6 +258,34 @@ run_native() {
   else
     echo "ERR"
   fi
+}
+
+# Run one full benchmark invocation as a process/JIT warm-up, then report the
+# median of independent self-timed samples. Native compilation is cached above
+# and is never included in a sample.
+run_sampled() {
+  local backend=$1
+  local bench=$2
+  local iters=$3
+  local warmup
+  warmup=$(run_$backend "$bench" "$iters")
+  if [ "$warmup" = "ERR" ] || [ "$warmup" = "SKIP" ]; then
+    echo "$warmup"
+    return
+  fi
+
+  local values=()
+  local sample value
+  for ((sample = 0; sample < SAMPLES; sample++)); do
+    value=$(run_$backend "$bench" "$iters")
+    if [ "$value" = "ERR" ] || [ "$value" = "SKIP" ]; then
+      echo "$value"
+      return
+    fi
+    values+=("$value")
+  done
+
+  printf '%s\n' "${values[@]}" | sort -n | sed -n "$((SAMPLES / 2 + 1))p"
 }
 
 # =============================================================================
@@ -292,16 +331,17 @@ contains_backend() {
 
 echo ""
 echo "===== AWFY Benchmark Suite ====="
-echo "Iterations: $ITERS per benchmark"
+echo "Iterations: $ITERS small / 100 Storage / 3 heavy per benchmark"
+echo "Sampling:   1 warm-up + median of $SAMPLES runs"
 echo "Backends:   ${BACKEND_LIST[*]}"
 if contains_backend "native"; then
   echo "Tulam FP:  contraction off"
 fi
 echo ""
 
-if contains_backend "native" && [ "$ITERS" -ne 10 ]; then
+if contains_backend "native" && [ "$ITERS" -ne 1000 ]; then
   echo "ERROR: --iters cannot change native Tulam's self-timed iteration count."
-  echo "Use the canonical 10 iterations (3 for NBody and Mandelbrot), or omit native."
+  echo "Use the canonical 1000 small iterations (100 Storage; 3 heavy), or omit native."
   exit 2
 fi
 
@@ -383,7 +423,7 @@ for bench in "${BENCHMARKS[@]}"; do
   printf "$(pad_right $COL_BENCH "$bench")"
   for b in "${BACKEND_LIST[@]}"; do
     bench_iters=$(get_iters "$bench")
-    us=$(run_$b "$bench" "$bench_iters" 2>/dev/null || echo "ERR")
+    us=$(run_sampled "$b" "$bench" "$bench_iters" 2>/dev/null || echo "ERR")
     if [ "$us" = "ERR" ] || [ "$us" = "SKIP" ]; then
       invalid_results=$((invalid_results + 1))
     fi

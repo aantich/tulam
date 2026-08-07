@@ -122,6 +122,6 @@ function main()
     let {
         u1 = putStrLn("Starting Bounce benchmark ...");
         total = newRef(0);
-        u2 = benchIter("Bounce", 10, 0, total);
+        u2 = benchIter("Bounce", 1000, 0, total);
         t = readRef(total)
-    } in benchSummary("Bounce", t, 10);
+    } in benchSummary("Bounce", t, 1000);

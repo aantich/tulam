@@ -62,6 +62,6 @@ function main()
     let {
         u1 = putStrLn("Starting Permute benchmark ...");
         total = newRef(0);
-        u2 = benchIter("Permute", 10, 0, total);
+        u2 = benchIter("Permute", 1000, 0, total);
         t = readRef(total)
-    } in benchSummary("Permute", t, 10);
+    } in benchSummary("Permute", t, 1000);

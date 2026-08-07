@@ -9,9 +9,9 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 107,
-        "programs": 143,
-        "resultRows": 143,
-        "passRows": 127,
+        "programs": 146,
+        "resultRows": 146,
+        "passRows": 130,
         "knownGapRows": 16,
         "failures": 0,
         "unexpectedPasses": 0
@@ -51,7 +51,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 23, "nativeAssertions": 145, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 26, "nativeAssertions": 148, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "clang++"]
     },

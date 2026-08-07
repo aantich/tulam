@@ -209,8 +209,26 @@ frozen. A provider must never silently recover a missing declaration using a
 source-name heuristic or a second built-in operation registry.
 
 The current native plan covers primitive value/return storage and all reachable
-declared extern operations. Aggregate/object layout defaults, constructor roles,
-unboxed Boolean constructor identity, specialized mutable-memory roles, runtime
+declared extern operations. Native mutable references and homogeneous arrays
+lift the selected element value storage automatically: for example,
+`LLVMRepresentation(Float32) = LLVMF32` yields `float` reference storage and a
+contiguous `float` array payload, while an aggregate element uses the default
+pointer representation. The native container encoding is one eight-byte length
+header followed by elements at the selected storage width and alignment. It is
+provider mechanics, not a second Tulam-type mapping table. Initialization is a
+width-specialized contiguous fill, including the compact Boolean and Float32
+cases, with one generic fallback for future unusual widths.
+
+Native lowering computes nonescaping parameter positions over the complete
+closed artifact, including recursive strongly connected call paths. A mutable
+reference allocated locally and used only through those positions becomes a
+typed stack slot; ordinary LLVM scalar promotion can then erase the slot. This
+analysis never guesses through an unknown call, returned value, stored value,
+or captured continuation. Aggregate reuse remains gated on the ownership model
+because nonescape alone does not prove uniqueness.
+
+Aggregate/object layout defaults, constructor roles, unboxed Boolean
+constructor identity, discovery of specialized mutable-operation roles, runtime
 support ABI entries, target data layout, and toolchain selection are still
 provider-owned constants. They must move into checked provider schemas as those
 subsystems are generalized; until then they are explicit native limitations,
