@@ -63,6 +63,14 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
   environment-free provider boundary into LIR, LLVM emission, and the host
   toolchain; every production pass is registered and invoked through the pass
   registry.
+- Native primitive value/return representations and reachable operation
+  associations are declared in `lib/Backend/LLVM/Native.tl`. The native artifact
+  adapter validates those algebra instances and extern declarations into an
+  immutable `TargetProviderPlan`; post-boundary lowering has no independent
+  Tulam-type-to-LLVM-type table. The provider retains only the closed LLVM
+  storage/instruction vocabulary and its concrete encoding. Freezing runs as
+  the registered, traced `provider.freeze` pass after shared optimization and
+  before native LIR lowering.
 - Instances are coherent typed evidence declarations. `requires`, named
   evidence, first-class dictionaries/closures, law validation, and repr
   selection all have explicit compiler representations and native tests.
@@ -105,6 +113,14 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
   module defaults, refinement checks, and the target plan graph are incomplete.
 - Runtime/backend parity beyond the LLVM reference subset remains incomplete,
   especially for general effect handlers and future target providers.
+- Declarative native-provider coverage is not yet complete for aggregate/object
+  layouts, constructor and unboxed-Boolean roles, specialized mutable-memory
+  operations, runtime support ABI entries, target data layout, or toolchain
+  selection. Those are explicit migration work over the same frozen provider
+  plan, not reasons to reintroduce provider access to `Environment` or Surface.
+- Provider type/operation keys currently wrap checked canonical names and
+  structural type keys. Phase 9 must propagate existing Stage-R `SemanticId`
+  values through region planning and into provider plans directly.
 - Structured concurrency, channels, actors, STM, and separate package/artifact
   artifact infrastructure remain designs rather than implemented language
   facilities. The lightweight project, dependency, and lockfile foundation is
@@ -119,15 +135,15 @@ diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 125 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 141 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
+| `tests/run_conformance.sh` | 127 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 143 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 667/667 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, checked provider devirtualization, strict native-provider boundaries, declarative first-class extern lowering, LLVM UTF-8 emission, backend boundaries, and diagnostics; legacy backend-only tests were deleted with their implementation |
+| `stack test` | 672/672 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, checked provider devirtualization, declarative type/operation plans, LLVM UTF-8 emission, backend boundaries, and diagnostics; legacy backend-only tests were deleted with their implementation |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
 | `tests/run_phase_programs.sh` | passing | all 23 focused Phase 0-6 Tulam programs pass; 145/145 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
-| `tests/run_awfy.sh` | passing | all nine workloads verify; latest full-run timings are 21 us Sieve, 14 us Queens, 27 us Bounce, 44 us Permute, 29 us Storage, 60 us Towers, 17 us List, 39.2 ms Mandelbrot, and 13.4 ms NBody. An alternating same-host comparison against the clean pre-fix pipeline measured median NBody 4.94 s -> 18.8 ms (263x faster) and Mandelbrot 1.49 s -> 33.4 ms (45x faster); absolute samples remain scheduler-sensitive. |
+| `tests/run_awfy.sh` | passing | all nine workloads verify; latest full-run timings are 14 us Sieve, 15 us Queens, 29 us Bounce, 24 us Permute, 48 us Storage, 84 us Towers, 28 us List, 28.8 ms Mandelbrot, and 13.3 ms NBody. An alternating same-host comparison against the clean pre-fix pipeline measured median NBody 4.94 s -> 18.8 ms (263x faster) and Mandelbrot 1.49 s -> 33.4 ms (45x faster); absolute samples remain scheduler-sensitive. |
 | `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results and measured 1 ms after startup subtraction; static-handler/direct ratio is 1.00x in this coarse sample |
 
 The executable suite contract is recorded in `tests/manifest.json`. The

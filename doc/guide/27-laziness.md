@@ -64,5 +64,15 @@ observable in the type, and avoids a backend deciding independently which
 expressions are semantically delayed. Optimization may still avoid unnecessary
 work when it preserves strict semantics.
 
-Normative details: [Language Reference §15](../LanguageReference.md#15-explicit-laziness).
+## Common mistakes
 
+Do not expect implicit forcing, use pure `Lazy(a)` to hide effects, or rely on
+the specified memoization behavior on native before its implementation gate is
+complete.
+
+## Recap
+
+Ordinary tulam is strict. `Lazy(a)`, `delay`, `force`, and `~` make suspension
+and sharing an explicit part of a program's contract.
+
+Normative details: [Language Reference §15](../LanguageReference.md#15-explicit-laziness).

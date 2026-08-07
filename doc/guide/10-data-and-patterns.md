@@ -110,5 +110,16 @@ Use algebraic data when a known family of alternatives and exhaustive matching
 are central. Use a class when nominal extension and dynamic dispatch are
 central. Neither is a disguised version of the other.
 
-Normative details: [Language Reference §5](../LanguageReference.md#5-data-type-declarations).
+## Common mistakes
 
+Do not use commas between constructors or constructor fields: `+` and `*` own
+those roles in a type declaration. Do not confuse nominal spread with an open
+structural row, and do not omit a constructor branch from a closed match.
+
+## Recap
+
+A data declaration fixes a nominal set of constructors. Construction proves
+which alternative exists; exhaustive matching recovers its fields safely and
+may refine dependent indices.
+
+Normative details: [Language Reference §5](../LanguageReference.md#5-data-type-declarations).

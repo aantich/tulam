@@ -65,5 +65,15 @@ Dependent APIs are most useful when they expose a fact callers already care
 about—dimensions, lengths, protocol states, capabilities—not when they merely
 move incidental values into types.
 
-Normative details: [Language Reference §4.3](../LanguageReference.md#43-pi-types).
+## Common mistakes
 
+Dependency does not imply erasure, and runtime recursion does not imply that the
+checker may normalize the function. Preserve the accepted, possibly coerced,
+argument when reasoning about a dependent result.
+
+## Recap
+
+A Pi binder scopes over its result and application substitutes the checked
+argument capture-safely. Ordinary arrows are the concise non-dependent case.
+
+Normative details: [Language Reference §4.3](../LanguageReference.md#43-pi-types).

@@ -13,7 +13,7 @@ module Compiler.Stage
   , stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar
   , stageEnvironment, stageSafety, stageTypeCheck, stageElaboration
   , stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization
-  , stageTargetPlanning
+  , stageTargetPlanning, stageProvider
   , stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal
   ) where
 
@@ -54,7 +54,7 @@ data PassDescriptor = PassDescriptor
 stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar :: StageId
 stageEnvironment, stageSafety, stageTypeCheck, stageElaboration :: StageId
 stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization :: StageId
-stageTargetPlanning :: StageId
+stageTargetPlanning, stageProvider :: StageId
 stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal :: StageId
 stageDriver = StageId "driver"
 stageProject = StageId "project"
@@ -72,6 +72,7 @@ stageCLM = StageId "clm"
 stageEffects = StageId "effects"
 stageOptimization = StageId "optimization"
 stageTargetPlanning = StageId "target-planning"
+stageProvider = StageId "provider"
 stageLIR = StageId "lir"
 stageLLVM = StageId "llvm"
 stageToolchain = StageId "toolchain"
@@ -96,6 +97,7 @@ allStages =
   , s stageCLM "Stage-R to runtime-core conversion" 110 "ElabToCLM/CLM" StageImplemented
   , s stageEffects "effect elaboration" 115 "EffectLowering" StageImplemented
   , s stageOptimization "artifact-local runtime-core optimization" 120 "CLMOptimize" StageImplemented
+  , s stageProvider "target provider contract freezing" 150 "Compiler.TargetProvider" StageImplemented
   , s stageLIR "low-level IR lowering" 160 "Backends.LLVM.CLMToLIR" StageImplemented
   , s stageLLVM "LLVM emission" 170 "Backends.LLVM.LIRToLLVM" StageImplemented
   , s stageToolchain "external toolchain and linking" 180 "Backends.LLVM.NativeCompile" StageImplemented
@@ -141,6 +143,7 @@ allCompilerPasses =
   , p "clm.dead-code-elim" "dead code elimination" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "clm.inline-small" "small-function inlining" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "target.plan" "artifact-local target and provider planning" stageTargetPlanning AnalysisPass StageImplemented "Backends.LLVM.NativeArtifact"
+  , p "provider.freeze" "validate and freeze target provider contract" stageProvider ProviderPass StageImplemented "Backends.LLVM.ProviderPlan"
   , p "lir.lower" "verified runtime core to native LIR" stageLIR LoweringPass StageImplemented "Backends.LLVM.NativeProvider"
   , p "llvm.emit" "LIR to LLVM emission" stageLLVM CodegenPass StageImplemented "Backends.LLVM.LIRToLLVM"
   , p "toolchain.clang" "clang compilation and linking" stageToolchain CodegenPass StageImplemented "Backends.LLVM.NativeCompile"

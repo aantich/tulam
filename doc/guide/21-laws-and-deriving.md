@@ -59,5 +59,16 @@ A test observes selected values; a law states a proposition over all values in
 its binders. Property testing may sample a law when generator evidence exists,
 but successful samples are not a proof. Both remain useful and honestly named.
 
-Normative details: [Language Reference §9.6 and §10](../LanguageReference.md#10-laws).
+## Common mistakes
 
+Do not treat a declared law as `Refl`, an optimizer permission, or proof that
+floating arithmetic obeys exact field identities. A derived instance still has
+to satisfy ordinary typing, coherence, and law policy.
+
+## Recap
+
+Laws preserve named propositions; deriving supplies checked implementation
+logic. Proof, testing, trust, and optimization eligibility remain explicit
+separate statuses.
+
+Normative details: [Language Reference §9.6 and §10](../LanguageReference.md#10-laws).

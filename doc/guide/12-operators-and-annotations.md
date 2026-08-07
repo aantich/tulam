@@ -92,5 +92,16 @@ floating division must preserve the selected numerical contract, and fused
 multiply-add contraction is controlled artifact-wide by `--fp-contract`, not by
 operator spelling.
 
-Normative details: [Language Reference §7.7, §8.4, and §4.8](../LanguageReference.md#77-application-and-operators).
+## Common mistakes
 
+Do not depend on the recovery fixity for a published custom operator. Remember
+that an annotation checks, `as` uses a representation mapping, and `downcast`
+checks a class relationship—these forms are not interchangeable.
+
+## Recap
+
+Operators are ordinary functions plus declared grouping information.
+Parentheses remain the clearest answer when either expression or type
+precedence would make the intended tree uncertain.
+
+Normative details: [Language Reference §7.7, §8.4, and §4.8](../LanguageReference.md#77-application-and-operators).

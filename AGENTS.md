@@ -82,18 +82,17 @@ Render an ordered guide with:
 ./tools/md-to-html.hs \
   --output-dir docs/guide \
   doc/guide/SUMMARY.md \
-  doc/guide/01-welcome.md \
-  doc/guide/02-installing.md \
-  doc/guide/03-first-program.md \
-  doc/guide/04-commands.md \
-  doc/guide/05-language-tour.md
+  doc/guide/[0-9][0-9]-*.md \
+  doc/guide/[a-h]-*.md
 ```
 
-Input order controls previous/next navigation. Links between inputs rendered in
-one invocation become `.html` links; other repository links point to their
-authoritative GitHub sources. When `SUMMARY.md` is included, it also supplies
-the full guide sidebar: rendered chapters link locally, planned chapters remain
-visible, and the current chapter expands its page headings.
+The zero-padded chapter and alphabetical appendix names make shell expansion
+match the guide order. Input order controls previous/next navigation. Links
+between inputs rendered in one invocation become `.html` links; other
+repository links point to their authoritative GitHub sources. When `SUMMARY.md`
+is included, it also supplies the full guide sidebar: rendered chapters link
+locally, missing planned chapters remain visible, and the current chapter
+expands its page headings.
 `tools/md-to-html/tulam.xml` is a rendering-only Pandoc syntax definition
 derived from the language reference, not a language authority.
 `docs/style.css` and `docs/document.css` own website presentation.
@@ -309,9 +308,10 @@ verification/optimization pipeline.
 | `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
 | `src/Compiler/RuntimeCore.hs` | Immutable canonical executable core: exact entry points, CLM bodies, checked runtime signatures, origins, validation, and reference discovery. |
 | `src/Compiler/RuntimePipeline.hs` | Shared pure verify→optimize→verify pipeline over one closed runtime-core artifact. |
+| `src/Compiler/TargetProvider.hs` | Generic immutable target-provider plan: stable target/type/operation identities plus checked representation and operation associations. |
 | `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). |
 | `src/Project.hs` | Restricted manifest evaluation, project discovery/validation, module/package graph planning, pinned dependency acquisition, hashing, and lockfiles. |
-| `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core; `NativeProvider.hs` is the environment-free provider boundary; `CLMToLIR.hs`, `LIRToLLVM.hs`, and `NativeCompile.hs` lower and emit/link the artifact. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
+| `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core and a checked `ProviderPlan`; `NativeProvider.hs` is the environment-free provider boundary; `CLMToLIR.hs`, `LIRToLLVM.hs`, and `NativeCompile.hs` lower and emit/link the artifact. `lib/Backend/LLVM/Native.tl` owns Tulam-to-LLVM representation and operation associations; Haskell owns the closed LLVM vocabulary and encoding. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
 | `runtime/LLVM/` | C++ runtime for native backend: `tlm_runtime.cpp` (arena allocator, string ops, printing, mutable refs/arrays, clock), `tlm_object.hpp` (heap object layout: 8-byte header + fields). |
 | `lib/Backend/LLVM/Native.tl` | Native backend stdlib: algebra instances mapping to LLVM inline ops and C runtime calls. Effect handlers for Console, FileIO, Ref, MutArray, Clock. |
 | `app/Main.hs` | Haskeline front-end shell, file loading, inspection, and native compilation dispatch. Interactive expression execution remains disabled until rebuilt over the canonical artifact pipeline. |

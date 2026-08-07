@@ -119,6 +119,12 @@ A pure function returns `a`; an effectful function returns `Eff { ... } a`.
 Actions are convenient sequencing syntax, but the effect row remains part of
 the contract.
 
+## Common mistakes
+
+- Parentheses contain one n-ary argument telescope; they do not imply currying.
+- Put `requires` after the result type and before `on`.
+- Do not add call-site placement syntax to an ordinary function call.
+
 ## Recap
 
 Functions use explicit n-ary parameters, lambdas are ordinary function values,
@@ -126,4 +132,3 @@ implicit binders provide polymorphism, and `requires` makes extra capabilities
 precise.
 
 Normative details: [Language Reference §7](../LanguageReference.md#7-functions-and-values).
-

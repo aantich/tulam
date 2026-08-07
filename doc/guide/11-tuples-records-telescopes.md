@@ -85,6 +85,12 @@ the runtime representation is “a record” or “a tuple.” Erased type-only 
 produce a stable typed-field-to-runtime-field map rather than changing the
 meaning of the remaining fields.
 
+## Common mistakes
+
+`{a,b,c}` is not `{a,{b,c}}`, and a structural record is not automatically a
+nominal type with similar fields. Treat the 255 retained-field LLVM limit as a
+provider diagnostic, never as a language arity rule.
+
 ## Recap
 
 Use positional tuples for position-oriented data, structural records for
@@ -92,4 +98,3 @@ field-oriented open compatibility, and nominal `type` declarations when an
 identity and constructors matter. All share flat n-ary telescope machinery.
 
 Normative details: [Language Reference §4.4, §4.6, and §5.9](../LanguageReference.md#44-sigma-types).
-

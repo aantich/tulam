@@ -30,8 +30,7 @@ Backends do not perform semantic instance search.
 ```tulam
 repr Nat as Int default where {
     function toRepr(item:Nat) : Int = ...;
-    function fromRepr(item:Int) : Nat = ...;
-    invariant ...
+    function fromRepr(item:Int) : Nat = ...
 };
 ```
 
@@ -65,5 +64,15 @@ exact field laws for floating arithmetic.
 Primitive floating division must preserve direct division semantics rather
 than observably becoming `x * recip(y)`.
 
-Normative details: [Language Reference §11](../LanguageReference.md#11-primitive-types-intrinsics-and-representations).
+## Common mistakes
 
+Do not attach implicit operations to a primitive, treat a representation as
+type equality, or confuse `as` with annotation or class casting. A restricted
+representation needs an invariant that its conversions actually respect.
+
+## Recap
+
+Primitives name storage families, intrinsics provide checked implementations,
+and `repr` connects a semantic type to storage without erasing its identity.
+
+Normative details: [Language Reference §11](../LanguageReference.md#11-primitive-types-intrinsics-and-representations).

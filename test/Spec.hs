@@ -53,6 +53,9 @@ import CompileDriver (EvidencePlanIssue(..), evidenceIssueCode,
                       collectEvidenceIssuesR)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
 import CLMOptimize (CLMOptPass(..), allCLMPasses, freeVarsCLM)
+import Backends.LLVM.CLMToLIR (ExternInfo(..), ExternKind(..))
+import Backends.LLVM.LIR (LType(..))
+import Backends.LLVM.ProviderPlan
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -221,6 +224,25 @@ main = do
                   , "Backends.Bytecode"
                   ]
 
+            it "keeps Tulam-to-LLVM mappings out of native lowering code" $ do
+                clmLowering <- readFile "src/Backends/LLVM/CLMToLIR.hs"
+                nativeProvider <- readFile "src/Backends/LLVM/NativeProvider.hs"
+                providerPlan <- readFile "src/Backends/LLVM/ProviderPlan.hs"
+                nativeDeclarations <- readFile "lib/Backend/LLVM/Native.tl"
+                let loweringSources = clmLowering ++ nativeProvider
+                mapM_ (\semanticName -> loweringSources `shouldSatisfy`
+                    (not . isInfixOf ("Id \"" ++ semanticName ++ "\"")))
+                  ["Int", "Float32", "Float64", "String", "Bool", "Unit"]
+                providerPlan `shouldSatisfy` (not . isInfixOf "import State")
+                nativeDeclarations `shouldSatisfy`
+                    isInfixOf "instance LLVMRepresentation(Int)"
+                nativeDeclarations `shouldSatisfy`
+                    isInfixOf "value llvmValueStorage = LLVMI64"
+                nativeDeclarations `shouldSatisfy`
+                    isInfixOf "extern function __add_i64"
+                nativeDeclarations `shouldSatisfy`
+                    isInfixOf "inline \"add\""
+
             it "blocks execution artifacts when an unregistered pass is attempted" $ do
                 let silent = emptyIntState
                       { currentFlags = (currentFlags emptyIntState) { verbosity = Silent } }
@@ -386,6 +408,91 @@ main = do
                         , issue <- validateStageRExpr (elabLamBody lam)]
                 stageRLams `shouldSatisfy` (not . null)
                 issues `shouldBe` []
+
+            it "freezes native representations and operations from Native.tl" $ do
+                let env = currentEnvironment st
+                    nativeExterns = Map.lookup "native" (targetExterns env)
+                case nativeExterns of
+                    Nothing -> expectationFailure "native extern overlay was not loaded"
+                    Just externs -> case buildLLVMProviderPlan "native"
+                        (instanceLambdas env)
+                        (Map.lookupDefault Map.empty "native" (targetInstances env))
+                        externs of
+                        Left problems -> expectationFailure $
+                            "native provider plan failed: " ++ show problems
+                        Right providerPlan -> do
+                            llvmValueType providerPlan (Id "Int") `shouldBe` LTInt64
+                            llvmValueType providerPlan (Id "UInt") `shouldBe` LTWord64
+                            llvmValueType providerPlan (Id "Float64") `shouldBe` LTFloat64
+                            llvmValueType providerPlan (Id "String") `shouldBe` LTPtr
+                            llvmReturnType providerPlan (Id "Unit") `shouldBe` LTVoid
+                            Map.lookup "__add_i64" (llvmExternMap providerPlan)
+                                `shouldBe` Just (ExternInfo [LTInt64, LTInt64]
+                                    LTInt64 (EKInline "add"))
+
+            it "rejects an unknown declarative native storage descriptor" $ do
+                let env = currentEnvironment st
+                    targetMap = Map.lookupDefault Map.empty "native"
+                        (targetInstances env)
+                    badKey = mkInstanceKey "llvmValueStorage" ["Int"] Nothing
+                    badImplementation = mkLambda "llvmValueStorage" []
+                        (Id "LLVMImaginary") (Id "LLVMStorage")
+                    badTargetMap = Map.insert badKey badImplementation targetMap
+                    badEnv = env { targetInstances = Map.insert "native"
+                        badTargetMap (targetInstances env) }
+                    nativeExterns = Map.lookupDefault Map.empty "native"
+                        (targetExterns env)
+                buildLLVMProviderPlan "native" (instanceLambdas env)
+                    (Map.lookupDefault Map.empty "native" (targetInstances badEnv))
+                    nativeExterns
+                    `shouldSatisfy` either
+                        (any ((== "unknown LLVM storage descriptor")
+                            . llvmProviderProblemSummary))
+                        (const False)
+
+            it "rejects a missing canonical native representation" $ do
+                let env = currentEnvironment st
+                    targetMap = Map.lookupDefault Map.empty "native"
+                        (targetInstances env)
+                    missingInt = Map.delete (mkInstanceKey
+                        "llvmReturnStorage" ["Int"] Nothing)
+                      $ Map.delete (mkInstanceKey
+                        "llvmValueStorage" ["Int"] Nothing) targetMap
+                    nativeExterns = Map.lookupDefault Map.empty "native"
+                        (targetExterns env)
+                buildLLVMProviderPlan "native" (instanceLambdas env)
+                    missingInt nativeExterns
+                    `shouldSatisfy` either
+                        (any ((== "incomplete LLVM representation")
+                            . llvmProviderProblemSummary))
+                        (const False)
+
+            it "takes representation and operation associations from target data" $ do
+                let env = currentEnvironment st
+                    targetMap = Map.lookupDefault Map.empty "native"
+                        (targetInstances env)
+                    replaceBody descriptor implementation = implementation
+                        { body = Id descriptor }
+                    changedTarget = Map.adjust (replaceBody "LLVMI32")
+                        (mkInstanceKey "llvmReturnStorage" ["Int"] Nothing)
+                      $ Map.adjust (replaceBody "LLVMI32")
+                        (mkInstanceKey "llvmValueStorage" ["Int"] Nothing)
+                        targetMap
+                    externs = Map.lookupDefault Map.empty "native"
+                        (targetExterns env)
+                    changedExterns = Map.adjust
+                        (\(params, result, _) ->
+                            (params, result, Just ("inline", "sub")))
+                        "__add_i64" externs
+                case buildLLVMProviderPlan "native" (instanceLambdas env)
+                    changedTarget changedExterns of
+                    Left problems -> expectationFailure $
+                        "changed provider data failed: " ++ show problems
+                    Right providerPlan -> do
+                        llvmValueType providerPlan (Id "Int") `shouldBe` LTInt32
+                        Map.lookup "__add_i64" (llvmExternMap providerPlan)
+                            `shouldBe` Just (ExternInfo [LTInt32, LTInt32]
+                                LTInt32 (EKInline "sub"))
 
         llvmTests
         pipelineArchitectureTests

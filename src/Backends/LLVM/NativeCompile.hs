@@ -30,6 +30,7 @@ import Backends.LLVM.LIRToLLVM
   )
 import Backends.LLVM.NativeArtifact
 import Backends.LLVM.NativeProvider
+import Backends.LLVM.ProviderPlan (llvmExternMap)
 import CLM (CLMExpr(..), CLMLam, pprSummary)
 import CLMOptimize (CLMOptResult(..))
 import Compiler.RuntimeCore
@@ -112,7 +113,8 @@ compileArtifact
 compileArtifact compilerState config artifact = do
   let flags = currentFlags compilerState
       core = nativeArtifactCore artifact
-      functionTypes = nativeFunctionTypeMap core
+      providerPlan = nativeArtifactProviderPlan artifact
+      functionTypes = nativeFunctionTypeMap providerPlan core
   liftIO $ debugLogPure flags $ "native artifact entries: "
     ++ show (runtimeEntryPoints core)
   liftIO $ mapM_ (debugCore flags "runtime core before effect lowering") $
@@ -125,7 +127,7 @@ compileArtifact compilerState config artifact = do
 
   lowered <- runRegisteredPass (PassId "lir.lower") $ liftIO $
     lowerRuntimeCoreToLIR NativeLoweringContext
-      { nativeExternMap = nativeArtifactExterns artifact
+      { nativeProviderPlan = providerPlan
       , nativeNullaryConstructors =
           nativeArtifactNullaryConstructors artifact
       , nativeClassLayouts = nativeArtifactClassLayouts artifact
@@ -155,7 +157,7 @@ compileArtifact compilerState config artifact = do
               llvmModule = addRuntimeExterns $ LModule "tulam_native"
                 globals
                 (lirFunctions ++ mainFunctions)
-                (externDeclarations (nativeArtifactExterns artifact))
+                (externDeclarations (llvmExternMap providerPlan))
               emitOptions = defaultEmitOptions
                 { emitFPContract = ncFPContract config == FPContractFast }
           llvmIR <- runRegisteredPass (PassId "llvm.emit") $ do

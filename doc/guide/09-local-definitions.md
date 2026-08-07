@@ -63,9 +63,6 @@ function length(xs:List(a)) : Nat = match
     | Cons * head * tail -> Succ(length(tail));
 ```
 
-Constructor patterns may also use positional call style in existing programs;
-the canonical field notation mirrors the declaration.
-
 ## Exhaustiveness and redundancy
 
 Closed data must be covered. Omitting `Nothing` above is a compile-time coverage
@@ -92,6 +89,12 @@ shadowing would make dependent types, effect labels, or evidence selection hard
 to read. Type variables introduced by existential unpacking have stricter
 escape rules discussed in Chapter 17.
 
+## Common mistakes
+
+Both branches of `if` and every branch of `match` need a compatible result
+type. A block `let` is sequential, so an earlier binding cannot refer forward
+to a later sibling.
+
 ## Recap
 
 Use `let` to name pure intermediate values, `if` for two-way Boolean choice,
@@ -99,4 +102,3 @@ and `match` when the structure of data matters. All are expressions with checked
 result types.
 
 Normative details: [Language Reference §8](../LanguageReference.md#8-local-bindings-and-control-flow).
-

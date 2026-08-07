@@ -86,5 +86,16 @@ Type-level computation must terminate when checking requires normalization.
 Runtime values do not become types merely because terms and types share syntax;
 universe and phase rules maintain the boundary.
 
-Normative details: [Language Reference §4](../LanguageReference.md#4-universes-and-type-expressions).
+## Common mistakes
 
+Read arrows from the outside and remember they associate right. Do not interpret
+`*` in a type expression as constructor-field punctuation, or erase an open
+effect-row tail when copying a higher-order type.
+
+## Recap
+
+Find the loosest-binding form, then work inward. Application is tight, products
+bind before sums, arrows are right-associative, and quantifiers enclose the
+whole type that follows.
+
+Normative details: [Language Reference §4](../LanguageReference.md#4-universes-and-type-expressions).

@@ -328,6 +328,28 @@
       "features": ["functions.value", "functions.lambda", "functions.application", "data.tuples-records", "data.update-projection", "static.bidirectional", "static.strict"]
     },
     {
+      "id": "declarative-native-primitives",
+      "file": "tests/programs/P58_DeclarativeNativePrimitives.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 7},
+      "independenceGroup": "declarative-native-primitives",
+      "features": ["primitives.intrinsic", "evidence.instances", "targets.refinement", "functions.application", "static.strict"]
+    },
+    {
+      "id": "declarative-native-composition",
+      "file": "tests/programs/P59_DeclarativeNativeComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 6},
+      "independenceGroup": "declarative-native-composition",
+      "features": ["primitives.intrinsic", "evidence.instances", "targets.refinement", "functions.named", "functions.lambda", "functions.application", "control.if", "control.match", "static.strict"]
+    },
+    {
       "id": "pi-universes",
       "focusedPhase": 2,
       "file": "tests/programs/P41_Phase2_PiUniverses.tl",

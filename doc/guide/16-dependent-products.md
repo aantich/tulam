@@ -70,5 +70,16 @@ Sigma values package a value with evidence or metadata that depends on it:
 dimensions with storage, a target profile with a handle of that profile, or a
 type with operations valid for that type.
 
-Normative details: [Language Reference §4.4](../LanguageReference.md#44-sigma-types).
+## Common mistakes
 
+Do not reassociate a flat telescope into nested binary products, and do not
+hide a witness with `exists` when callers need to project it. Explicit nesting
+is meaningful and must remain visible.
+
+## Recap
+
+A Sigma type stores a witness and data whose type depends on that witness.
+tulam preserves the same ordered n-ary telescope from checking through runtime
+layout.
+
+Normative details: [Language Reference §4.4](../LanguageReference.md#44-sigma-types).

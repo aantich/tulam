@@ -11,11 +11,9 @@ module Backends.LLVM.CLMToLIR
   , ExternInfo(..)
   , ExternKind(..)
   , ExternMap
-  , buildExternMap
+  , buildExternMapWith
   , resolveExtern
   , llvmInstrBuilder
-  , surfaceTypeToLType
-  , surfaceRetTypeToLType
   , externDeclarations
   , detectNullaryAsNull
   ) where
@@ -62,55 +60,44 @@ data ExternKind
 -- | Map from extern function name to its specification.
 type ExternMap = HashMap Name ExternInfo
 
--- | Convert a Surface type expression to an LIR value type.
--- Unit maps to LTPtr (it's a zero-field heap object — a valid value).
--- Use 'surfaceRetTypeToLType' for function return types where Unit → LTVoid.
-surfaceTypeToLType :: Expr -> LType
-surfaceTypeToLType (Typed e _)    = surfaceTypeToLType e
-surfaceTypeToLType (Id "Int")     = LTInt64
-surfaceTypeToLType (Id "Int64")   = LTInt64
-surfaceTypeToLType (Id "Int32")   = LTInt32
-surfaceTypeToLType (Id "Int16")   = LTInt16
-surfaceTypeToLType (Id "Int8")    = LTInt8
-surfaceTypeToLType (Id "UInt64")  = LTWord64
-surfaceTypeToLType (Id "UInt32")  = LTWord32
-surfaceTypeToLType (Id "UInt16")  = LTWord16
-surfaceTypeToLType (Id "UInt8")   = LTWord8
-surfaceTypeToLType (Id "Byte")    = LTWord8
-surfaceTypeToLType (Id "Float64") = LTFloat64
-surfaceTypeToLType (Id "Float32") = LTFloat32
-surfaceTypeToLType (Id "Bool")    = LTBool
-surfaceTypeToLType (Id "Char")    = LTChar
-surfaceTypeToLType (Id "String")  = LTPtr
-surfaceTypeToLType (Id "Unit")    = LTPtr   -- Unit is a value (zero-field heap object)
-surfaceTypeToLType (Id "Ordering") = LTPtr  -- ADT = heap object
-surfaceTypeToLType (App _ _)      = LTPtr   -- parameterized type = heap object
-surfaceTypeToLType _              = LTPtr   -- default: heap-allocated object
+-- | Freeze checked target extern declarations using representation decisions
+-- supplied by the provider plan.  This module understands LLVM operations, but
+-- deliberately contains no Tulam-type-to-LLVM-type table.
+buildExternMapWith
+  :: (Expr -> Either String LType)
+  -> (Expr -> Either String LType)
+  -> HashMap Name ([Var], Expr, Maybe (Name, String))
+  -> Either [String] ExternMap
+buildExternMapWith valueType returnType declarations =
+  let results = map buildOne (Map.toList declarations)
+      problems = [problem | Left problem <- results]
+      entries = [entry | Right entry <- results]
+  in if null problems then Right (Map.fromList entries) else Left problems
+  where
+    buildOne (funcName, (parameters, resultType, specification)) = do
+      parameterTypes <- traverse
+        (withContext funcName "parameter" . valueType . typ) parameters
+      result <- withContext funcName "result" (returnType resultType)
+      kind <- externKind funcName parameterTypes specification
+      pure (funcName, ExternInfo parameterTypes result kind)
 
--- | Convert a Surface type to an LIR return type.
--- Like 'surfaceTypeToLType' but maps Unit → LTVoid for function returns.
--- This is correct for extern C functions where Unit means C void.
-surfaceRetTypeToLType :: Expr -> LType
-surfaceRetTypeToLType (Typed e _) = surfaceRetTypeToLType e
-surfaceRetTypeToLType (Pi _ _ codomain) = surfaceRetTypeToLType codomain
-surfaceRetTypeToLType (EffType _ resultType) =
-  surfaceRetTypeToLType resultType
-surfaceRetTypeToLType (Id "Unit") = LTVoid
-surfaceRetTypeToLType other       = surfaceTypeToLType other
+    externKind _ _ Nothing = Right EKRuntimeCall
+    externKind funcName parameterTypes (Just ("inline", instruction)) =
+      case llvmInstrBuilder instruction (length parameterTypes) of
+        Nothing -> Left ("extern '" ++ funcName ++ "' selects unsupported LLVM "
+          ++ "inline operation '" ++ instruction ++ "' with arity "
+          ++ show (length parameterTypes))
+        Just _ -> Right (EKInline instruction)
+    externKind funcName _ (Just ("llvm", intrinsicName))
+      | null intrinsicName = Left
+          ("extern '" ++ funcName ++ "' has an empty LLVM intrinsic name")
+      | otherwise = Right (EKLLVMIntrinsic intrinsicName)
+    externKind funcName _ (Just (kind, _)) = Left
+      ("extern '" ++ funcName ++ "' uses unsupported provider kind '" ++ kind ++ "'")
 
--- | Build an ExternMap from target extern declarations.
--- Input: the NameMap from Environment.targetExterns for a specific target.
--- Each entry: (funcName → (params, returnTypeExpr, Maybe (kind, spec)))
-buildExternMap :: HashMap Name ([Var], Expr, Maybe (Name, String)) -> ExternMap
-buildExternMap = Map.map $ \(params, retTy, spec) ->
-  ExternInfo
-    { eiParamTypes = map (surfaceTypeToLType . typ) params  -- params: Unit → LTPtr
-    , eiRetType    = surfaceRetTypeToLType retTy            -- returns: Unit → LTVoid
-    , eiKind       = case spec of
-        Just ("inline", instr) -> EKInline instr
-        Just ("llvm", name)    -> EKLLVMIntrinsic name
-        _                      -> EKRuntimeCall
-    }
+    withContext funcName role result = case result of
+      Left problem -> Left ("extern '" ++ funcName ++ "' " ++ role ++ ": " ++ problem)
+      Right value -> Right value
 
 -- | Resolve an extern function name to an LIR instruction builder.
 -- Uses the declarative ExternMap built from Native.tl declarations.

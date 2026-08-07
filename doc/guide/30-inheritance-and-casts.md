@@ -48,11 +48,22 @@ hierarchy needs a fallback because another subclass may exist. Portable
 dispatch and downcasting use class identity/tag information even when a target
 maps the class to its native object model.
 
-## Extern inheritance
+## Foreign object models
 
-Interop can reuse ordinary class syntax when a provider has checked foreign
-metadata and can preserve construction, layout, virtual dispatch, nullability,
-and ownership contracts. There is no separate unchecked subclass language.
+Future interop providers may map ordinary class syntax to a foreign object model
+only after checking metadata and preserving construction, layout, virtual
+dispatch, nullability, and ownership contracts. There is no separate unchecked
+subclass language in the current surface reference.
+
+## Common mistakes
+
+Mark an inherited replacement `override`, never use `as` for a downcast, and do
+not expect `super` to perform dynamic receiver dispatch. A failed downcast is
+ordinary `Nothing`, not unchecked memory reinterpretation.
+
+## Recap
+
+Single inheritance creates a directed nominal subtype relation. Upcasts are
+checked coercions; downcasts remain explicit partial queries returning `Maybe`.
 
 Normative details: [Language Reference §12.3–12.6](../LanguageReference.md#123-inheritance).
-

@@ -98,6 +98,12 @@ An intrinsic value cannot have an `Eff` type. Retrieval involving the clock,
 environment, target, or I/O is an intrinsic `function` or `action`, because it
 is not a timeless immutable value.
 
+## Common mistakes
+
+Do not call a `value` with `()`, assume every type supports `==` or `show`, or
+use an annotation as if it converted a value. When a literal remains ambiguous,
+state its intended type explicitly.
+
 ## Recap
 
 Literals are concise introductions whose types are checked from context. Values
@@ -105,4 +111,3 @@ are immutable bindings, and capabilities such as equality, display, and
 numeric operations are selected through typed evidence.
 
 Normative details: [Language Reference §3.5 and §7.6](../LanguageReference.md#35-literals).
-

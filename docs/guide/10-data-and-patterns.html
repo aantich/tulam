@@ -1,0 +1,267 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Algebraic data types and pattern matching | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+  <style>html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    background-color: #232629;
+    color: #7a7c7d;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #7a7c7d;  padding-left: 4px; }
+div.sourceCode
+  { color: #cfcfc2; background-color: #232629; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span { color: #cfcfc2; } /* Normal */
+code span.al { color: #95da4c; background-color: #4d1f24; font-weight: bold; } /* Alert */
+code span.an { color: #3f8058; } /* Annotation */
+code span.at { color: #2980b9; } /* Attribute */
+code span.bn { color: #f67400; } /* BaseN */
+code span.bu { color: #7f8c8d; } /* BuiltIn */
+code span.cf { color: #fdbc4b; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #3daee9; } /* Char */
+code span.cn { color: #27aeae; font-weight: bold; } /* Constant */
+code span.co { color: #7a7c7d; } /* Comment */
+code span.cv { color: #7f8c8d; } /* CommentVar */
+code span.do { color: #a43340; } /* Documentation */
+code span.dt { color: #2980b9; } /* DataType */
+code span.dv { color: #f67400; } /* DecVal */
+code span.er { color: #da4453; text-decoration: underline; } /* Error */
+code span.ex { color: #0099ff; font-weight: bold; } /* Extension */
+code span.fl { color: #f67400; } /* Float */
+code span.fu { color: #8e44ad; } /* Function */
+code span.im { color: #27ae60; } /* Import */
+code span.in { color: #c45b00; } /* Information */
+code span.kw { color: #cfcfc2; font-weight: bold; } /* Keyword */
+code span.op { color: #cfcfc2; } /* Operator */
+code span.ot { color: #27ae60; } /* Other */
+code span.pp { color: #27ae60; } /* Preprocessor */
+code span.re { color: #2980b9; background-color: #153042; } /* RegionMarker */
+code span.sc { color: #3daee9; } /* SpecialChar */
+code span.ss { color: #da4453; } /* SpecialString */
+code span.st { color: #f44f4f; } /* String */
+code span.va { color: #27aeae; } /* Variable */
+code span.vs { color: #da4453; } /* VerbatimString */
+code span.wa { color: #da4453; } /* Warning */</style>
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/10-data-and-patterns.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter"><a href="02-installing.html">2. Installing tulam and editor support</a></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter"><a href="04-commands.html">4. Check, run, build, and test</a></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter"><a href="06-source-and-modules.html">6. Source files, names, and modules</a></div>
+<div class="docs-guide-chapter"><a href="07-values-and-literals.html">7. Values, literals, and basic types</a></div>
+<div class="docs-guide-chapter"><a href="08-functions.html">8. Functions and lambdas</a></div>
+<div class="docs-guide-chapter"><a href="09-local-definitions.html">9. Local definitions and decisions</a></div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="10-data-and-patterns.html">10. Algebraic data types and pattern matching</a><div class="docs-current-page-toc"><ul>
+<li><a href="#algebraic-data-types-and-pattern-matching" id="toc-algebraic-data-types-and-pattern-matching">Algebraic data types and pattern matching</a>
+<ul>
+<li><a href="#enumerations-and-empty-types" id="toc-enumerations-and-empty-types">Enumerations and empty types</a></li>
+<li><a href="#constructors-with-fields" id="toc-constructors-with-fields">Constructors with fields</a></li>
+<li><a href="#type-parameters-and-recursion" id="toc-type-parameters-and-recursion">Type parameters and recursion</a></li>
+<li><a href="#implicit-constructors" id="toc-implicit-constructors">Implicit constructors</a></li>
+<li><a href="#matching-fields" id="toc-matching-fields">Matching fields</a></li>
+<li><a href="#spread-and-derived-instances" id="toc-spread-and-derived-instances">Spread and derived instances</a></li>
+<li><a href="#dependent-and-generalized-constructors" id="toc-dependent-and-generalized-constructors">Dependent and generalized constructors</a></li>
+<li><a href="#choosing-data-or-classes" id="toc-choosing-data-or-classes">Choosing data or classes</a></li>
+<li><a href="#common-mistakes" id="toc-common-mistakes">Common mistakes</a></li>
+<li><a href="#recap" id="toc-recap">Recap</a></li>
+</ul></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="11-tuples-records-telescopes.html">11. Tuples, records, and telescopes</a></div>
+<div class="docs-guide-chapter"><a href="12-operators-and-annotations.html">12. Operators, fixity, and annotations</a></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><a href="13-reading-types.html">13. How to read a tulam type</a></div>
+<div class="docs-guide-chapter"><a href="14-polymorphism-and-universes.html">14. Polymorphism and universes</a></div>
+<div class="docs-guide-chapter"><a href="15-dependent-functions.html">15. Dependent functions: Pi types</a></div>
+<div class="docs-guide-chapter"><a href="16-dependent-products.html">16. Dependent products: Sigma types</a></div>
+<div class="docs-guide-chapter"><a href="17-existentials-and-gadts.html">17. Existentials and GADTs</a></div>
+<div class="docs-guide-chapter"><a href="18-static-guarantees.html">18. Equality, subtyping, and static guarantees</a></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><a href="19-structures.html">19. Structures, algebras, and morphisms</a></div>
+<div class="docs-guide-chapter"><a href="20-instances-and-evidence.html">20. Instances, constraints, and evidence</a></div>
+<div class="docs-guide-chapter"><a href="21-laws-and-deriving.html">21. Laws and deriving</a></div>
+<div class="docs-guide-chapter"><a href="22-standard-library.html">22. The standard library&#39;s abstraction vocabulary</a></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><a href="23-effects.html">23. Effectful functions and operations</a></div>
+<div class="docs-guide-chapter"><a href="24-actions.html">24. Actions and sequencing</a></div>
+<div class="docs-guide-chapter"><a href="25-handlers.html">25. Handlers and resumptions</a></div>
+<div class="docs-guide-chapter"><a href="26-state-and-mutation.html">26. State, mutation, and managed resources</a></div>
+<div class="docs-guide-chapter"><a href="27-laziness.html">27. Explicit laziness</a></div>
+<div class="docs-guide-chapter"><a href="28-concurrency.html">28. Concurrency</a></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><a href="29-classes-and-objects.html">29. Classes and objects</a></div>
+<div class="docs-guide-chapter"><a href="30-inheritance-and-casts.html">30. Inheritance and safe casts</a></div>
+<div class="docs-guide-chapter"><a href="31-representation.html">31. Primitives, intrinsics, and representations</a></div>
+<div class="docs-guide-chapter"><a href="32-targets-and-placement.html">32. Targets, placement, and transfer</a></div>
+<div class="docs-guide-chapter"><a href="33-interop.html">33. Foreign interoperability</a></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><a href="34-projects.html">34. Projects, products, and dependencies</a></div>
+<div class="docs-guide-chapter"><a href="35-library-design.html">35. Designing modules and libraries</a></div>
+<div class="docs-guide-chapter"><a href="36-diagnostics-and-testing.html">36. Diagnostics and testing</a></div>
+<div class="docs-guide-chapter"><a href="37-native-compilation.html">37. Native compilation and performance</a></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter"><a href="a-syntax-at-a-glance.html">A. Syntax at a glance</a></div>
+<div class="docs-guide-chapter"><a href="b-operators-and-precedence.html">B. Operators and precedence</a></div>
+<div class="docs-guide-chapter"><a href="c-command-line-reference.html">C. Command-line reference</a></div>
+<div class="docs-guide-chapter"><a href="d-standard-library-map.html">D. Standard library map</a></div>
+<div class="docs-guide-chapter"><a href="e-grammar-map.html">E. Grammar map</a></div>
+<div class="docs-guide-chapter"><a href="f-implementation-status.html">F. Implementation status and known gaps</a></div>
+<div class="docs-guide-chapter"><a href="g-glossary.html">G. Glossary</a></div>
+<div class="docs-guide-chapter"><a href="h-further-reading.html">H. Further reading</a></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/10-data-and-patterns.md">Algebraic data types and pattern matching</a></div>
+<h1 id="algebraic-data-types-and-pattern-matching">Algebraic data types and pattern matching</h1>
+<p>An algebraic data type defines exactly how values of a nominal type can be constructed. Pattern matching safely recovers the information carried by a constructor.</p>
+<h2 id="enumerations-and-empty-types">Enumerations and empty types</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Direction</span> <span class="op">=</span> <span class="dt">North</span> <span class="op">+</span> <span class="dt">East</span> <span class="op">+</span> <span class="dt">South</span> <span class="op">+</span> <span class="dt">West</span>;</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Void</span>;</span></code></pre></div>
+<p><code>Direction</code> has four nullary constructors. <code>Void</code> has none, so a valid runtime value of <code>Void</code> cannot be constructed.</p>
+<h2 id="constructors-with-fields">Constructors with fields</h2>
+<div class="sourceCode" id="cb2"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Shape</span> <span class="op">=</span></span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">Circle</span> <span class="op">*</span> radius:<span class="dt">Float64</span></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">Rectangle</span> <span class="op">*</span> width:<span class="dt">Float64</span> <span class="op">*</span> height:<span class="dt">Float64</span>;</span></code></pre></div>
+<p><code>+</code> separates constructors. <code>*</code> introduces fields belonging to the preceding constructor. Construct values positionally or, where supported by the constructor, with named fields:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Circle</span>(<span class="dv">2.0</span>)</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="dt">Rectangle</span> { width <span class="op">=</span> <span class="dv">3.0</span>, height <span class="op">=</span> <span class="dv">4.0</span> }</span></code></pre></div>
+<p>Named construction checks that every required field appears exactly once.</p>
+<h2 id="type-parameters-and-recursion">Type parameters and recursion</h2>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Maybe</span>(a:<span class="bu">Type</span>) <span class="op">=</span> <span class="dt">Nothing</span> <span class="op">+</span> <span class="dt">Just</span> <span class="op">*</span> <span class="kw">value</span>:a;</span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">List</span>(a:<span class="bu">Type</span>) <span class="op">=</span></span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">Nil</span></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">Cons</span> <span class="op">*</span> head:a <span class="op">*</span> tail:<span class="dt">List</span>(a);</span></code></pre></div>
+<p>Parameters make one declaration reusable. Recursive occurrences describe inductive structure; positivity and required termination checks prevent unsound type-level recursion.</p>
+<h2 id="implicit-constructors">Implicit constructors</h2>
+<p>When a type body begins with a lowercase field, tulam creates one constructor with the type’s name:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Point</span> <span class="op">=</span> x:<span class="dt">Float64</span> <span class="op">*</span> y:<span class="dt">Float64</span>;</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> origin <span class="op">=</span> <span class="dt">Point</span>(<span class="dv">0.0</span>, <span class="dv">0.0</span>);</span></code></pre></div>
+<p>There is no <code>record</code> declaration keyword. Nominal record-like data uses <code>type</code>.</p>
+<h2 id="matching-fields">Matching fields</h2>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">area</span>(shape:<span class="dt">Shape</span>) : <span class="dt">Float64</span> <span class="op">=</span> <span class="kw">match</span> shape</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    <span class="op">|</span> <span class="dt">Circle</span> <span class="op">*</span> radius <span class="op">-&gt;</span> <span class="dv">3.14159</span> <span class="op">*</span> radius <span class="op">*</span> radius</span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    <span class="op">|</span> <span class="dt">Rectangle</span> <span class="op">*</span> width <span class="op">*</span> height <span class="op">-&gt;</span> width <span class="op">*</span> height;</span></code></pre></div>
+<p>Named patterns improve clarity when order is not the main idea:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Point</span> { x <span class="op">=</span> px, y <span class="op">=</span> py }</span></code></pre></div>
+<p>Nested patterns decompose several layers at once. Use a wildcard <code>_</code> for a field whose value is irrelevant.</p>
+<h2 id="spread-and-derived-instances">Spread and derived instances</h2>
+<div class="sourceCode" id="cb8"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Point3D</span> <span class="op">=</span> <span class="op">..</span><span class="dt">Point</span> <span class="op">*</span> z:<span class="dt">Float64</span>;</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Color</span> <span class="op">=</span> <span class="dt">Red</span> <span class="op">+</span> <span class="dt">Green</span> <span class="op">+</span> <span class="dt">Blue</span> <span class="kw">deriving</span> <span class="dt">Eq</span>, <span class="dt">Show</span>;</span></code></pre></div>
+<p>Spread copies visible nominal fields in order; it is layout composition, not inheritance or an open structural row. <code>deriving</code> requests ordinary checked instances from derivation logic supplied by the algebra. It does not bypass coherence or laws.</p>
+<h2 id="dependent-and-generalized-constructors">Dependent and generalized constructors</h2>
+<p>Later fields may refer to earlier ones, and a constructor may state a refined result type:</p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Sized</span>(a:<span class="bu">Type</span>) <span class="op">=</span> size:<span class="dt">Nat</span> <span class="op">*</span> items:<span class="dt">Vec</span>(a,size);</span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Vec</span>(a:<span class="bu">Type</span>,n:<span class="dt">Nat</span>) <span class="op">=</span></span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>    <span class="dt">VNil</span> : <span class="dt">Vec</span>(a,<span class="dt">Z</span>)</span>
+<span id="cb9-5"><a href="#cb9-5" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">VCons</span> <span class="op">*</span> head:a <span class="op">*</span> tail:<span class="dt">Vec</span>(a,n) : <span class="dt">Vec</span>(a,<span class="dt">Succ</span>(n));</span></code></pre></div>
+<p>Matching a GADT constructor refines indices for its branch. Chapters 16 and 17 explain the dependent reasoning involved.</p>
+<h2 id="choosing-data-or-classes">Choosing data or classes</h2>
+<p>Use algebraic data when a known family of alternatives and exhaustive matching are central. Use a class when nominal extension and dynamic dispatch are central. Neither is a disguised version of the other.</p>
+<h2 id="common-mistakes">Common mistakes</h2>
+<p>Do not use commas between constructors or constructor fields: <code>+</code> and <code>*</code> own those roles in a type declaration. Do not confuse nominal spread with an open structural row, and do not omit a constructor branch from a closed match.</p>
+<h2 id="recap">Recap</h2>
+<p>A data declaration fixes a nominal set of constructors. Construction proves which alternative exists; exhaustive matching recovers its fields safely and may refine dependent indices.</p>
+<p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#5-data-type-declarations">Language Reference §5</a>.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="09-local-definitions.html"><span>Previous</span><strong>Local definitions and decisions</strong></a>
+      <a class="next" href="11-tuples-records-telescopes.html"><span>Next</span><strong>Tuples, records, and telescopes</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

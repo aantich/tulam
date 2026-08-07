@@ -12,14 +12,12 @@ module Backends.LLVM.NativeProvider
   ) where
 
 import Backends.LLVM.CLMToLIR
-  ( ExternMap
-  , LowerError
+  ( LowerError
   , lowerFunction
   , sanitizeName
-  , surfaceRetTypeToLType
-  , surfaceTypeToLType
   )
 import Backends.LLVM.LIR
+import Backends.LLVM.ProviderPlan
 import Compiler.RuntimeCore
 import Surface (Name)
 
@@ -28,7 +26,7 @@ import Data.HashMap.Strict (HashMap)
 import Data.HashSet (HashSet)
 
 data NativeLoweringContext = NativeLoweringContext
-  { nativeExternMap :: ExternMap
+  { nativeProviderPlan :: LLVMProviderPlan
   , nativeNullaryConstructors :: HashSet Name
   , nativeClassLayouts :: HashMap Name (Int, Int)
   }
@@ -39,15 +37,16 @@ data NativeLoweredProgram = NativeLoweredProgram
   , nativeFunctionTypes :: HashMap Name (Name, [LType], LType)
   }
 
-nativeFunctionTypeMap :: RuntimeCoreProgram
+nativeFunctionTypeMap :: LLVMProviderPlan
+                      -> RuntimeCoreProgram
                       -> HashMap Name (Name, [LType], LType)
-nativeFunctionTypeMap program = Map.mapWithKey lowerSignature
+nativeFunctionTypeMap providerPlan program = Map.mapWithKey lowerSignature
   (runtimeSignatures program)
   where
     lowerSignature name signature =
       ( "tulam_" ++ sanitizeName name
-      , map surfaceTypeToLType (runtimeParamTypes signature)
-      , surfaceRetTypeToLType (runtimeResultType signature)
+      , map (llvmValueType providerPlan) (runtimeParamTypes signature)
+      , llvmReturnType providerPlan (runtimeResultType signature)
       )
 
 lowerRuntimeCoreToLIR
@@ -55,8 +54,11 @@ lowerRuntimeCoreToLIR
   -> RuntimeCoreProgram
   -> IO (Either (Name, LowerError) NativeLoweredProgram)
 lowerRuntimeCoreToLIR context program = do
-  let typeMap = nativeFunctionTypeMap program
-  lowered <- mapM (lowerOne typeMap) (Map.toList (runtimeFunctions program))
+  let providerPlan = nativeProviderPlan context
+      typeMap = nativeFunctionTypeMap providerPlan program
+      externs = llvmExternMap providerPlan
+  lowered <- mapM (lowerOne externs typeMap)
+    (Map.toList (runtimeFunctions program))
   pure $ case sequence lowered of
     Left problem -> Left problem
     Right functionGroups ->
@@ -67,9 +69,9 @@ lowerRuntimeCoreToLIR context program = do
           , nativeFunctionTypes = typeMap
           }
   where
-    lowerOne typeMap (name, coreLambda) = do
+    lowerOne externs typeMap (name, coreLambda) = do
       result <- lowerFunction name coreLambda typeMap
-        (nativeExternMap context)
+        externs
         (nativeNullaryConstructors context)
         (nativeClassLayouts context)
       pure $ case result of

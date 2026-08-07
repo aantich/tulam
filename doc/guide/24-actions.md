@@ -70,5 +70,15 @@ producing the wrong final type is rejected during checking. An action is still
 an expression and can be handled, passed, or returned where its effect type
 permits.
 
-Normative details: [Language Reference §14](../LanguageReference.md#14-actions).
+## Common mistakes
 
+Use `<-` only for the produced value of an effectful computation and `=` for a
+pure local binding. Separate statements with semicolons, and remember that the
+last expression determines the action result.
+
+## Recap
+
+Actions are typed sequencing notation. They make evaluation order readable
+while preserving effects, lexical scope, and the ordinary expression result.
+
+Normative details: [Language Reference §14](../LanguageReference.md#14-actions).

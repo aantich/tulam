@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Source files, names, and modules | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+  <style>html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    background-color: #232629;
+    color: #7a7c7d;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #7a7c7d;  padding-left: 4px; }
+div.sourceCode
+  { color: #cfcfc2; background-color: #232629; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span { color: #cfcfc2; } /* Normal */
+code span.al { color: #95da4c; background-color: #4d1f24; font-weight: bold; } /* Alert */
+code span.an { color: #3f8058; } /* Annotation */
+code span.at { color: #2980b9; } /* Attribute */
+code span.bn { color: #f67400; } /* BaseN */
+code span.bu { color: #7f8c8d; } /* BuiltIn */
+code span.cf { color: #fdbc4b; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #3daee9; } /* Char */
+code span.cn { color: #27aeae; font-weight: bold; } /* Constant */
+code span.co { color: #7a7c7d; } /* Comment */
+code span.cv { color: #7f8c8d; } /* CommentVar */
+code span.do { color: #a43340; } /* Documentation */
+code span.dt { color: #2980b9; } /* DataType */
+code span.dv { color: #f67400; } /* DecVal */
+code span.er { color: #da4453; text-decoration: underline; } /* Error */
+code span.ex { color: #0099ff; font-weight: bold; } /* Extension */
+code span.fl { color: #f67400; } /* Float */
+code span.fu { color: #8e44ad; } /* Function */
+code span.im { color: #27ae60; } /* Import */
+code span.in { color: #c45b00; } /* Information */
+code span.kw { color: #cfcfc2; font-weight: bold; } /* Keyword */
+code span.op { color: #cfcfc2; } /* Operator */
+code span.ot { color: #27ae60; } /* Other */
+code span.pp { color: #27ae60; } /* Preprocessor */
+code span.re { color: #2980b9; background-color: #153042; } /* RegionMarker */
+code span.sc { color: #3daee9; } /* SpecialChar */
+code span.ss { color: #da4453; } /* SpecialString */
+code span.st { color: #f44f4f; } /* String */
+code span.va { color: #27aeae; } /* Variable */
+code span.vs { color: #da4453; } /* VerbatimString */
+code span.wa { color: #da4453; } /* Warning */</style>
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/06-source-and-modules.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter"><a href="02-installing.html">2. Installing tulam and editor support</a></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter"><a href="04-commands.html">4. Check, run, build, and test</a></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="06-source-and-modules.html">6. Source files, names, and modules</a><div class="docs-current-page-toc"><ul>
+<li><a href="#source-files-names-and-modules" id="toc-source-files-names-and-modules">Source files, names, and modules</a>
+<ul>
+<li><a href="#module-identity" id="toc-module-identity">Module identity</a></li>
+<li><a href="#imports-and-exports" id="toc-imports-and-exports">Imports and exports</a></li>
+<li><a href="#naming-conventions" id="toc-naming-conventions">Naming conventions</a></li>
+<li><a href="#comments-and-documentation" id="toc-comments-and-documentation">Comments and documentation</a></li>
+<li><a href="#reserved-and-contextual-words" id="toc-reserved-and-contextual-words">Reserved and contextual words</a></li>
+<li><a href="#separators" id="toc-separators">Separators</a></li>
+<li><a href="#current-implementation" id="toc-current-implementation">Current implementation</a></li>
+<li><a href="#common-mistakes" id="toc-common-mistakes">Common mistakes</a></li>
+<li><a href="#recap" id="toc-recap">Recap</a></li>
+</ul></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="07-values-and-literals.html">7. Values, literals, and basic types</a></div>
+<div class="docs-guide-chapter"><a href="08-functions.html">8. Functions and lambdas</a></div>
+<div class="docs-guide-chapter"><a href="09-local-definitions.html">9. Local definitions and decisions</a></div>
+<div class="docs-guide-chapter"><a href="10-data-and-patterns.html">10. Algebraic data types and pattern matching</a></div>
+<div class="docs-guide-chapter"><a href="11-tuples-records-telescopes.html">11. Tuples, records, and telescopes</a></div>
+<div class="docs-guide-chapter"><a href="12-operators-and-annotations.html">12. Operators, fixity, and annotations</a></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><a href="13-reading-types.html">13. How to read a tulam type</a></div>
+<div class="docs-guide-chapter"><a href="14-polymorphism-and-universes.html">14. Polymorphism and universes</a></div>
+<div class="docs-guide-chapter"><a href="15-dependent-functions.html">15. Dependent functions: Pi types</a></div>
+<div class="docs-guide-chapter"><a href="16-dependent-products.html">16. Dependent products: Sigma types</a></div>
+<div class="docs-guide-chapter"><a href="17-existentials-and-gadts.html">17. Existentials and GADTs</a></div>
+<div class="docs-guide-chapter"><a href="18-static-guarantees.html">18. Equality, subtyping, and static guarantees</a></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><a href="19-structures.html">19. Structures, algebras, and morphisms</a></div>
+<div class="docs-guide-chapter"><a href="20-instances-and-evidence.html">20. Instances, constraints, and evidence</a></div>
+<div class="docs-guide-chapter"><a href="21-laws-and-deriving.html">21. Laws and deriving</a></div>
+<div class="docs-guide-chapter"><a href="22-standard-library.html">22. The standard library&#39;s abstraction vocabulary</a></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><a href="23-effects.html">23. Effectful functions and operations</a></div>
+<div class="docs-guide-chapter"><a href="24-actions.html">24. Actions and sequencing</a></div>
+<div class="docs-guide-chapter"><a href="25-handlers.html">25. Handlers and resumptions</a></div>
+<div class="docs-guide-chapter"><a href="26-state-and-mutation.html">26. State, mutation, and managed resources</a></div>
+<div class="docs-guide-chapter"><a href="27-laziness.html">27. Explicit laziness</a></div>
+<div class="docs-guide-chapter"><a href="28-concurrency.html">28. Concurrency</a></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><a href="29-classes-and-objects.html">29. Classes and objects</a></div>
+<div class="docs-guide-chapter"><a href="30-inheritance-and-casts.html">30. Inheritance and safe casts</a></div>
+<div class="docs-guide-chapter"><a href="31-representation.html">31. Primitives, intrinsics, and representations</a></div>
+<div class="docs-guide-chapter"><a href="32-targets-and-placement.html">32. Targets, placement, and transfer</a></div>
+<div class="docs-guide-chapter"><a href="33-interop.html">33. Foreign interoperability</a></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><a href="34-projects.html">34. Projects, products, and dependencies</a></div>
+<div class="docs-guide-chapter"><a href="35-library-design.html">35. Designing modules and libraries</a></div>
+<div class="docs-guide-chapter"><a href="36-diagnostics-and-testing.html">36. Diagnostics and testing</a></div>
+<div class="docs-guide-chapter"><a href="37-native-compilation.html">37. Native compilation and performance</a></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter"><a href="a-syntax-at-a-glance.html">A. Syntax at a glance</a></div>
+<div class="docs-guide-chapter"><a href="b-operators-and-precedence.html">B. Operators and precedence</a></div>
+<div class="docs-guide-chapter"><a href="c-command-line-reference.html">C. Command-line reference</a></div>
+<div class="docs-guide-chapter"><a href="d-standard-library-map.html">D. Standard library map</a></div>
+<div class="docs-guide-chapter"><a href="e-grammar-map.html">E. Grammar map</a></div>
+<div class="docs-guide-chapter"><a href="f-implementation-status.html">F. Implementation status and known gaps</a></div>
+<div class="docs-guide-chapter"><a href="g-glossary.html">G. Glossary</a></div>
+<div class="docs-guide-chapter"><a href="h-further-reading.html">H. Further reading</a></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/06-source-and-modules.md">Source files, names, and modules</a></div>
+<h1 id="source-files-names-and-modules">Source files, names, and modules</h1>
+<p>A tulam source file normally has four layers: a module header, imports, an optional export policy, and declarations. Small single-file experiments may omit the header; project modules may not.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">Geometry</span><span class="op">.</span><span class="dt">Point</span>;</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Core</span>;</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Algebra</span> (<span class="dt">Field</span>, zero);</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a><span class="kw">export</span> (<span class="dt">Point</span>, origin, translate);</span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Point</span> <span class="op">=</span> x:<span class="dt">Float64</span> <span class="op">*</span> y:<span class="dt">Float64</span>;</span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> origin <span class="op">=</span> <span class="dt">Point</span>(<span class="dv">0.0</span>, <span class="dv">0.0</span>);</span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">translate</span>(point:<span class="dt">Point</span>, dx:<span class="dt">Float64</span>, dy:<span class="dt">Float64</span>) : <span class="dt">Point</span> <span class="op">=</span></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a>    <span class="dt">Point</span>(point<span class="op">.</span>x <span class="op">+</span> dx, point<span class="op">.</span>y <span class="op">+</span> dy);</span></code></pre></div>
+<h2 id="module-identity">Module identity</h2>
+<p>Module components begin with capital letters and are separated by dots. Within a project source root, the filename must agree with the module:</p>
+<pre class="text"><code>src/Geometry/Point.tl  →  module Geometry.Point;</code></pre>
+<p>The project planner rejects mismatches, duplicates, missing imports, and cycles. It builds environments for the complete reachable graph before type checking module bodies, so declarations do not depend on accidental file-loading order.</p>
+<h2 id="imports-and-exports">Imports and exports</h2>
+<p>Imports are explicit. Importing <code>A</code> does not automatically import everything that <code>A</code> imported.</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Algebra</span>;</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Algebra</span> (<span class="dt">Field</span>, zero);</span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Algebra</span> <span class="kw">hiding</span> (unsafeApproximation);</span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a><span class="kw">open</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Algebra</span>;</span></code></pre></div>
+<p>The parenthesized form selects names; <code>hiding</code> excludes names. <code>open</code> brings all exported names into unqualified scope and is best used sparingly in public libraries. Qualified names remain available when unqualified names would be ambiguous.</p>
+<p>An export list defines the public surface:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">export</span> (<span class="dt">Point</span>, origin, translate);</span></code></pre></div>
+<p><code>private</code> prevents one declaration from being exported. <code>opaque type</code> exports a type identity while hiding its constructors, allowing clients to use the type only through its public operations.</p>
+<h2 id="naming-conventions">Naming conventions</h2>
+<ul>
+<li>Types, constructors, classes, and module components begin with uppercase: <code>List</code>, <code>Cons</code>, <code>Text.Buffer</code>.</li>
+<li>Functions, values, fields, local variables, and instance tags begin with lowercase or underscore: <code>map</code>, <code>answer</code>, <code>nextValue</code>.</li>
+<li>Symbolic functions are declared parenthesized: <code>function (+)(x,y) = ...</code>.</li>
+</ul>
+<p>Identifiers may contain letters, digits, underscores, and apostrophes. A trailing <code>#</code> exists for legacy/compiler bindings; new APIs should use ordinary names and declared intrinsics.</p>
+<h2 id="comments-and-documentation">Comments and documentation</h2>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="co">// A line comment.</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a><span class="co">/* A block comment.</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a><span class="co">   Block comments do not nest. */</span></span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="co">/// Documentation for the following declaration.</span></span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">square</span>(x:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">*</span> x;</span></code></pre></div>
+<p>Documentation comments belong immediately before the declaration they explain. Prefer describing contracts and invariants rather than repeating a name.</p>
+<h2 id="reserved-and-contextual-words">Reserved and contextual words</h2>
+<p>Keywords such as <code>type</code>, <code>function</code>, <code>value</code>, <code>match</code>, and <code>class</code> cannot be used as identifiers. Some words are contextual: <code>on</code> has special meaning in a declaration placement clause, and <code>with</code> after <code>handle</code>; elsewhere they may be ordinary names. <code>resume</code> is introduced only inside resumable handler clauses.</p>
+<p>When uncertain, consult Appendix A or let <code>tulam check</code> identify the lexical conflict. Syntax highlighting is helpful, but the compiler is authoritative.</p>
+<h2 id="separators">Separators</h2>
+<p>The rule is simple:</p>
+<ul>
+<li>semicolons separate declarations and sequential statements;</li>
+<li>commas separate data such as arguments, tuple fields, and constraints.</li>
+</ul>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> { x <span class="op">=</span> <span class="dv">1</span>; y <span class="op">=</span> <span class="dv">2</span>; total <span class="op">=</span> x <span class="op">+</span> y } <span class="kw">in</span> total</span></code></pre></div>
+<p>Trailing semicolons are allowed in declaration blocks. Consistent separators make generated code and formatting predictable.</p>
+<h2 id="current-implementation">Current implementation</h2>
+<p>Module headers, filters, visibility, project path validation, and reachable graph planning are implemented. A future separate-compilation phase will add serialized typed interfaces and library artifacts; current project libraries are checked and consumed from source.</p>
+<h2 id="common-mistakes">Common mistakes</h2>
+<ul>
+<li>Do not rely on an import becoming visible through another imported module.</li>
+<li>Keep a project’s module name and source-root-relative path identical.</li>
+<li>Use semicolons between declarations and commas only inside data lists.</li>
+</ul>
+<h2 id="recap">Recap</h2>
+<p>A module has a stable dotted identity, explicit dependencies, and a deliberate public surface. These rules let projects reject ambiguous graphs before type checking begins.</p>
+<p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#2-source-files-and-modules">Language Reference §2–3</a>.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="05-language-tour.html"><span>Previous</span><strong>A guided tour of the language</strong></a>
+      <a class="next" href="07-values-and-literals.html"><span>Next</span><strong>Values, literals, and basic types</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

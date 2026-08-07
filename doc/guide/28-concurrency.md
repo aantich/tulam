@@ -58,5 +58,16 @@ structured semantics. Scheduler choices are not new surface languages.
 ergonomic syntax requires an explicit surface-language decision after the
 underlying types are stable.
 
-Normative direction: [Language Reference §17](../LanguageReference.md#17-concurrency-and-mutation) and [Concurrency Design](../ConcurrencyDesign.md).
+## Common mistakes
 
+Do not write these library-shaped examples as if their native implementations
+already existed, let tasks escape their scopes, or assume ordinary functions
+may be duplicated safely merely because a provider can run in parallel.
+
+## Recap
+
+The intended concurrency model combines scope-indexed library types, effects,
+cancellation, and ownership. It deliberately adds no concurrency grammar in
+the current language revision.
+
+Normative direction: [Language Reference §17](../LanguageReference.md#17-concurrency-and-mutation) and [Concurrency Design](../ConcurrencyDesign.md).

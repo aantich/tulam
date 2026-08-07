@@ -69,5 +69,16 @@ Dependent types allow values inside types, and polymorphism allows types as
 inputs. Universes keep these powerful combinations stratified, make
 normalization obligations visible, and prevent circular typing paradoxes.
 
-Normative details: [Language Reference §4.1–4.3](../LanguageReference.md#41-universes).
+## Common mistakes
 
+Do not write unapproved explicit level-variable syntax or treat cumulativity as
+symmetric equality. A parameter that constructs ordinary value types generally
+belongs in `Type1`, not `Type`.
+
+## Recap
+
+Implicit parameters express reusable code; universes classify what those
+parameters may range over. Inference fills routine details without weakening
+the declared universe discipline.
+
+Normative details: [Language Reference §4.1–4.3](../LanguageReference.md#41-universes).

@@ -25,8 +25,9 @@ function matrixMultiply(a:Matrix(f,m,k), b:Matrix(f,k,n))
     : Matrix(f,m,n) on compute = ...;
 ```
 
-Callers still write `matrixMultiply(a,b)`. A module may declare `default target
-compute;` to avoid repetition. Placement is not part of the Pi type.
+Callers still write `matrixMultiply(a,b)`. A module may declare
+`default target compute;` to avoid repetition. Placement is not part of the Pi
+type.
 
 ## Target blocks
 
@@ -63,5 +64,15 @@ Every provider consumes the same closed, verified, optimized RuntimeCore
 artifact. A future backend may not add a private front end or reinterpret
 surface semantics.
 
-Normative details: [Language Reference §16](../LanguageReference.md#16-targets-and-placement) and [Target Design](../TargetDesign.md).
+## Common mistakes
 
+Do not place a target switch at a call site, introduce a public declaration only
+inside a target block, or assume effectful fallback may repeat work. Placement
+selects a conforming provider; it does not change the function's meaning.
+
+## Recap
+
+Policies and declaration metadata guide static planning. Typed transfer handles
+movement, while every selected provider consumes the same canonical artifact.
+
+Normative details: [Language Reference §16](../LanguageReference.md#16-targets-and-placement) and [Target Design](../TargetDesign.md).

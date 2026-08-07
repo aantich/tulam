@@ -55,5 +55,15 @@ The long-term goal is natural access to each platform's ecosystem while
 retaining one language. “Seamless” means the boundary is typed and ergonomic;
 it does not mean cost, failure, or conversion disappears.
 
-Normative details: [Language Reference §18](../LanguageReference.md#18-interop) and [Interop Design](../InteropDesign.md).
+## Common mistakes
 
+Do not put raw foreign calls outside a target contract, hide exceptions or null
+inside a pure type, or use `repr` as if it transferred ownership to another
+target. Planned .NET and JavaScript providers are not current execution paths.
+
+## Recap
+
+Interop starts from a portable semantic declaration and adds checked target
+metadata and implementations. Host-specific cost and failure remain explicit.
+
+Normative details: [Language Reference §18](../LanguageReference.md#18-interop) and [Interop Design](../InteropDesign.md).

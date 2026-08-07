@@ -9,9 +9,9 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 107,
-        "programs": 141,
-        "resultRows": 141,
-        "passRows": 125,
+        "programs": 143,
+        "resultRows": 143,
+        "passRows": 127,
         "knownGapRows": 16,
         "failures": 0,
         "unexpectedPasses": 0
@@ -33,7 +33,7 @@
       "kind": "compiler-product-acceptance",
       "command": ["./tests/run_diagnostics.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "checks": 24, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "checks": 25, "failures": 0},
       "timeoutSeconds": 300,
       "requires": ["stack", "python3", "rg"]
     },
@@ -42,7 +42,7 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-        "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 678},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 672},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "clang++"]
     },

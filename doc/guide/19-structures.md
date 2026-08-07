@@ -65,5 +65,15 @@ An empty structure can still carry meaningful typed evidence—for example, that
 a target supports a capability. Evidence need not contain runtime fields to
 matter during checking and planning.
 
-Normative details: [Language Reference §9.1–9.4](../LanguageReference.md#9-structures-algebras-and-morphisms).
+## Common mistakes
 
+Do not use a class when the real requirement is coherent evidence, and do not
+assume morphism paths compose globally without an explicit chosen instance.
+Inherited structure members must remain coherent across all parents.
+
+## Recap
+
+`structure` is the general evidence contract; algebras and morphisms give
+single-carrier and directional vocabulary without changing that foundation.
+
+Normative details: [Language Reference §9.1–9.4](../LanguageReference.md#9-structures-algebras-and-morphisms).

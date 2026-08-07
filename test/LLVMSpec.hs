@@ -16,8 +16,9 @@ import Backends.LLVM.LIRToLLVM (EmitOptions(..), defaultEmitOptions,
 import Backends.LLVM.NativeCompile (fpContractClangArgs)
 import qualified Data.HashSet as HSet
 import Backends.LLVM.CLMToLIR (lowerFunction, LowerError(..), sanitizeName,
-                                ExternInfo(..), ExternKind(..), ExternMap,
-                                surfaceTypeToLType, surfaceRetTypeToLType)
+                                ExternInfo(..), ExternKind(..), ExternMap)
+import Backends.LLVM.ProviderPlan
+import Compiler.TargetProvider
 import State (CurrentFlags(fpContractMode), FPContractMode(..), defaultFlags,
               fpContractModeName, parseFPContractMode)
 
@@ -26,6 +27,18 @@ testIntegerExterns = Map.fromList
   [ ("__add_i64", ExternInfo [LTInt64, LTInt64] LTInt64 (EKInline "add"))
   , ("__mul_i64", ExternInfo [LTInt64, LTInt64] LTInt64 (EKInline "mul"))
   ]
+
+testProviderPlan :: LLVMProviderPlan
+testProviderPlan = TargetProviderPlan
+  { providerTargetProfile = TargetProfileId "native-test"
+  , providerTypeRepresentations = Map.fromList
+      [ (SemanticTypeId "Int", TypeRepresentation LTInt64 LTInt64)
+      , (SemanticTypeId "Bool", TypeRepresentation LTBool LTBool)
+      , (SemanticTypeId "Unit", TypeRepresentation LTPtr LTVoid)
+      ]
+  , providerDefaultRepresentation = TypeRepresentation LTPtr LTPtr
+  , providerOperations = Map.empty
+  }
 
 -- | All LLVM backend tests.
 llvmTests :: Spec
@@ -83,13 +96,13 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       isFloatType LTInt64 `shouldBe` False
       isIntType LTPtr `shouldBe` False
 
-    it "ignores elaboration annotations in backend signatures" $ do
+    it "uses provider-plan representations through elaboration annotations" $ do
       let annotatedBool = Typed (Id "Bool") (U (LConst 0))
           annotatedUnit = Typed (Id "Unit") (U (LConst 0))
           boolFunction = Pi Nothing (Id "Int") annotatedBool
-      surfaceTypeToLType annotatedBool `shouldBe` LTBool
-      surfaceRetTypeToLType annotatedUnit `shouldBe` LTVoid
-      surfaceRetTypeToLType boolFunction `shouldBe` LTBool
+      llvmValueType testProviderPlan annotatedBool `shouldBe` LTBool
+      llvmReturnType testProviderPlan annotatedUnit `shouldBe` LTVoid
+      llvmReturnType testProviderPlan boolFunction `shouldBe` LTBool
 
   describe "LLVM IR emission" $ do
     it "emits valid fibonacci module" $ do

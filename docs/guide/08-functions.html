@@ -1,0 +1,270 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Functions and lambdas | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+  <style>html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    background-color: #232629;
+    color: #7a7c7d;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #7a7c7d;  padding-left: 4px; }
+div.sourceCode
+  { color: #cfcfc2; background-color: #232629; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span { color: #cfcfc2; } /* Normal */
+code span.al { color: #95da4c; background-color: #4d1f24; font-weight: bold; } /* Alert */
+code span.an { color: #3f8058; } /* Annotation */
+code span.at { color: #2980b9; } /* Attribute */
+code span.bn { color: #f67400; } /* BaseN */
+code span.bu { color: #7f8c8d; } /* BuiltIn */
+code span.cf { color: #fdbc4b; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #3daee9; } /* Char */
+code span.cn { color: #27aeae; font-weight: bold; } /* Constant */
+code span.co { color: #7a7c7d; } /* Comment */
+code span.cv { color: #7f8c8d; } /* CommentVar */
+code span.do { color: #a43340; } /* Documentation */
+code span.dt { color: #2980b9; } /* DataType */
+code span.dv { color: #f67400; } /* DecVal */
+code span.er { color: #da4453; text-decoration: underline; } /* Error */
+code span.ex { color: #0099ff; font-weight: bold; } /* Extension */
+code span.fl { color: #f67400; } /* Float */
+code span.fu { color: #8e44ad; } /* Function */
+code span.im { color: #27ae60; } /* Import */
+code span.in { color: #c45b00; } /* Information */
+code span.kw { color: #cfcfc2; font-weight: bold; } /* Keyword */
+code span.op { color: #cfcfc2; } /* Operator */
+code span.ot { color: #27ae60; } /* Other */
+code span.pp { color: #27ae60; } /* Preprocessor */
+code span.re { color: #2980b9; background-color: #153042; } /* RegionMarker */
+code span.sc { color: #3daee9; } /* SpecialChar */
+code span.ss { color: #da4453; } /* SpecialString */
+code span.st { color: #f44f4f; } /* String */
+code span.va { color: #27aeae; } /* Variable */
+code span.vs { color: #da4453; } /* VerbatimString */
+code span.wa { color: #da4453; } /* Warning */</style>
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/08-functions.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter"><a href="02-installing.html">2. Installing tulam and editor support</a></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter"><a href="04-commands.html">4. Check, run, build, and test</a></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter"><a href="06-source-and-modules.html">6. Source files, names, and modules</a></div>
+<div class="docs-guide-chapter"><a href="07-values-and-literals.html">7. Values, literals, and basic types</a></div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="08-functions.html">8. Functions and lambdas</a><div class="docs-current-page-toc"><ul>
+<li><a href="#functions-and-lambdas" id="toc-functions-and-lambdas">Functions and lambdas</a>
+<ul>
+<li><a href="#named-functions" id="toc-named-functions">Named functions</a></li>
+<li><a href="#anonymous-functions" id="toc-anonymous-functions">Anonymous functions</a></li>
+<li><a href="#higher-order-functions" id="toc-higher-order-functions">Higher-order functions</a></li>
+<li><a href="#type-parameters" id="toc-type-parameters">Type parameters</a></li>
+<li><a href="#constraints" id="toc-constraints">Constraints</a></li>
+<li><a href="#application-and-recursion" id="toc-application-and-recursion">Application and recursion</a></li>
+<li><a href="#functions-and-effects" id="toc-functions-and-effects">Functions and effects</a></li>
+<li><a href="#common-mistakes" id="toc-common-mistakes">Common mistakes</a></li>
+<li><a href="#recap" id="toc-recap">Recap</a></li>
+</ul></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="09-local-definitions.html">9. Local definitions and decisions</a></div>
+<div class="docs-guide-chapter"><a href="10-data-and-patterns.html">10. Algebraic data types and pattern matching</a></div>
+<div class="docs-guide-chapter"><a href="11-tuples-records-telescopes.html">11. Tuples, records, and telescopes</a></div>
+<div class="docs-guide-chapter"><a href="12-operators-and-annotations.html">12. Operators, fixity, and annotations</a></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><a href="13-reading-types.html">13. How to read a tulam type</a></div>
+<div class="docs-guide-chapter"><a href="14-polymorphism-and-universes.html">14. Polymorphism and universes</a></div>
+<div class="docs-guide-chapter"><a href="15-dependent-functions.html">15. Dependent functions: Pi types</a></div>
+<div class="docs-guide-chapter"><a href="16-dependent-products.html">16. Dependent products: Sigma types</a></div>
+<div class="docs-guide-chapter"><a href="17-existentials-and-gadts.html">17. Existentials and GADTs</a></div>
+<div class="docs-guide-chapter"><a href="18-static-guarantees.html">18. Equality, subtyping, and static guarantees</a></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><a href="19-structures.html">19. Structures, algebras, and morphisms</a></div>
+<div class="docs-guide-chapter"><a href="20-instances-and-evidence.html">20. Instances, constraints, and evidence</a></div>
+<div class="docs-guide-chapter"><a href="21-laws-and-deriving.html">21. Laws and deriving</a></div>
+<div class="docs-guide-chapter"><a href="22-standard-library.html">22. The standard library&#39;s abstraction vocabulary</a></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><a href="23-effects.html">23. Effectful functions and operations</a></div>
+<div class="docs-guide-chapter"><a href="24-actions.html">24. Actions and sequencing</a></div>
+<div class="docs-guide-chapter"><a href="25-handlers.html">25. Handlers and resumptions</a></div>
+<div class="docs-guide-chapter"><a href="26-state-and-mutation.html">26. State, mutation, and managed resources</a></div>
+<div class="docs-guide-chapter"><a href="27-laziness.html">27. Explicit laziness</a></div>
+<div class="docs-guide-chapter"><a href="28-concurrency.html">28. Concurrency</a></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><a href="29-classes-and-objects.html">29. Classes and objects</a></div>
+<div class="docs-guide-chapter"><a href="30-inheritance-and-casts.html">30. Inheritance and safe casts</a></div>
+<div class="docs-guide-chapter"><a href="31-representation.html">31. Primitives, intrinsics, and representations</a></div>
+<div class="docs-guide-chapter"><a href="32-targets-and-placement.html">32. Targets, placement, and transfer</a></div>
+<div class="docs-guide-chapter"><a href="33-interop.html">33. Foreign interoperability</a></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><a href="34-projects.html">34. Projects, products, and dependencies</a></div>
+<div class="docs-guide-chapter"><a href="35-library-design.html">35. Designing modules and libraries</a></div>
+<div class="docs-guide-chapter"><a href="36-diagnostics-and-testing.html">36. Diagnostics and testing</a></div>
+<div class="docs-guide-chapter"><a href="37-native-compilation.html">37. Native compilation and performance</a></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter"><a href="a-syntax-at-a-glance.html">A. Syntax at a glance</a></div>
+<div class="docs-guide-chapter"><a href="b-operators-and-precedence.html">B. Operators and precedence</a></div>
+<div class="docs-guide-chapter"><a href="c-command-line-reference.html">C. Command-line reference</a></div>
+<div class="docs-guide-chapter"><a href="d-standard-library-map.html">D. Standard library map</a></div>
+<div class="docs-guide-chapter"><a href="e-grammar-map.html">E. Grammar map</a></div>
+<div class="docs-guide-chapter"><a href="f-implementation-status.html">F. Implementation status and known gaps</a></div>
+<div class="docs-guide-chapter"><a href="g-glossary.html">G. Glossary</a></div>
+<div class="docs-guide-chapter"><a href="h-further-reading.html">H. Further reading</a></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/08-functions.md">Functions and lambdas</a></div>
+<h1 id="functions-and-lambdas">Functions and lambdas</h1>
+<p>Functions are tulam’s main unit of computation. Named functions, anonymous lambdas, methods, effect operations, and many desugared forms share the same parameter-and-result model.</p>
+<h2 id="named-functions">Named functions</h2>
+<div class="sourceCode" id="cb1"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">add</span>(x:<span class="dt">Int</span>, y:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">+</span> y;</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">square</span>(x:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">*</span> x;</span></code></pre></div>
+<p>Parameters are an n-ary telescope, not a compiler-generated chain of unary or binary pairs. The call mirrors the declaration:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">add</span>(<span class="dv">20</span>, <span class="dv">22</span>)</span></code></pre></div>
+<p>Annotations may be inferred when unambiguous, but public declarations should normally state their contract.</p>
+<h2 id="anonymous-functions">Anonymous functions</h2>
+<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span>(x) <span class="op">=</span> x <span class="op">+</span> <span class="dv">1</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span>(x:<span class="dt">Int</span>, y:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">+</span> y</span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span>(item) <span class="op">=</span> <span class="kw">match</span> <span class="op">|</span> <span class="dt">Nothing</span> <span class="op">-&gt;</span> <span class="dv">0</span> <span class="op">|</span> <span class="dt">Just</span> <span class="op">*</span> <span class="kw">value</span> <span class="op">-&gt;</span> <span class="kw">value</span></span></code></pre></div>
+<p><code>fn</code> creates a function value without giving it a top-level name. It can capture lexical values:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">makeAdder</span>(amount:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">-&gt;</span> <span class="dt">Int</span> <span class="op">=</span></span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">fn</span>(item:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> item <span class="op">+</span> amount;</span></code></pre></div>
+<p>Captured values remain part of the closure’s checked environment.</p>
+<h2 id="higher-order-functions">Higher-order functions</h2>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">applyTwice</span>(f:<span class="dt">Int</span> <span class="op">-&gt;</span> <span class="dt">Int</span>, item:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">f</span>(<span class="fu">f</span>(item));</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> result <span class="op">=</span> <span class="fu">applyTwice</span>(<span class="kw">fn</span>(x:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">+</span> <span class="dv">3</span>, <span class="dv">10</span>);</span></code></pre></div>
+<p>Functions may be passed and returned like other values. The type <code>Int -&gt; Int</code> is right-associative; <code>A -&gt; B -&gt; C</code> means <code>A -&gt; (B -&gt; C)</code>.</p>
+<h2 id="type-parameters">Type parameters</h2>
+<p>Square brackets introduce implicit parameters:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> id[a:<span class="bu">Type</span>](item:a) : a <span class="op">=</span> item;</span></code></pre></div>
+<p>At <code>id(42)</code>, checking infers <code>a = Int</code>. Type-only implicit parameters are normally erased at runtime, while retained value parameters remain ordinary runtime inputs.</p>
+<p>Universal annotations express the same general idea as an implicit Pi binder:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="kw">forall</span> a<span class="op">.</span> a <span class="op">-&gt;</span> a</span></code></pre></div>
+<h2 id="constraints">Constraints</h2>
+<div class="sourceCode" id="cb8"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> equal[a:<span class="bu">Type</span>](left:a, right:a) : <span class="dt">Bool</span></span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">requires</span> <span class="dt">Eq</span>(a) <span class="op">=</span> left <span class="op">==</span> right;</span></code></pre></div>
+<p><code>requires</code> asks for coherent evidence after type and value substitution. A call fails statically when evidence is missing or ambiguous. Multiple constraints are comma-separated.</p>
+<p>The canonical declaration order is result type, <code>requires</code>, then an optional placement clause:</p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">calculate</span>(x:a) : a</span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">requires</span> <span class="dt">Field</span>(a)</span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>    on compute <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p>Placement is declaration metadata, not part of the function type. General placement planning remains incomplete; ordinary calls never acquire call-site target syntax.</p>
+<h2 id="application-and-recursion">Application and recursion</h2>
+<p>Application uses parentheses and binds more tightly than infix operators:</p>
+<div class="sourceCode" id="cb10"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="fu">f</span>(x, y)</span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="fu">f</span>(x) <span class="op">+</span> <span class="fu">g</span>(y)</span></code></pre></div>
+<p>Runtime recursion is available:</p>
+<div class="sourceCode" id="cb11"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">factorial</span>(n:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span></span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> n <span class="op">&lt;=</span> <span class="dv">1</span> <span class="kw">then</span> <span class="dv">1</span> <span class="kw">else</span> n <span class="op">*</span> <span class="fu">factorial</span>(n <span class="op">-</span> <span class="dv">1</span>);</span></code></pre></div>
+<p>Definitions used during type checking must satisfy the required termination rules. General runtime recursion does not automatically become type-level computation.</p>
+<h2 id="functions-and-effects">Functions and effects</h2>
+<p>A pure function returns <code>a</code>; an effectful function returns <code>Eff { ... } a</code>. Actions are convenient sequencing syntax, but the effect row remains part of the contract.</p>
+<h2 id="common-mistakes">Common mistakes</h2>
+<ul>
+<li>Parentheses contain one n-ary argument telescope; they do not imply currying.</li>
+<li>Put <code>requires</code> after the result type and before <code>on</code>.</li>
+<li>Do not add call-site placement syntax to an ordinary function call.</li>
+</ul>
+<h2 id="recap">Recap</h2>
+<p>Functions use explicit n-ary parameters, lambdas are ordinary function values, implicit binders provide polymorphism, and <code>requires</code> makes extra capabilities precise.</p>
+<p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#7-functions-and-values">Language Reference §7</a>.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="07-values-and-literals.html"><span>Previous</span><strong>Values, literals, and basic types</strong></a>
+      <a class="next" href="09-local-definitions.html"><span>Next</span><strong>Local definitions and decisions</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

@@ -6,18 +6,20 @@ scope and providers remain visible.
 
 ## State as an effect
 
+The parameterized state contract is:
+
 ```tulam
-effect State = {
-    function get() : a;
-    function put(item:a) : Unit;
-    function modify(f:a -> a) : Unit
+effect State(s:Type) = {
+    function get() : s;
+    function put(item:s) : Unit;
+    function modify(f:s -> s) : Unit
 };
 ```
 
 A handler can interpret state with a reference:
 
 ```tulam
-handler RefState(initial:a) : State = {
+handler RefState(initial:s) : State(s) = {
     let cell = newRef(initial);
     function get() = readRef(cell);
     function put(item) = writeRef(cell, item);
@@ -69,5 +71,23 @@ Native reference and mutable-array providers have representative tests.
 Generic provider ABI validation and concurrency-aware ownership are not yet
 complete across future targets.
 
-Further semantics: [Language Reference §17](../LanguageReference.md#17-concurrency-and-mutation) and [Effect Design](../EffectDesign.md).
+There is also a current library/reference discrepancy: `lib/Effect.tl` still
+declares an unparameterized `State` whose operations use an implicit `a`, while
+the approved effect design and the Language Reference's handler example use
+`State(s)`. The parameterized form above is the normative direction; consult
+the generated standard-library reference when calling the bundled library until
+the declaration is reconciled.
 
+## Common mistakes
+
+A record update is not mutation, a reference operation is not pure, and a
+multi-shot continuation cannot duplicate an owned resource without evidence.
+Keep resource lifetime inside the handler or scope that guarantees cleanup.
+
+## Recap
+
+State and mutable storage are explicit capabilities layered on a strict
+functional core. Their types make scope, provider, and cleanup obligations
+visible.
+
+Further semantics: [Language Reference §17](../LanguageReference.md#17-concurrency-and-mutation) and [Effect Design](../EffectDesign.md).

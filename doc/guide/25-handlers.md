@@ -77,5 +77,16 @@ Non-recursive lexical handler cases execute on native. Recursive calls crossing
 a lexical handler installation remain a catalogued gap requiring specialized
 recursive workers or equivalent runtime frames.
 
-Normative details: [Language Reference §13.3–13.5](../LanguageReference.md#133-handlers).
+## Common mistakes
 
+Do not omit a required operation, use `resume` outside its clause, or duplicate
+an affine continuation. `return` and `finally` clauses have different jobs;
+finalization must produce `Unit` and cannot resume.
+
+## Recap
+
+A handler interprets one installation, transforms normal and operation exits,
+and may delimit a scoped continuation. Deep scope keeps resumed work under the
+same interpretation.
+
+Normative details: [Language Reference §13.3–13.5](../LanguageReference.md#133-handlers).

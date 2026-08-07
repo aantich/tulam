@@ -201,7 +201,7 @@ finished = {
 }
 required = {
     "target.plan", "clm.lower", "effects.elaborate", "clm.verify",
-    "clm.optimize", "lir.lower", "llvm.emit", "toolchain.clang",
+    "clm.optimize", "provider.freeze", "lir.lower", "llvm.emit", "toolchain.clang",
 }
 assert required <= finished.keys(), required - finished.keys()
 assert all(finished[name].get("durationSeconds") is not None for name in required)
@@ -211,6 +211,17 @@ runtime_functions = [
 ]
 assert runtime_functions
 assert any("providerDecisions" in value.get("fields", {}) for value in runtime_functions)
+provider_plans = [
+    value for value in values
+    if value.get("kind") == "event" and value.get("name") == "provider-plan"
+]
+assert provider_plans
+assert any(
+    value.get("fields", {}).get("status") == "valid"
+    and int(value.get("fields", {}).get("representations", "0")) > 0
+    and "operations" in value.get("fields", {})
+    for value in provider_plans
+)
 assert not any(value.get("code") == "TLC-DEBUG-0001" for value in values)
 PY
 then pass "native trace covers forced canonical pass boundaries without IR dumps"; else fail "native trace covers forced canonical pass boundaries without IR dumps"; fi

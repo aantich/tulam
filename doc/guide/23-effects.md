@@ -75,5 +75,16 @@ clauses, default providers, mutation providers, and representative resumptions
 have native coverage. Lexical handlers across recursive calls remain a named
 backend gap.
 
-Normative details: [Language Reference §13.1–13.2](../LanguageReference.md#13-effects-and-handlers).
+## Common mistakes
 
+Do not erase an open row tail in higher-order code, assume a default handler
+makes an effect pure, or qualify an operation by a value name that already has
+ordinary field meaning. Ambiguous operation identity is a static error.
+
+## Recap
+
+An effect row states which installations a computation requires. Labels make
+installations distinct, open tails preserve unknown capabilities, and handlers
+transform rows explicitly.
+
+Normative details: [Language Reference §13.1–13.2](../LanguageReference.md#13-effects-and-handlers).

@@ -17,19 +17,18 @@ Render an ordered, multi-chapter guide:
 ./tools/md-to-html.hs \
   --output-dir docs/guide \
   doc/guide/SUMMARY.md \
-  doc/guide/01-welcome.md \
-  doc/guide/02-installing.md \
-  doc/guide/03-first-program.md \
-  doc/guide/04-commands.md \
-  doc/guide/05-language-tour.md
+  doc/guide/[0-9][0-9]-*.md \
+  doc/guide/[a-h]-*.md
 ```
 
-Input order determines previous/next chapter navigation. Links between inputs
-in the same invocation become generated `.html` links; links to other repository
-sources lead to their authoritative GitHub versions. Keep `SUMMARY.md` first so
-the generated `docs/guide/summary.html` is the guide contents page. The renderer
-also derives each guide page's full sidebar from `SUMMARY.md`: rendered chapters
-are links, planned chapters remain visible, and the current chapter expands its
+The zero-padded chapter names and alphabetical appendix names make shell
+expansion match the intended order. Input order determines previous/next
+navigation. Links between inputs in the same invocation become generated
+`.html` links; links to other repository sources lead to their authoritative
+GitHub versions. Keep `SUMMARY.md` first so the generated
+`docs/guide/summary.html` is the guide contents page. The renderer also derives
+each guide page's full sidebar from `SUMMARY.md`: rendered chapters are links,
+missing planned chapters remain visible, and the current chapter expands its
 own heading tree.
 
 Use fenced code languages normally:

@@ -17,13 +17,14 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List (foldl', intercalate, nub)
 import Data.Maybe (fromMaybe)
 
-import Backends.LLVM.CLMToLIR (ExternMap, buildExternMap)
+import Backends.LLVM.ProviderPlan
 import ClassDispatch
 import CLM (CLMExpr(..), CLMLam(..))
 import CLMOptimize (CLMOptResult, clmSize)
 import CompileDriver
 import Compiler.RuntimeCore
 import Compiler.RuntimePipeline
+import Compiler.TargetProvider (TargetProviderPlan(..))
 import EffectCore (EffectOperationId(..))
 import EffectLowering
 import ElabCore (ElabBinder(..), ElabLambda(..))
@@ -37,7 +38,7 @@ import TypeCheck (toStageRLambda)
 
 data NativeArtifact = NativeArtifact
   { nativeArtifactCore :: RuntimeCoreProgram
-  , nativeArtifactExterns :: ExternMap
+  , nativeArtifactProviderPlan :: LLVMProviderPlan
   , nativeArtifactNullaryConstructors :: Set.HashSet Name
   , nativeArtifactClassLayouts :: Map.HashMap Name (Int, Int)
   , nativeArtifactOptimizationResults :: [CLMOptResult]
@@ -251,12 +252,12 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                     { runtimeMaxRetainedFields = Just 255 }
               pipelineResult <- runRuntimePipelineRegistered nativePolicy
                 (optSettings (currentFlags compilerState)) unoptimizedCore
-              pure $ case pipelineResult of
-                Left failure -> Left $ runtimeProblemsDiagnostic
+              case pipelineResult of
+                Left failure -> pure $ Left $ runtimeProblemsDiagnostic
                   "runtime-core verification failed"
                   (Just (pipelineFailureCheckpoint failure))
                   (pipelineFailureProblems failure)
-                Right pipeline ->
+                Right pipeline -> do
                   let closedCore = pipelineRuntimeCore pipeline
                       finalReferences = runtimeCoreReferences closedCore
                       neededExterns = Map.filterWithKey
@@ -267,15 +268,32 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                             (cmTag metadata, length (cmAllFields metadata)))
                         | (className, metadata) <- Map.toList (classDecls env)
                         ]
-                  in Right NativeArtifact
-                    { nativeArtifactCore = closedCore
-                    , nativeArtifactExterns = buildExternMap neededExterns
-                    , nativeArtifactNullaryConstructors = computeNullaryAsNull env
-                    , nativeArtifactClassLayouts = classLayouts
-                    , nativeArtifactOptimizationResults =
-                        pipelineOptimizationResults pipeline
-                    , nativeArtifactCoreBeforeEffects = coreBeforeEffects
-                    }
+                      freezeResult = buildLLVMProviderPlan nativeTarget
+                        (instanceLambdas env) targetInstanceMap neededExterns
+                  providerResult <- runRegisteredPass (PassId "provider.freeze") $ do
+                    digest <- liftIO $ evaluate (providerPlanDigest freezeResult)
+                    emitCompilerEvent Trace stageProvider EventSummary "provider-plan"
+                      "froze native declarative provider plan" Nothing
+                      (providerPlanEventFields freezeResult ++ [("digest", show digest)])
+                    pure freezeResult
+                  pure $ case providerResult of
+                    Left providerProblems -> Left $ artifactDiagnostic
+                      "TLC-TARGET-0004" stageProvider TargetDiagnostic
+                      "invalid native provider contract"
+                      (unlines
+                        [ "  - " ++ llvmProviderProblemSummary problem ++ ": "
+                            ++ llvmProviderProblemDetail problem
+                        | problem <- providerProblems
+                        ])
+                    Right providerPlan -> Right NativeArtifact
+                      { nativeArtifactCore = closedCore
+                      , nativeArtifactProviderPlan = providerPlan
+                      , nativeArtifactNullaryConstructors = computeNullaryAsNull env
+                      , nativeArtifactClassLayouts = classLayouts
+                      , nativeArtifactOptimizationResults =
+                          pipelineOptimizationResults pipeline
+                      , nativeArtifactCoreBeforeEffects = coreBeforeEffects
+                      }
   where
     isRuntimeInstance signature = body signature /= Intrinsic
       && body signature /= Derive && body signature /= UNDEFINED
@@ -327,6 +345,24 @@ loweringDigest
   -> Int
 loweringDigest (lambda, problems, decisions) =
   clmLambdaSize lambda + length problems + length decisions
+
+providerPlanDigest :: Either [LLVMProviderProblem] LLVMProviderPlan -> Int
+providerPlanDigest (Left problems) = length problems
+providerPlanDigest (Right providerPlan) =
+  Map.size (providerTypeRepresentations providerPlan)
+    + Map.size (providerOperations providerPlan)
+
+providerPlanEventFields
+  :: Either [LLVMProviderProblem] LLVMProviderPlan
+  -> [(String, String)]
+providerPlanEventFields (Left problems) =
+  [("status", "invalid"), ("problems", show (length problems))]
+providerPlanEventFields (Right providerPlan) =
+  [ ("status", "valid")
+  , ("representations", show (Map.size
+      (providerTypeRepresentations providerPlan)))
+  , ("operations", show (Map.size (providerOperations providerPlan)))
+  ]
 
 providerDecisionSummary :: [ProviderDecision] -> String
 providerDecisionSummary [] = "none"

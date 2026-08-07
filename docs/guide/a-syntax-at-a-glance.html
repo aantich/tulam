@@ -1,0 +1,297 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Syntax at a glance | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/a-syntax-at-a-glance.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter"><a href="02-installing.html">2. Installing tulam and editor support</a></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter"><a href="04-commands.html">4. Check, run, build, and test</a></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter"><a href="06-source-and-modules.html">6. Source files, names, and modules</a></div>
+<div class="docs-guide-chapter"><a href="07-values-and-literals.html">7. Values, literals, and basic types</a></div>
+<div class="docs-guide-chapter"><a href="08-functions.html">8. Functions and lambdas</a></div>
+<div class="docs-guide-chapter"><a href="09-local-definitions.html">9. Local definitions and decisions</a></div>
+<div class="docs-guide-chapter"><a href="10-data-and-patterns.html">10. Algebraic data types and pattern matching</a></div>
+<div class="docs-guide-chapter"><a href="11-tuples-records-telescopes.html">11. Tuples, records, and telescopes</a></div>
+<div class="docs-guide-chapter"><a href="12-operators-and-annotations.html">12. Operators, fixity, and annotations</a></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><a href="13-reading-types.html">13. How to read a tulam type</a></div>
+<div class="docs-guide-chapter"><a href="14-polymorphism-and-universes.html">14. Polymorphism and universes</a></div>
+<div class="docs-guide-chapter"><a href="15-dependent-functions.html">15. Dependent functions: Pi types</a></div>
+<div class="docs-guide-chapter"><a href="16-dependent-products.html">16. Dependent products: Sigma types</a></div>
+<div class="docs-guide-chapter"><a href="17-existentials-and-gadts.html">17. Existentials and GADTs</a></div>
+<div class="docs-guide-chapter"><a href="18-static-guarantees.html">18. Equality, subtyping, and static guarantees</a></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><a href="19-structures.html">19. Structures, algebras, and morphisms</a></div>
+<div class="docs-guide-chapter"><a href="20-instances-and-evidence.html">20. Instances, constraints, and evidence</a></div>
+<div class="docs-guide-chapter"><a href="21-laws-and-deriving.html">21. Laws and deriving</a></div>
+<div class="docs-guide-chapter"><a href="22-standard-library.html">22. The standard library&#39;s abstraction vocabulary</a></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><a href="23-effects.html">23. Effectful functions and operations</a></div>
+<div class="docs-guide-chapter"><a href="24-actions.html">24. Actions and sequencing</a></div>
+<div class="docs-guide-chapter"><a href="25-handlers.html">25. Handlers and resumptions</a></div>
+<div class="docs-guide-chapter"><a href="26-state-and-mutation.html">26. State, mutation, and managed resources</a></div>
+<div class="docs-guide-chapter"><a href="27-laziness.html">27. Explicit laziness</a></div>
+<div class="docs-guide-chapter"><a href="28-concurrency.html">28. Concurrency</a></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><a href="29-classes-and-objects.html">29. Classes and objects</a></div>
+<div class="docs-guide-chapter"><a href="30-inheritance-and-casts.html">30. Inheritance and safe casts</a></div>
+<div class="docs-guide-chapter"><a href="31-representation.html">31. Primitives, intrinsics, and representations</a></div>
+<div class="docs-guide-chapter"><a href="32-targets-and-placement.html">32. Targets, placement, and transfer</a></div>
+<div class="docs-guide-chapter"><a href="33-interop.html">33. Foreign interoperability</a></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><a href="34-projects.html">34. Projects, products, and dependencies</a></div>
+<div class="docs-guide-chapter"><a href="35-library-design.html">35. Designing modules and libraries</a></div>
+<div class="docs-guide-chapter"><a href="36-diagnostics-and-testing.html">36. Diagnostics and testing</a></div>
+<div class="docs-guide-chapter"><a href="37-native-compilation.html">37. Native compilation and performance</a></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="a-syntax-at-a-glance.html">A. Syntax at a glance</a><div class="docs-current-page-toc"><ul>
+<li><a href="#syntax-at-a-glance" id="toc-syntax-at-a-glance">Syntax at a glance</a></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="b-operators-and-precedence.html">B. Operators and precedence</a></div>
+<div class="docs-guide-chapter"><a href="c-command-line-reference.html">C. Command-line reference</a></div>
+<div class="docs-guide-chapter"><a href="d-standard-library-map.html">D. Standard library map</a></div>
+<div class="docs-guide-chapter"><a href="e-grammar-map.html">E. Grammar map</a></div>
+<div class="docs-guide-chapter"><a href="f-implementation-status.html">F. Implementation status and known gaps</a></div>
+<div class="docs-guide-chapter"><a href="g-glossary.html">G. Glossary</a></div>
+<div class="docs-guide-chapter"><a href="h-further-reading.html">H. Further reading</a></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/a-syntax-at-a-glance.md">Syntax at a glance</a></div>
+<h1 id="syntax-at-a-glance">Syntax at a glance</h1>
+<p>This appendix is a memory aid. The <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md">Language Reference</a> remains normative.</p>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Canonical form</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Module</td>
+<td><code>module App.Main;</code></td>
+</tr>
+<tr>
+<td>Import</td>
+<td><code>import Core;</code></td>
+</tr>
+<tr>
+<td>Filtered import</td>
+<td><code>import Core (Maybe, List);</code></td>
+</tr>
+<tr>
+<td>Export</td>
+<td><code>export (main, Model);</code></td>
+</tr>
+<tr>
+<td>Value</td>
+<td><code>value answer : Int = 42;</code></td>
+</tr>
+<tr>
+<td>Function</td>
+<td><code>function add(x:Int,y:Int) : Int = x + y;</code></td>
+</tr>
+<tr>
+<td>Lambda</td>
+<td><code>fn(x:Int) : Int = x + 1</code></td>
+</tr>
+<tr>
+<td>Type parameter</td>
+<td><code>function id[a:Type](x:a) : a = x;</code></td>
+</tr>
+<tr>
+<td>Constraint</td>
+<td><code>requires Eq(a), Show(a)</code></td>
+</tr>
+<tr>
+<td>Sum data</td>
+<td><code>type Maybe(a:Type) = Nothing + Just * value:a;</code></td>
+</tr>
+<tr>
+<td>Record-like data</td>
+<td><code>type Point = x:Float64 * y:Float64;</code></td>
+</tr>
+<tr>
+<td>Tuple</td>
+<td><code>{1, True, "one"}</code></td>
+</tr>
+<tr>
+<td>Structural record</td>
+<td><code>{name = "Ada", age = 36}</code></td>
+</tr>
+<tr>
+<td>Let</td>
+<td><code>let x = 1 in x + 1</code></td>
+</tr>
+<tr>
+<td>Conditional</td>
+<td><code>if condition then yes else no</code></td>
+</tr>
+<tr>
+<td>Match</td>
+<td>`match item</td>
+</tr>
+<tr>
+<td>Annotation</td>
+<td><code>expression : Type</code></td>
+</tr>
+<tr>
+<td>Pi</td>
+<td><code>(n:Nat) -&gt; Vec(a,n)</code></td>
+</tr>
+<tr>
+<td>Sigma</td>
+<td><code>(n:Nat) * Vec(a,n)</code></td>
+</tr>
+<tr>
+<td>Universal</td>
+<td><code>forall a. a -&gt; a</code></td>
+</tr>
+<tr>
+<td>Existential</td>
+<td><code>exists (a:Type). body</code></td>
+</tr>
+<tr>
+<td>Unpack</td>
+<td><code>unpack item as (a,x) in body</code></td>
+</tr>
+<tr>
+<td>Structure</td>
+<td><code>structure C(a:Type) = { ... };</code></td>
+</tr>
+<tr>
+<td>Algebra</td>
+<td><code>algebra C(a:Type) = { ... };</code></td>
+</tr>
+<tr>
+<td>Morphism</td>
+<td><code>morphism C(a:Type,b:Type) = { ... };</code></td>
+</tr>
+<tr>
+<td>Instance</td>
+<td><code>instance C(Int) = { ... };</code></td>
+</tr>
+<tr>
+<td>Law</td>
+<td><code>law name(x:a) = lhs === rhs;</code></td>
+</tr>
+<tr>
+<td>Effect</td>
+<td><code>effect Console = { ... };</code></td>
+</tr>
+<tr>
+<td>Action</td>
+<td><code>action main() : Eff { console:Console } Unit = { ... };</code></td>
+</tr>
+<tr>
+<td>Handler</td>
+<td><code>handler H : E = { ... };</code></td>
+</tr>
+<tr>
+<td>Install handler</td>
+<td><code>handle computation with H</code></td>
+</tr>
+<tr>
+<td>Class</td>
+<td><code>class Animal(name:String) = { ... };</code></td>
+</tr>
+<tr>
+<td>Construction</td>
+<td><code>Animal.new("Milo")</code></td>
+</tr>
+<tr>
+<td>Repr</td>
+<td><code>repr Nat as Int where { ... };</code></td>
+</tr>
+<tr>
+<td>Repr cast</td>
+<td><code>item as Int</code></td>
+</tr>
+<tr>
+<td>Lazy expression</td>
+<td><code>~expression</code></td>
+</tr>
+<tr>
+<td>Target block</td>
+<td><code>target FastAccelerator { ... };</code></td>
+</tr>
+</tbody>
+</table>
+<p>Semicolons separate declarations/statements; commas separate data.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="37-native-compilation.html"><span>Previous</span><strong>Native compilation and performance</strong></a>
+      <a class="next" href="b-operators-and-precedence.html"><span>Next</span><strong>Operators and precedence</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

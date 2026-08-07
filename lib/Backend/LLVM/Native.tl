@@ -18,6 +18,129 @@
 /// E.g. EuclideanDomain(Int) with div/mod propagates (+) from AdditiveSemigroup(Int).
 module Backend.LLVM.Native;
 
+/// LLVM storage vocabulary understood by the native provider. These
+/// constructors describe destination storage; they do not introduce Tulam
+/// primitive types or expose LLVM choices through portable APIs.
+private type LLVMStorage =
+      LLVMVoid
+    + LLVMPtr
+    + LLVMBool
+    + LLVMChar
+    + LLVMI8
+    + LLVMI16
+    + LLVMI32
+    + LLVMI64
+    + LLVMU8
+    + LLVMU16
+    + LLVMU32
+    + LLVMU64
+    + LLVMF32
+    + LLVMF64;
+
+/// Declarative association between a canonical Tulam type and its native ABI
+/// storage. The return member is separate because Unit is a value internally
+/// but maps to void at foreign/native return boundaries.
+private algebra LLVMRepresentation(a:Type) = {
+    value llvmValueStorage : LLVMStorage;
+    value llvmReturnStorage : LLVMStorage
+};
+
+// Canonical requirements. The target block below is the implementation and
+// therefore the source of truth for all Tulam-type-to-LLVM-storage choices.
+private instance LLVMRepresentation(Int) = intrinsic;
+private instance LLVMRepresentation(Int8) = intrinsic;
+private instance LLVMRepresentation(Int16) = intrinsic;
+private instance LLVMRepresentation(Int32) = intrinsic;
+private instance LLVMRepresentation(Int64) = intrinsic;
+private instance LLVMRepresentation(UInt) = intrinsic;
+private instance LLVMRepresentation(UInt8) = intrinsic;
+private instance LLVMRepresentation(UInt16) = intrinsic;
+private instance LLVMRepresentation(UInt32) = intrinsic;
+private instance LLVMRepresentation(UInt64) = intrinsic;
+private instance LLVMRepresentation(Byte) = intrinsic;
+private instance LLVMRepresentation(Float32) = intrinsic;
+private instance LLVMRepresentation(Float64) = intrinsic;
+private instance LLVMRepresentation(Char) = intrinsic;
+private instance LLVMRepresentation(String) = intrinsic;
+private instance LLVMRepresentation(Bool) = intrinsic;
+private instance LLVMRepresentation(Unit) = intrinsic;
+private instance LLVMRepresentation(Ordering) = intrinsic;
+
+target native {
+    instance LLVMRepresentation(Int) = {
+        value llvmValueStorage = LLVMI64;
+        value llvmReturnStorage = LLVMI64
+    };
+    instance LLVMRepresentation(Int8) = {
+        value llvmValueStorage = LLVMI8;
+        value llvmReturnStorage = LLVMI8
+    };
+    instance LLVMRepresentation(Int16) = {
+        value llvmValueStorage = LLVMI16;
+        value llvmReturnStorage = LLVMI16
+    };
+    instance LLVMRepresentation(Int32) = {
+        value llvmValueStorage = LLVMI32;
+        value llvmReturnStorage = LLVMI32
+    };
+    instance LLVMRepresentation(Int64) = {
+        value llvmValueStorage = LLVMI64;
+        value llvmReturnStorage = LLVMI64
+    };
+    instance LLVMRepresentation(UInt) = {
+        value llvmValueStorage = LLVMU64;
+        value llvmReturnStorage = LLVMU64
+    };
+    instance LLVMRepresentation(UInt8) = {
+        value llvmValueStorage = LLVMU8;
+        value llvmReturnStorage = LLVMU8
+    };
+    instance LLVMRepresentation(UInt16) = {
+        value llvmValueStorage = LLVMU16;
+        value llvmReturnStorage = LLVMU16
+    };
+    instance LLVMRepresentation(UInt32) = {
+        value llvmValueStorage = LLVMU32;
+        value llvmReturnStorage = LLVMU32
+    };
+    instance LLVMRepresentation(UInt64) = {
+        value llvmValueStorage = LLVMU64;
+        value llvmReturnStorage = LLVMU64
+    };
+    instance LLVMRepresentation(Byte) = {
+        value llvmValueStorage = LLVMU8;
+        value llvmReturnStorage = LLVMU8
+    };
+    instance LLVMRepresentation(Float32) = {
+        value llvmValueStorage = LLVMF32;
+        value llvmReturnStorage = LLVMF32
+    };
+    instance LLVMRepresentation(Float64) = {
+        value llvmValueStorage = LLVMF64;
+        value llvmReturnStorage = LLVMF64
+    };
+    instance LLVMRepresentation(Char) = {
+        value llvmValueStorage = LLVMChar;
+        value llvmReturnStorage = LLVMChar
+    };
+    instance LLVMRepresentation(String) = {
+        value llvmValueStorage = LLVMPtr;
+        value llvmReturnStorage = LLVMPtr
+    };
+    instance LLVMRepresentation(Bool) = {
+        value llvmValueStorage = LLVMBool;
+        value llvmReturnStorage = LLVMBool
+    };
+    instance LLVMRepresentation(Unit) = {
+        value llvmValueStorage = LLVMPtr;
+        value llvmReturnStorage = LLVMVoid
+    };
+    instance LLVMRepresentation(Ordering) = {
+        value llvmValueStorage = LLVMPtr;
+        value llvmReturnStorage = LLVMPtr
+    };
+};
+
 // ============================================================================
 // Int — 64-bit signed integer
 // ============================================================================

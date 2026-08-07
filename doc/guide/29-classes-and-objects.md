@@ -71,5 +71,15 @@ checked downcasts have reference tests. Future providers may map canonical
 classes to .NET, JavaScript, or C++ class mechanisms only when they preserve the
 portable contract.
 
-Normative details: [Language Reference §12](../LanguageReference.md#12-classes-and-objects).
+## Common mistakes
 
+Instance methods need an explicit `self`; static methods do not. Do not use
+classes as evidence dictionaries or assume an open hierarchy is exhaustively
+matchable without a fallback.
+
+## Recap
+
+Classes provide nominal state and dynamic behavior. Their object hierarchy is
+separate from structural records and from algebra evidence.
+
+Normative details: [Language Reference §12](../LanguageReference.md#12-classes-and-objects).

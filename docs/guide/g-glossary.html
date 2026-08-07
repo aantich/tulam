@@ -1,0 +1,158 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Glossary | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/g-glossary.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter"><a href="02-installing.html">2. Installing tulam and editor support</a></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter"><a href="04-commands.html">4. Check, run, build, and test</a></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter"><a href="06-source-and-modules.html">6. Source files, names, and modules</a></div>
+<div class="docs-guide-chapter"><a href="07-values-and-literals.html">7. Values, literals, and basic types</a></div>
+<div class="docs-guide-chapter"><a href="08-functions.html">8. Functions and lambdas</a></div>
+<div class="docs-guide-chapter"><a href="09-local-definitions.html">9. Local definitions and decisions</a></div>
+<div class="docs-guide-chapter"><a href="10-data-and-patterns.html">10. Algebraic data types and pattern matching</a></div>
+<div class="docs-guide-chapter"><a href="11-tuples-records-telescopes.html">11. Tuples, records, and telescopes</a></div>
+<div class="docs-guide-chapter"><a href="12-operators-and-annotations.html">12. Operators, fixity, and annotations</a></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><a href="13-reading-types.html">13. How to read a tulam type</a></div>
+<div class="docs-guide-chapter"><a href="14-polymorphism-and-universes.html">14. Polymorphism and universes</a></div>
+<div class="docs-guide-chapter"><a href="15-dependent-functions.html">15. Dependent functions: Pi types</a></div>
+<div class="docs-guide-chapter"><a href="16-dependent-products.html">16. Dependent products: Sigma types</a></div>
+<div class="docs-guide-chapter"><a href="17-existentials-and-gadts.html">17. Existentials and GADTs</a></div>
+<div class="docs-guide-chapter"><a href="18-static-guarantees.html">18. Equality, subtyping, and static guarantees</a></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><a href="19-structures.html">19. Structures, algebras, and morphisms</a></div>
+<div class="docs-guide-chapter"><a href="20-instances-and-evidence.html">20. Instances, constraints, and evidence</a></div>
+<div class="docs-guide-chapter"><a href="21-laws-and-deriving.html">21. Laws and deriving</a></div>
+<div class="docs-guide-chapter"><a href="22-standard-library.html">22. The standard library&#39;s abstraction vocabulary</a></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><a href="23-effects.html">23. Effectful functions and operations</a></div>
+<div class="docs-guide-chapter"><a href="24-actions.html">24. Actions and sequencing</a></div>
+<div class="docs-guide-chapter"><a href="25-handlers.html">25. Handlers and resumptions</a></div>
+<div class="docs-guide-chapter"><a href="26-state-and-mutation.html">26. State, mutation, and managed resources</a></div>
+<div class="docs-guide-chapter"><a href="27-laziness.html">27. Explicit laziness</a></div>
+<div class="docs-guide-chapter"><a href="28-concurrency.html">28. Concurrency</a></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><a href="29-classes-and-objects.html">29. Classes and objects</a></div>
+<div class="docs-guide-chapter"><a href="30-inheritance-and-casts.html">30. Inheritance and safe casts</a></div>
+<div class="docs-guide-chapter"><a href="31-representation.html">31. Primitives, intrinsics, and representations</a></div>
+<div class="docs-guide-chapter"><a href="32-targets-and-placement.html">32. Targets, placement, and transfer</a></div>
+<div class="docs-guide-chapter"><a href="33-interop.html">33. Foreign interoperability</a></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><a href="34-projects.html">34. Projects, products, and dependencies</a></div>
+<div class="docs-guide-chapter"><a href="35-library-design.html">35. Designing modules and libraries</a></div>
+<div class="docs-guide-chapter"><a href="36-diagnostics-and-testing.html">36. Diagnostics and testing</a></div>
+<div class="docs-guide-chapter"><a href="37-native-compilation.html">37. Native compilation and performance</a></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter"><a href="a-syntax-at-a-glance.html">A. Syntax at a glance</a></div>
+<div class="docs-guide-chapter"><a href="b-operators-and-precedence.html">B. Operators and precedence</a></div>
+<div class="docs-guide-chapter"><a href="c-command-line-reference.html">C. Command-line reference</a></div>
+<div class="docs-guide-chapter"><a href="d-standard-library-map.html">D. Standard library map</a></div>
+<div class="docs-guide-chapter"><a href="e-grammar-map.html">E. Grammar map</a></div>
+<div class="docs-guide-chapter"><a href="f-implementation-status.html">F. Implementation status and known gaps</a></div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="g-glossary.html">G. Glossary</a><div class="docs-current-page-toc"><ul>
+<li><a href="#glossary" id="toc-glossary">Glossary</a></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="h-further-reading.html">H. Further reading</a></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/g-glossary.md">Glossary</a></div>
+<h1 id="glossary">Glossary</h1>
+<p><strong>Action</strong> — Sequencing syntax for typed effectful computations.</p>
+<p><strong>Algebra</strong> — A structure centered on one carrier type.</p>
+<p><strong>Binder</strong> — A declaration that introduces a scoped name and type.</p>
+<p><strong>Coherence</strong> — The requirement that implicit evidence or representation selection have one valid intended choice.</p>
+<p><strong>Definitional equality</strong> — Equality established by permitted terminating normalization and substitution.</p>
+<p><strong>Effect row</strong> — A typed collection of effect installation requirements, possibly with an open tail.</p>
+<p><strong>Evidence</strong> — A typed value implementing a structure contract.</p>
+<p><strong>Handler</strong> — An interpretation of one effect installation.</p>
+<p><strong>Intrinsic</strong> — A compiler/provider implementation registered for a canonical typed declaration.</p>
+<p><strong>Pi type</strong> — A function type whose result may depend on its input.</p>
+<p><strong>Representation (<code>repr</code>)</strong> — A checked mapping between a semantic type and a storage type.</p>
+<p><strong>Resumption</strong> — The scoped continuation available to a resumable handler operation.</p>
+<p><strong>Row</strong> — An open or closed set of labeled fields/effects with constraints.</p>
+<p><strong>RuntimeCore</strong> — The immutable closed executable core shared by target providers.</p>
+<p><strong>Sigma type</strong> — A product whose later component may depend on an earlier value.</p>
+<p><strong>Stage-R</strong> — Closed typed elaboration before specialization and RuntimeCore.</p>
+<p><strong>Target</strong> — A typed environment in which an artifact can execute.</p>
+<p><strong>Target handle</strong> — A live runtime instance of a target profile.</p>
+<p><strong>Target profile</strong> — Compile-time evidence describing a target family.</p>
+<p><strong>Telescope</strong> — An ordered n-ary sequence of binders where later fields may depend on earlier fields.</p>
+<p><strong>Universe</strong> — A checked level classifying types and type constructors.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="f-implementation-status.html"><span>Previous</span><strong>Implementation status and known gaps</strong></a>
+      <a class="next" href="h-further-reading.html"><span>Next</span><strong>Further reading</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

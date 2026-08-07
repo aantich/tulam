@@ -64,5 +64,16 @@ A normatively valid program may be catalogued `XFAIL` at a named stage. That is
 an implementation gap, not evidence that the program is invalid or that a
 transitional syntax should enter the guide.
 
-Normative details: [Language Reference §19](../LanguageReference.md#19-static-semantics).
+## Common mistakes
 
+Parser acceptance is not program validity. Keep definitional equality,
+subtyping, structural rows, and evidence satisfaction distinct, and do not
+turn a current backend failure into a new source-language restriction.
+
+## Recap
+
+Strict compilation combines local type checking with whole-program guarantees
+such as positivity, termination where required, coverage, coherence, and effect
+closure. Diagnostics identify which contract failed.
+
+Normative details: [Language Reference §19](../LanguageReference.md#19-static-semantics).

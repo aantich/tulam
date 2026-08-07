@@ -62,3 +62,14 @@ Standard Library reference lists current declarations.
 The library evolves, so [StandardLibrary.md](../StandardLibrary.md) describes
 current APIs while the Language Reference remains the authority for syntax.
 
+## Common mistakes
+
+Do not mistake categorical API names for language keywords, import an umbrella
+module merely to obtain one accidental name, or depend directly on a native
+provider when a portable contract already exists.
+
+## Recap
+
+Begin with `Core`, the relevant algebra or effect, and its instances. Use the
+generated library reference for exact current declarations and Appendix D for
+orientation.

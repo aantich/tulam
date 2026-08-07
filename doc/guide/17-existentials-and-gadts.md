@@ -58,5 +58,15 @@ and representative execution coverage for existential packages and GADT
 refinement; higher-kinded runtime passage and some very general dependent paths
 remain tracked implementation work.
 
-Normative details: [Language Reference §5.6 and §6](../LanguageReference.md#56-gadts).
+## Common mistakes
 
+There is no `pack` form, and an unpacked witness cannot escape its lexical
+scope. GADT refinements are branch-local; do not reuse one constructor's index
+fact in a sibling branch.
+
+## Recap
+
+Existentials hide a witness while preserving valid operations. GADT matching
+does the complementary job of revealing index facts for exactly one branch.
+
+Normative details: [Language Reference §5.6 and §6](../LanguageReference.md#56-gadts).

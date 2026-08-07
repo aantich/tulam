@@ -62,5 +62,15 @@ gap in one tested shape even though front-end checking succeeds. The guide uses
 a pure generic rendering helper plus a concrete effectful wrapper until that
 gap is closed; the language rule itself is unchanged.
 
-Normative details: [Language Reference §9.5](../LanguageReference.md#95-instances).
+## Common mistakes
 
+An import order is not a coherence policy. Give intentional alternatives names,
+avoid two unnamed candidates for the same head, and do not expect a backend to
+repeat source-level instance search.
+
+## Recap
+
+Instances are typed evidence values. `requires` requests one coherent value at
+a call site, and elaboration records that choice before target lowering.
+
+Normative details: [Language Reference §9.5](../LanguageReference.md#95-instances).

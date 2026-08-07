@@ -116,5 +116,16 @@ graph planning are implemented. A future separate-compilation phase will add
 serialized typed interfaces and library artifacts; current project libraries
 are checked and consumed from source.
 
-Normative details: [Language Reference §2–3](../LanguageReference.md#2-source-files-and-modules).
+## Common mistakes
 
+- Do not rely on an import becoming visible through another imported module.
+- Keep a project's module name and source-root-relative path identical.
+- Use semicolons between declarations and commas only inside data lists.
+
+## Recap
+
+A module has a stable dotted identity, explicit dependencies, and a deliberate
+public surface. These rules let projects reject ambiguous graphs before type
+checking begins.
+
+Normative details: [Language Reference §2–3](../LanguageReference.md#2-source-files-and-modules).

@@ -176,6 +176,51 @@ contributing executable code. Trace telemetry records each bounded selection
 decision. Retaining evidence is an explicit observed decision, never a silent
 fallback caused by losing the provider tag or duplicating an encoded key.
 
+### 4.1 Frozen declarative provider plans
+
+Backend libraries own associations; provider implementations own encodings.
+For LLVM native, `lib/Backend/LLVM/Native.tl` is the declarative source of truth
+for both of these choices:
+
+- canonical Tulam type to LLVM storage descriptor, such as
+  `LLVMRepresentation(Int)` selecting `LLVMI64`;
+- semantic provider operation to implementation, such as `__add_i64` selecting
+  `inline "add"`, or `__sqrt_f64` selecting `llvm "llvm.sqrt.f64"`.
+
+The environment adapter validates the selected target overlay against its
+canonical algebra requirements and freezes it as an immutable
+`TargetProviderPlan`. The native provider receives that plan alongside the
+verified optimized `RuntimeCoreProgram`; it contains no independent
+Tulam-type-to-LLVM-type table and performs no semantic instance lookup. Plan
+freezing is the registered `provider.freeze` pass between shared optimization
+and provider-owned LIR lowering, so diagnostics and tracing apply uniformly to
+future providers.
+
+The provider still defines the finite vocabulary and mechanics of its target.
+For example, it defines how `LLVMI64` is represented by LIR/LLVM, how the
+provider operation `add` is emitted, how an LLVM intrinsic declaration is
+formed, and how LLVM IR is linked. This is encoding, not association: changing
+which Tulam type or operation selects those entries is a backend-library change,
+while implementing a new LLVM storage or instruction is provider code.
+
+Unknown storage descriptors, unsupported operations/arity, incomplete
+representation instances, and invalid extern kinds fail while the plan is
+frozen. A provider must never silently recover a missing declaration using a
+source-name heuristic or a second built-in operation registry.
+
+The current native plan covers primitive value/return storage and all reachable
+declared extern operations. Aggregate/object layout defaults, constructor roles,
+unboxed Boolean constructor identity, specialized mutable-memory roles, runtime
+support ABI entries, target data layout, and toolchain selection are still
+provider-owned constants. They must move into checked provider schemas as those
+subsystems are generalized; until then they are explicit native limitations,
+not claimed as declarative configuration.
+
+The first plan representation wraps the compiler's checked canonical names and
+structural type keys. Phase 9 region planning must carry existing Stage-R
+`SemanticId` identities into provider plans directly, eliminating the remaining
+text-key adapter without changing the provider boundary.
+
 ## 5. Reachability, Monomorphization, and Specialization
 
 Reachability starts from exported/entry declarations, target runtime roots,
