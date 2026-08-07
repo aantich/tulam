@@ -45,6 +45,7 @@ import ElabObligation (ObligationOrigin(..), SemanticObligation(..), SemanticWit
                        EvidenceFailure(..), EvidenceFailureKind(..),
                        witnessSemanticId)
 import ElabToCLM (ElabCLMResult(..), LoweredCall(..), LoweringProviders(..),
+                  ProviderDecision(..),
                   emptyLoweringProviders, lowerElabLambda,
                   specializeElabLambdaTypes)
 import Evidence
@@ -176,6 +177,9 @@ main = do
                 jsonl `shouldSatisfy` isInfixOf "\"fixes\":[{"
                 sarif `shouldSatisfy` isInfixOf "\"version\":\"2.1.0\""
                 sarif `shouldSatisfy` isInfixOf "\"artifactChanges\":[{"
+
+            it "emits JSON-valid escapes for compiler-internal instance keys" $ do
+                jsonEscape "combine\0Float64" `shouldBe` "combine\\u0000Float64"
 
             it "expands successful compiler events in detailed mode" $ do
                 let event = CompilerEvent EventPassFinished stageTypeCheck "types.check"
@@ -2196,6 +2200,60 @@ main = do
                                   isInfixOf ("CLMID \"" ++ canonicalKey ++ "\"")
                                 show lowered `shouldNotSatisfy` isInfixOf "CLMTUPLE"
                             Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "normalizes delegated instance keys before selecting a target provider" $ do
+                        let canonicalKey = mkInstanceKey "*" ["Float64"] Nothing
+                            delegatedKey = mkInstanceKey "combine" ["Float64"] Nothing
+                            targetKey = mkInstanceKey "combine" ["Float64"]
+                                (Just "Multiplicative")
+                            requirement = NamedRef
+                                (App (Id "Monoid") [Id "Float64"])
+                                "Multiplicative"
+                            canonical = (mkLambda "*"
+                                [Var "x" (Id "Float64") UNDEFINED,
+                                 Var "y" (Id "Float64") UNDEFINED]
+                                (App (Id delegatedKey) [Id "x", Id "y"])
+                                (Id "Float64")) { lamRequires = [requirement] }
+                            target = mkLambda "combine"
+                                [Var "x" (Id "Float64") UNDEFINED,
+                                 Var "y" (Id "Float64") UNDEFINED]
+                                (App (Id "__mul_f64") [Id "x", Id "y"])
+                                (Id "Float64")
+                            env = addInstanceLambda "*" ["Float64"] Nothing
+                                canonical initialEnvironment
+                            targetMap = Map.singleton targetKey target
+                            caller = mkLambda "multiplyFloats"
+                                [Var "x" (Id "Float64") UNDEFINED,
+                                 Var "y" (Id "Float64") UNDEFINED]
+                                (Typed (App (Id "*")
+                                  [Typed (Id "x") (Id "Float64"),
+                                   Typed (Id "y") (Id "Float64")])
+                                  (Id "Float64"))
+                                (Id "Float64")
+                        case ( toStageRLambda env Map.empty
+                                 (canonicalKey, canonical)
+                             , toStageRLambda env Map.empty
+                                 ("multiplyFloats", caller)
+                             ) of
+                            (Just (_, canonicalStageR), Just (_, callerStageR)) -> do
+                                let result = lowerElabLambda env
+                                      emptyLoweringProviders
+                                        { loweringProviderInstances = targetMap
+                                        , loweringCanonicalStageR = Map.singleton
+                                            canonicalKey canonicalStageR
+                                        }
+                                      callerStageR
+                                elabCLMLambda result `shouldBe` CLMLam
+                                  [("x", CLMID "Float64"),
+                                   ("y", CLMID "Float64")]
+                                  (CLMAPP (CLMID "__mul_f64")
+                                    [CLMID "x", CLMID "y"])
+                                elabCLMProviderDecisions result `shouldContain`
+                                  [ProviderDecision "multiplyFloats" canonicalKey
+                                    "direct-provider" targetKey]
+                            other -> expectationFailure $
+                                "Expected canonical and caller Stage-R lambdas, got: "
+                                  ++ show other
 
                     it "resolves evidence from scoped argument expression types" $ do
                         let digitKey = mkInstanceKey "==" ["Digit"] Nothing

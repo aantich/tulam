@@ -14,7 +14,7 @@ import qualified Data.HashSet as Set
 import qualified Data.Set as NameSet
 import Control.Exception (evaluate)
 import Control.Monad.IO.Class (liftIO)
-import Data.List (foldl', nub)
+import Data.List (foldl', intercalate, nub)
 import Data.Maybe (fromMaybe)
 
 import Backends.LLVM.CLMToLIR (ExternMap, buildExternMap)
@@ -132,11 +132,12 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
             { loweringProviderInstances = targetInstanceMap
             , loweringProviderHandlers = handlerOperations
             , loweringProviderExterns = NameSet.fromList (Map.keys allTargetExterns)
+            , loweringCanonicalStageR = compiledStageR
             }
           lowerPlanned name signature = case Map.lookup name compiledStageR of
             Nothing -> (CLMLam [] (CLMERR
               ("missing Stage-R for planned declaration " ++ name)
-              (lamSrcInfo signature)), [])
+              (lamSrcInfo signature)), [], [])
             Just stageRLambda ->
               let lower
                     | name `elem` cpEntryPoints plan =
@@ -144,16 +145,20 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                           (deploymentDefaults loweringEnv signature)
                     | otherwise = lowerElabLambda loweringEnv selectedProviders
                   result = lower stageRLambda
-              in (elabCLMLambda result, elabCLMProblems result)
+              in ( elabCLMLambda result
+                 , elabCLMProblems result
+                 , elabCLMProviderDecisions result
+                 )
       (coreBeforeEffects, closedEffectProviders, loweringProblems) <-
         runRegisteredPass (PassId "clm.lower") $ do
           plannedEntries <- mapM
             (\(name, signature) -> forceNamedLowering "planned" name $
-              let (lowered, loweringProblemsForName) = lowerPlanned name signature
+              let (lowered, loweringProblemsForName, providerDecisions) =
+                    lowerPlanned name signature
                   rewritten = if Map.member name (cdpOwners classPlan)
                     then rewriteClassImplementation loweringEnv classPlan name lowered
                     else rewriteClassCalls classPlan lowered
-              in (rewritten, loweringProblemsForName))
+              in (rewritten, loweringProblemsForName, providerDecisions))
             (Map.toList compilable)
           classEntries <- mapM
             (\(name, stageRLambda) -> forceNamedLowering "class" name $
@@ -161,12 +166,13 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
               in ( rewriteClassImplementation loweringEnv classPlan name
                      (elabCLMLambda result)
                  , elabCLMProblems result
+                 , elabCLMProviderDecisions result
                  ))
             (Map.toList (cdpStageR classPlan))
           let plannedLowerings = Map.fromList plannedEntries
               classLowerings = Map.fromList classEntries
-              plannedCore = Map.map fst plannedLowerings
-              classCore = Map.union (Map.map fst classLowerings)
+              plannedCore = Map.map first3 plannedLowerings
+              classCore = Map.union (Map.map first3 classLowerings)
                 (cdpFunctions classPlan)
               providerResult@(effectProviders, effectProviderProblems) =
                 targetEffectProviders loweringEnv
@@ -175,8 +181,8 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
             "forced native effect providers" Nothing
             [("digest", show providerDigest), ("providers", show (Map.size effectProviders))]
           let problems = nub $
-                concatMap snd (Map.elems plannedLowerings)
-                  ++ concatMap snd (Map.elems classLowerings)
+                concatMap second3 (Map.elems plannedLowerings)
+                  ++ concatMap second3 (Map.elems classLowerings)
                   ++ effectProviderProblems
               result =
                 ( Map.union plannedCore classCore
@@ -279,10 +285,19 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
         ("lowering " ++ kind ++ " function " ++ name) Nothing
         [("function", name), ("kind", kind)]
       digest <- liftIO $ evaluate (loweringDigest value)
+      let decisions = third3 value
       emitCompilerEvent Trace stageCLM EventProgress "runtime-function"
         ("lowered " ++ kind ++ " function " ++ name) Nothing
-        [("function", name), ("kind", kind), ("digest", show digest)]
+        [ ("function", name)
+        , ("kind", kind)
+        , ("digest", show digest)
+        , ("providerDecisions", providerDecisionSummary decisions)
+        ]
       pure (name, value)
+
+    first3 (value, _, _) = value
+    second3 (_, value, _) = value
+    third3 (_, _, value) = value
 
 nativePlanDigest
   :: Either Diagnostic
@@ -307,8 +322,22 @@ nativePlanDigest (Right (classPlan, plan, externs, targetInstancesForPlan)) = su
   , Map.size targetInstancesForPlan
   ]
 
-loweringDigest :: (CLMLam, [StageRLoweringProblem]) -> Int
-loweringDigest (lambda, problems) = clmLambdaSize lambda + length problems
+loweringDigest
+  :: (CLMLam, [StageRLoweringProblem], [ProviderDecision])
+  -> Int
+loweringDigest (lambda, problems, decisions) =
+  clmLambdaSize lambda + length problems + length decisions
+
+providerDecisionSummary :: [ProviderDecision] -> String
+providerDecisionSummary [] = "none"
+providerDecisionSummary decisions = intercalate "," $ take 16 $ nub
+  [ clean (providerDecisionCanonical decision)
+      ++ "=" ++ providerDecisionOutcome decision
+      ++ ":" ++ clean (providerDecisionTarget decision)
+  | decision <- decisions
+  ]
+  where
+    clean = concatMap (\character -> if character == '\0' then "<0>" else [character])
 
 providerLoweringDigest
   :: (Map.HashMap EffectOperationId CLMLam, [StageRLoweringProblem])
@@ -417,6 +446,8 @@ targetEffectProviders env =
       , loweringProviderHandlers = handlerOperationMap
       , loweringProviderExterns = NameSet.fromList $ maybe [] Map.keys
           (Map.lookup nativeTarget (targetExterns env))
+      , loweringCanonicalStageR = Map.union
+          (instanceLambdasR env) (topLambdasR env)
       }
 
 missingIntrinsicProviders

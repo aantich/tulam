@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Check, run, build, and test | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+  <style>html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    background-color: #232629;
+    color: #7a7c7d;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #7a7c7d;  padding-left: 4px; }
+div.sourceCode
+  { color: #cfcfc2; background-color: #232629; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span { color: #cfcfc2; } /* Normal */
+code span.al { color: #95da4c; background-color: #4d1f24; font-weight: bold; } /* Alert */
+code span.an { color: #3f8058; } /* Annotation */
+code span.at { color: #2980b9; } /* Attribute */
+code span.bn { color: #f67400; } /* BaseN */
+code span.bu { color: #7f8c8d; } /* BuiltIn */
+code span.cf { color: #fdbc4b; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #3daee9; } /* Char */
+code span.cn { color: #27aeae; font-weight: bold; } /* Constant */
+code span.co { color: #7a7c7d; } /* Comment */
+code span.cv { color: #7f8c8d; } /* CommentVar */
+code span.do { color: #a43340; } /* Documentation */
+code span.dt { color: #2980b9; } /* DataType */
+code span.dv { color: #f67400; } /* DecVal */
+code span.er { color: #da4453; text-decoration: underline; } /* Error */
+code span.ex { color: #0099ff; font-weight: bold; } /* Extension */
+code span.fl { color: #f67400; } /* Float */
+code span.fu { color: #8e44ad; } /* Function */
+code span.im { color: #27ae60; } /* Import */
+code span.in { color: #c45b00; } /* Information */
+code span.kw { color: #cfcfc2; font-weight: bold; } /* Keyword */
+code span.op { color: #cfcfc2; } /* Operator */
+code span.ot { color: #27ae60; } /* Other */
+code span.pp { color: #27ae60; } /* Preprocessor */
+code span.re { color: #2980b9; background-color: #153042; } /* RegionMarker */
+code span.sc { color: #3daee9; } /* SpecialChar */
+code span.ss { color: #da4453; } /* SpecialString */
+code span.st { color: #f44f4f; } /* String */
+code span.va { color: #27aeae; } /* Variable */
+code span.vs { color: #da4453; } /* VerbatimString */
+code span.wa { color: #da4453; } /* Warning */</style>
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/04-commands.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter"><a href="02-installing.html">2. Installing tulam and editor support</a></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="04-commands.html">4. Check, run, build, and test</a><div class="docs-current-page-toc"><ul>
+<li><a href="#check-run-build-and-test" id="toc-check-run-build-and-test">Check, run, build, and test</a>
+<ul>
+<li><a href="#from-one-file-to-a-project" id="toc-from-one-file-to-a-project">From one file to a project</a></li>
+<li><a href="#the-project-manifest" id="toc-the-project-manifest">The project manifest</a></li>
+<li><a href="#project-discovery" id="toc-project-discovery">Project discovery</a></li>
+<li><a href="#check" id="toc-check"><code>check</code></a></li>
+<li><a href="#run" id="toc-run"><code>run</code></a></li>
+<li><a href="#build" id="toc-build"><code>build</code></a></li>
+<li><a href="#test" id="toc-test"><code>test</code></a></li>
+<li><a href="#project-graph" id="toc-project-graph"><code>project graph</code></a></li>
+<li><a href="#profiles-and-product-selection" id="toc-profiles-and-product-selection">Profiles and product selection</a></li>
+<li><a href="#dependencies-and-locks" id="toc-dependencies-and-locks">Dependencies and locks</a></li>
+<li><a href="#single-file-commands-remain-available" id="toc-single-file-commands-remain-available">Single-file commands remain available</a></li>
+<li><a href="#the-front-end-shell" id="toc-the-front-end-shell">The front-end shell</a></li>
+<li><a href="#useful-feedback-options" id="toc-useful-feedback-options">Useful feedback options</a></li>
+<li><a href="#recap" id="toc-recap">Recap</a></li>
+</ul></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter"><span class="planned">6. Source files, names, and modules</span></div>
+<div class="docs-guide-chapter"><span class="planned">7. Values, literals, and basic types</span></div>
+<div class="docs-guide-chapter"><span class="planned">8. Functions and lambdas</span></div>
+<div class="docs-guide-chapter"><span class="planned">9. Local definitions and decisions</span></div>
+<div class="docs-guide-chapter"><span class="planned">10. Algebraic data types and pattern matching</span></div>
+<div class="docs-guide-chapter"><span class="planned">11. Tuples, records, and telescopes</span></div>
+<div class="docs-guide-chapter"><span class="planned">12. Operators, fixity, and annotations</span></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><span class="planned">13. How to read a tulam type</span></div>
+<div class="docs-guide-chapter"><span class="planned">14. Polymorphism and universes</span></div>
+<div class="docs-guide-chapter"><span class="planned">15. Dependent functions: Pi types</span></div>
+<div class="docs-guide-chapter"><span class="planned">16. Dependent products: Sigma types</span></div>
+<div class="docs-guide-chapter"><span class="planned">17. Existentials and GADTs</span></div>
+<div class="docs-guide-chapter"><span class="planned">18. Equality, subtyping, and static guarantees</span></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><span class="planned">19. Structures, algebras, and morphisms</span></div>
+<div class="docs-guide-chapter"><span class="planned">20. Instances, constraints, and evidence</span></div>
+<div class="docs-guide-chapter"><span class="planned">21. Laws and deriving</span></div>
+<div class="docs-guide-chapter"><span class="planned">22. The standard library&#39;s abstraction vocabulary</span></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><span class="planned">23. Effectful functions and operations</span></div>
+<div class="docs-guide-chapter"><span class="planned">24. Actions and sequencing</span></div>
+<div class="docs-guide-chapter"><span class="planned">25. Handlers and resumptions</span></div>
+<div class="docs-guide-chapter"><span class="planned">26. State, mutation, and managed resources</span></div>
+<div class="docs-guide-chapter"><span class="planned">27. Explicit laziness</span></div>
+<div class="docs-guide-chapter"><span class="planned">28. Concurrency</span></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><span class="planned">29. Classes and objects</span></div>
+<div class="docs-guide-chapter"><span class="planned">30. Inheritance and safe casts</span></div>
+<div class="docs-guide-chapter"><span class="planned">31. Primitives, intrinsics, and representations</span></div>
+<div class="docs-guide-chapter"><span class="planned">32. Targets, placement, and transfer</span></div>
+<div class="docs-guide-chapter"><span class="planned">33. Foreign interoperability</span></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><span class="planned">34. Projects, products, and dependencies</span></div>
+<div class="docs-guide-chapter"><span class="planned">35. Designing modules and libraries</span></div>
+<div class="docs-guide-chapter"><span class="planned">36. Diagnostics and testing</span></div>
+<div class="docs-guide-chapter"><span class="planned">37. Native compilation and performance</span></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter"><span class="planned">A. Syntax at a glance</span></div>
+<div class="docs-guide-chapter"><span class="planned">B. Operators and precedence</span></div>
+<div class="docs-guide-chapter"><span class="planned">C. Command-line reference</span></div>
+<div class="docs-guide-chapter"><span class="planned">D. Standard library map</span></div>
+<div class="docs-guide-chapter"><span class="planned">E. Grammar map</span></div>
+<div class="docs-guide-chapter"><span class="planned">F. Implementation status and known gaps</span></div>
+<div class="docs-guide-chapter"><span class="planned">G. Glossary</span></div>
+<div class="docs-guide-chapter"><span class="planned">H. Further reading</span></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/04-commands.md">Check, run, build, and test</a></div>
+<h1 id="check-run-build-and-test">Check, run, build, and test</h1>
+<p>A single <code>.tl</code> file is ideal for experiments. A real program soon needs several modules, a chosen entry point, build settings, tests, and eventually dependencies. A tulam project records those facts in a typed value named <code>project</code>.</p>
+<p>The project file is not YAML, JSON, or a second configuration language. It is a restricted, pure tulam module checked against a compiler-supplied schema.</p>
+<h2 id="from-one-file-to-a-project">From one file to a project</h2>
+<p>We will use this directory layout:</p>
+<pre class="text"><code>hello-project/
+├── tulam.project.tl
+├── src/
+│   └── App/
+│       ├── Greeting.tl
+│       └── Main.tl
+└── test/
+    └── App/
+        └── Test.tl</code></pre>
+<p>Create <code>src/App/Greeting.tl</code>:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">App</span><span class="op">.</span><span class="dt">Greeting</span>;</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">greeting</span>(name:<span class="dt">String</span>) : <span class="dt">String</span> <span class="op">=</span></span>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">concat</span>(<span class="st">&quot;Hello, &quot;</span>, <span class="fu">concat</span>(name, <span class="st">&quot;!&quot;</span>));</span></code></pre></div>
+<p>Create <code>src/App/Main.tl</code>:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">App</span><span class="op">.</span><span class="dt">Main</span>;</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">App</span><span class="op">.</span><span class="dt">Greeting</span>;</span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="kw">action</span> <span class="fu">main</span>() : <span class="bu">Eff</span> { console:<span class="dt">Console</span> } <span class="dt">Unit</span> <span class="op">=</span> {</span>
+<span id="cb3-6"><a href="#cb3-6" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(<span class="fu">greeting</span>(<span class="st">&quot;Ada&quot;</span>))</span>
+<span id="cb3-7"><a href="#cb3-7" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Create <code>test/App/Test.tl</code>:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">App</span><span class="op">.</span><span class="dt">Test</span>;</span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">App</span><span class="op">.</span><span class="dt">Greeting</span>;</span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">main</span>() : <span class="dt">Int</span> <span class="op">=</span></span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>    <span class="kw">if</span> <span class="fu">greeting</span>(<span class="st">&quot;Ada&quot;</span>) <span class="op">==</span> <span class="st">&quot;Hello, Ada!&quot;</span></span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">then</span> <span class="dv">0</span></span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>    <span class="kw">else</span> <span class="dv">1</span>;</span></code></pre></div>
+<p>The module path and header agree:</p>
+<pre class="text"><code>src/App/Greeting.tl  →  module App.Greeting;</code></pre>
+<p>Project planning checks this relationship. It also checks imports, duplicate module names, cycles, source roots, entry points, and dependency visibility before compilation proceeds.</p>
+<h2 id="the-project-manifest">The project manifest</h2>
+<p>Create <code>tulam.project.tl</code> in <code>hello-project/</code>:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">Project</span>;</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Tulam</span><span class="op">.</span><span class="dt">Build</span><span class="op">.</span><span class="dt">V1</span>;</span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> project : <span class="dt">Project</span> <span class="op">=</span> <span class="dt">Project</span> {</span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>    name <span class="op">=</span> <span class="st">&quot;hello-project&quot;</span>,</span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>    products <span class="op">=</span> [</span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a>        <span class="dt">Executable</span> {</span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a>            name <span class="op">=</span> <span class="st">&quot;app&quot;</span>,</span>
+<span id="cb6-10"><a href="#cb6-10" aria-hidden="true" tabindex="-1"></a>            sourceRoots <span class="op">=</span> [<span class="st">&quot;src&quot;</span>],</span>
+<span id="cb6-11"><a href="#cb6-11" aria-hidden="true" tabindex="-1"></a>            entry <span class="op">=</span> <span class="dt">Entry</span> {</span>
+<span id="cb6-12"><a href="#cb6-12" aria-hidden="true" tabindex="-1"></a>                moduleName <span class="op">=</span> <span class="st">&quot;App.Main&quot;</span>,</span>
+<span id="cb6-13"><a href="#cb6-13" aria-hidden="true" tabindex="-1"></a>                definition <span class="op">=</span> <span class="st">&quot;main&quot;</span></span>
+<span id="cb6-14"><a href="#cb6-14" aria-hidden="true" tabindex="-1"></a>            },</span>
+<span id="cb6-15"><a href="#cb6-15" aria-hidden="true" tabindex="-1"></a>            dependencies <span class="op">=</span> []</span>
+<span id="cb6-16"><a href="#cb6-16" aria-hidden="true" tabindex="-1"></a>        },</span>
+<span id="cb6-17"><a href="#cb6-17" aria-hidden="true" tabindex="-1"></a>        <span class="dt">TestSuite</span> {</span>
+<span id="cb6-18"><a href="#cb6-18" aria-hidden="true" tabindex="-1"></a>            name <span class="op">=</span> <span class="st">&quot;tests&quot;</span>,</span>
+<span id="cb6-19"><a href="#cb6-19" aria-hidden="true" tabindex="-1"></a>            sourceRoots <span class="op">=</span> [<span class="st">&quot;src&quot;</span>, <span class="st">&quot;test&quot;</span>],</span>
+<span id="cb6-20"><a href="#cb6-20" aria-hidden="true" tabindex="-1"></a>            entry <span class="op">=</span> <span class="dt">Entry</span> {</span>
+<span id="cb6-21"><a href="#cb6-21" aria-hidden="true" tabindex="-1"></a>                moduleName <span class="op">=</span> <span class="st">&quot;App.Test&quot;</span>,</span>
+<span id="cb6-22"><a href="#cb6-22" aria-hidden="true" tabindex="-1"></a>                definition <span class="op">=</span> <span class="st">&quot;main&quot;</span></span>
+<span id="cb6-23"><a href="#cb6-23" aria-hidden="true" tabindex="-1"></a>            },</span>
+<span id="cb6-24"><a href="#cb6-24" aria-hidden="true" tabindex="-1"></a>            dependencies <span class="op">=</span> []</span>
+<span id="cb6-25"><a href="#cb6-25" aria-hidden="true" tabindex="-1"></a>        }</span>
+<span id="cb6-26"><a href="#cb6-26" aria-hidden="true" tabindex="-1"></a>    ],</span>
+<span id="cb6-27"><a href="#cb6-27" aria-hidden="true" tabindex="-1"></a>    dependencies <span class="op">=</span> [],</span>
+<span id="cb6-28"><a href="#cb6-28" aria-hidden="true" tabindex="-1"></a>    profiles <span class="op">=</span> [</span>
+<span id="cb6-29"><a href="#cb6-29" aria-hidden="true" tabindex="-1"></a>        <span class="dt">Profile</span> {</span>
+<span id="cb6-30"><a href="#cb6-30" aria-hidden="true" tabindex="-1"></a>            name <span class="op">=</span> <span class="st">&quot;development&quot;</span>,</span>
+<span id="cb6-31"><a href="#cb6-31" aria-hidden="true" tabindex="-1"></a>            optimization <span class="op">=</span> <span class="dt">O2</span>,</span>
+<span id="cb6-32"><a href="#cb6-32" aria-hidden="true" tabindex="-1"></a>            debugInfo <span class="op">=</span> <span class="dt">LineTables</span>,</span>
+<span id="cb6-33"><a href="#cb6-33" aria-hidden="true" tabindex="-1"></a>            fpContract <span class="op">=</span> <span class="dt">Off</span>,</span>
+<span id="cb6-34"><a href="#cb6-34" aria-hidden="true" tabindex="-1"></a>            targets <span class="op">=</span> [<span class="dt">TargetProfileId</span> { id <span class="op">=</span> <span class="st">&quot;llvm.native&quot;</span> }]</span>
+<span id="cb6-35"><a href="#cb6-35" aria-hidden="true" tabindex="-1"></a>        }</span>
+<span id="cb6-36"><a href="#cb6-36" aria-hidden="true" tabindex="-1"></a>    ],</span>
+<span id="cb6-37"><a href="#cb6-37" aria-hidden="true" tabindex="-1"></a>    defaultProduct <span class="op">=</span> <span class="st">&quot;app&quot;</span>,</span>
+<span id="cb6-38"><a href="#cb6-38" aria-hidden="true" tabindex="-1"></a>    defaultProfile <span class="op">=</span> <span class="st">&quot;development&quot;</span></span>
+<span id="cb6-39"><a href="#cb6-39" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>There is a lot of information here, but each part has one job:</p>
+<ul>
+<li><code>products</code> describes things the project can check or build;</li>
+<li>the <code>Executable</code> product selects <code>App.Main.main</code>;</li>
+<li>the <code>TestSuite</code> product selects <code>App.Test.main</code>;</li>
+<li><code>sourceRoots</code> says where each product may find its modules;</li>
+<li><code>dependencies</code> is empty because this project uses no external package;</li>
+<li>the profile selects optimization, debug, floating-point, and target settings;</li>
+<li><code>defaultProduct</code> and <code>defaultProfile</code> make the short commands unambiguous.</li>
+</ul>
+<p>The manifest evaluator is deliberately limited. It accepts pure deterministic construction and helper functions, but it cannot read the filesystem, inspect environment variables, run actions, call intrinsics, or perform target switches. Project discovery must finish before those facilities are available.</p>
+<h2 id="project-discovery">Project discovery</h2>
+<p>From <code>hello-project/</code>, run:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> <span class="at">--stack-yaml</span> /path/to/tulam/stack.yaml exec tulam <span class="at">--</span> project show</span></code></pre></div>
+<p>Use the path to your compiler checkout. If you installed the compiler on <code>PATH</code>, the shorter form is:</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> project show</span></code></pre></div>
+<p>The compiler searches the current directory and then its parents for the nearest <code>tulam.project.tl</code>. You can therefore run project commands from inside <code>src/App/</code> and still select <code>hello-project</code>.</p>
+<p>To choose a manifest or project directory explicitly:</p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> <span class="at">--project</span> /path/to/hello-project project show</span></code></pre></div>
+<p><code>project show</code> reports the normalized project, selected product and profile, target list, module count, and dependency selection. It is a good first command when the compiler appears to be using the wrong project.</p>
+<h2 id="check"><code>check</code></h2>
+<div class="sourceCode" id="cb10"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check</span></code></pre></div>
+<p>With no product name, this selects the manifest’s <code>defaultProduct</code>—<code>app</code> in our example. It resolves the reachable module graph and runs the strict front end, but does not produce a native executable.</p>
+<p>Select another product either positionally or with an option:</p>
+<div class="sourceCode" id="cb11"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check tests</span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--product</span> tests</span></code></pre></div>
+<p>Use <code>check</code> frequently. It gives the shortest feedback loop and does not invoke the native host toolchain.</p>
+<h2 id="run"><code>run</code></h2>
+<div class="sourceCode" id="cb12"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> run</span></code></pre></div>
+<p>This checks the default executable product, builds it for the selected profile, and runs it. Our example prints:</p>
+<pre class="text"><code>Hello, Ada!</code></pre>
+<p>You can select an executable product by name:</p>
+<div class="sourceCode" id="cb14"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> run app</span></code></pre></div>
+<p>The current project driver executes through LLVM native. A profile naming only an unavailable future target is rejected rather than silently falling back to a different implementation.</p>
+<h2 id="build"><code>build</code></h2>
+<div class="sourceCode" id="cb15"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build</span></code></pre></div>
+<p>This performs the same checked compilation but does not launch the result. The default artifact path is:</p>
+<pre class="text"><code>.tulam/build/PROFILE/PRODUCT/PRODUCT</code></pre>
+<p>For this project it is:</p>
+<pre class="text"><code>.tulam/build/development/app/app</code></pre>
+<p>Choose another output path when packaging or inspecting an artifact:</p>
+<div class="sourceCode" id="cb18"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--output</span> ./hello-app</span></code></pre></div>
+<p>Project builds take their optimization, debug information, and floating-point contraction defaults from the selected profile. An explicit command-line <code>--fp-contract=off|fast</code> override applies to the whole artifact without changing source code.</p>
+<h2 id="test"><code>test</code></h2>
+<div class="sourceCode" id="cb19"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> test</span></code></pre></div>
+<p><code>test</code> selects a <code>TestSuite</code> product, builds its entry point, and runs it. If the default product is not itself a test suite, the command selects the only test suite when that choice is unambiguous. You may always name it:</p>
+<div class="sourceCode" id="cb20"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> test tests</span></code></pre></div>
+<p>Our <code>App.Test.main</code> returns zero when the greeting is correct and one otherwise, and the current native entry wrapper prints that result. Compilation, linking, and runtime failures make <code>tulam test</code> fail. At present, however, a returned nonzero <code>Int</code> is printed rather than forwarded as the process exit status; test automation that needs assertion-sensitive failure must use an explicit failing test mechanism or a runner that validates the reported result.</p>
+<p>A test suite is a normal checked tulam program. It can import project modules, use the standard library, print progress, and organize many assertions. Chapter 36 develops a fuller testing style.</p>
+<h2 id="project-graph"><code>project graph</code></h2>
+<div class="sourceCode" id="cb21"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> project graph</span></code></pre></div>
+<p>This prints the dependency-first reachable source graph, including module ownership and imports. For the app product, <code>App.Greeting</code> appears before <code>App.Main</code> because the latter imports it.</p>
+<p>Only reachable modules are compiled. A module below a source root must still be well formed and uniquely named, but unrelated products do not become accidental entry dependencies.</p>
+<h2 id="profiles-and-product-selection">Profiles and product selection</h2>
+<p>The manifest can declare several profiles and products. Select them explicitly:</p>
+<div class="sourceCode" id="cb22"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--product</span> app <span class="at">--profile</span> development</span></code></pre></div>
+<p>A profile currently controls:</p>
+<ul>
+<li>the ordered permitted target profiles;</li>
+<li>optimization level <code>O0</code> through <code>O3</code>;</li>
+<li>debug information (<code>None</code>, <code>LineTables</code>, or <code>Full</code>); and</li>
+<li>floating-point contraction (<code>Off</code> or <code>Fast</code>).</li>
+</ul>
+<p>These are artifact settings. They do not create conditional syntax inside the source language.</p>
+<h2 id="dependencies-and-locks">Dependencies and locks</h2>
+<p>The project schema supports local dependencies and Git dependencies pinned to an exact complete commit identifier. A dependency declares a package that a product may import; it does not implicitly import that package’s modules.</p>
+<p>Normal project commands create or update <code>tulam.lock</code> after dependency resolution. You can request resolution directly:</p>
+<div class="sourceCode" id="cb23"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> lock</span></code></pre></div>
+<p>For reproducible automation:</p>
+<div class="sourceCode" id="cb24"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--locked</span></span></code></pre></div>
+<p><code>--locked</code> requires the existing lock to match the manifest and dependency content exactly. It never rewrites the file.</p>
+<p>For work without network acquisition:</p>
+<div class="sourceCode" id="cb25"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--offline</span></span></code></pre></div>
+<p><code>--offline</code> requires pinned Git dependency checkouts to be already available locally. It does not weaken identity or content checks.</p>
+<p>The dependency model intentionally has no version-range solver in this foundation. Exact identity keeps the graph deterministic.</p>
+<h2 id="single-file-commands-remain-available">Single-file commands remain available</h2>
+<p>Creating a project does not remove the quick workflow from Chapter 3:</p>
+<div class="sourceCode" id="cb26"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check path/to/file.tl</span>
+<span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> run path/to/file.tl</span>
+<span id="cb26-3"><a href="#cb26-3" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build path/to/file.tl <span class="at">--output</span> ./program</span></code></pre></div>
+<p>A positional argument ending in <code>.tl</code> selects a file. A positional name such as <code>app</code> selects a project product. The distinction is intentional.</p>
+<h2 id="the-front-end-shell">The front-end shell</h2>
+<p>Running <code>tulam</code> with no command opens the front-end shell. It can load and check files and inspect declarations. Interactive expression execution is intentionally disabled until it can be rebuilt as a client of the same canonical compiled-artifact pipeline used by <code>run</code> and <code>build</code>.</p>
+<p>For application development, prefer the batch and project commands in this chapter. They exercise the path that defines valid compiled programs.</p>
+<h2 id="useful-feedback-options">Useful feedback options</h2>
+<p>The compiler can adjust human diagnostics and emit machine-readable output:</p>
+<div class="sourceCode" id="cb27"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--diagnostic-detail</span> detailed</span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--verbosity</span> trace</span>
+<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--message-format</span> jsonl</span>
+<span id="cb27-4"><a href="#cb27-4" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--message-format</span> sarif</span>
+<span id="cb27-5"><a href="#cb27-5" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> explain TLC-PROJECT-0018</span>
+<span id="cb27-6"><a href="#cb27-6" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> stages</span></code></pre></div>
+<p>Trace mode reports bounded compilation telemetry and pass timings; it does not dump whole intermediate programs. Stable diagnostic codes can be explained with <code>tulam explain CODE</code>.</p>
+<h2 id="recap">Recap</h2>
+<p>The normal workflow is:</p>
+<pre class="text"><code>edit → check → test → run/build</code></pre>
+<ul>
+<li><code>tulam.project.tl</code> is restricted typed tulam data;</li>
+<li>products define libraries, executables, tests, and benchmarks;</li>
+<li>profiles define artifact and target settings;</li>
+<li><code>project show</code> and <code>project graph</code> explain selection;</li>
+<li>locks preserve exact dependency identity; and</li>
+<li>single-file commands remain available for small experiments.</li>
+</ul>
+<p>Next: <a href="05-language-tour.html">A guided tour of the language</a>.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="03-first-program.html"><span>Previous</span><strong>Your first program</strong></a>
+      <a class="next" href="05-language-tour.html"><span>Next</span><strong>A guided tour of the language</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

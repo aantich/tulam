@@ -74,6 +74,11 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
   Float64, floating contraction is selected artifact-wide with
   `--fp-contract=off|fast`, and pure intrinsic values participate in typed
   target-provider planning.
+- Trace telemetry reports bounded per-function provider decisions. It exposed
+  a hot-path regression where an already encoded delegated instance key was
+  treated as a fresh method name, retaining evidence dispatch. Delegated keys
+  are now normalized against checked Stage-R evidence identities before native
+  provider selection, and the behavior is covered by a lowering regression.
 - LLVM has a working verified RuntimeCore -> LIR -> LLVM pipeline, arithmetic, constructors,
   pattern matching, mutation intrinsics, closures in selected paths, and class
   construction/field access.
@@ -116,13 +121,13 @@ diagnostics, and rejection.
 |-------|--------|---------|
 | `tests/run_conformance.sh` | 125 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 141 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 665/665 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, strict native-provider boundaries, declarative first-class extern lowering, LLVM UTF-8 emission, backend boundaries, and diagnostics; legacy backend-only tests were deleted with their implementation |
+| `stack test` | 667/667 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, checked provider devirtualization, strict native-provider boundaries, declarative first-class extern lowering, LLVM UTF-8 emission, backend boundaries, and diagnostics; legacy backend-only tests were deleted with their implementation |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
 | `tests/run_phase_programs.sh` | passing | all 23 focused Phase 0-6 Tulam programs pass; 145/145 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
-| `tests/run_awfy.sh` | passing | all nine workloads verify; representative post-pipeline timings are 21 us Sieve, 15 us Queens, 15 us Bounce, 24 us Permute, 38 us Storage, 59 us Towers, 14 us List, 31.6 ms Mandelbrot, and 13.7 ms NBody |
+| `tests/run_awfy.sh` | passing | all nine workloads verify; latest full-run timings are 21 us Sieve, 14 us Queens, 27 us Bounce, 44 us Permute, 29 us Storage, 60 us Towers, 17 us List, 39.2 ms Mandelbrot, and 13.4 ms NBody. An alternating same-host comparison against the clean pre-fix pipeline measured median NBody 4.94 s -> 18.8 ms (263x faster) and Mandelbrot 1.49 s -> 33.4 ms (45x faster); absolute samples remain scheduler-sensitive. |
 | `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results and measured 1 ms after startup subtraction; static-handler/direct ratio is 1.00x in this coarse sample |
 
 The executable suite contract is recorded in `tests/manifest.json`. The

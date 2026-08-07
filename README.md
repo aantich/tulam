@@ -58,9 +58,10 @@ The native shell command remains available for compiler development:
 :quit
 ```
 
-For bounded, structured compilation telemetry (including real pass timings and
-per-function RuntimeCore lowering progress), use trace verbosity. JSON Lines is
-convenient for retaining and filtering a build log:
+For bounded, structured compilation telemetry (including real pass timings,
+per-function RuntimeCore lowering progress, and canonical-provider selection),
+use trace verbosity. JSON Lines is convenient for retaining and filtering a
+build log:
 
 ```bash
 stack exec tulam -- build path/to/Main.tl --backend native --entry main \

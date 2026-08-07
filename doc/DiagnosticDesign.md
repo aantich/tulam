@@ -177,8 +177,11 @@ module result, and emits source-associated pass completion/timing for the
 requested program. `verbose` additionally expands pass results inside standard
 library and dependency modules regardless of detail. `trace` adds pass-start
 events, bounded per-function lowering progress, forced pass timings, and
-internal decision records. A successful message is emitted only after the
-applicable checking and lowering stages complete.
+internal decision records. Runtime-function records include bounded
+`providerDecisions` summaries such as `direct-provider`, `direct-extern`,
+`intrinsic-terminal`, `recursive-retained`, or `evidence-retained`; these expose
+devirtualization without dumping RuntimeCore. A successful message is emitted
+only after the applicable checking and lowering stages complete.
 
 Human color assignments are stable:
 

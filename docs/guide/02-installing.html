@@ -1,0 +1,328 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>Installing tulam and editor support | tulam documentation</title>
+  <link rel="icon" href="../logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="../style.css">
+  <link rel="stylesheet" href="../document.css">
+  <style>html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    background-color: #232629;
+    color: #7a7c7d;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #7a7c7d;  padding-left: 4px; }
+div.sourceCode
+  { color: #cfcfc2; background-color: #232629; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span { color: #cfcfc2; } /* Normal */
+code span.al { color: #95da4c; background-color: #4d1f24; font-weight: bold; } /* Alert */
+code span.an { color: #3f8058; } /* Annotation */
+code span.at { color: #2980b9; } /* Attribute */
+code span.bn { color: #f67400; } /* BaseN */
+code span.bu { color: #7f8c8d; } /* BuiltIn */
+code span.cf { color: #fdbc4b; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #3daee9; } /* Char */
+code span.cn { color: #27aeae; font-weight: bold; } /* Constant */
+code span.co { color: #7a7c7d; } /* Comment */
+code span.cv { color: #7f8c8d; } /* CommentVar */
+code span.do { color: #a43340; } /* Documentation */
+code span.dt { color: #2980b9; } /* DataType */
+code span.dv { color: #f67400; } /* DecVal */
+code span.er { color: #da4453; text-decoration: underline; } /* Error */
+code span.ex { color: #0099ff; font-weight: bold; } /* Extension */
+code span.fl { color: #f67400; } /* Float */
+code span.fu { color: #8e44ad; } /* Function */
+code span.im { color: #27ae60; } /* Import */
+code span.in { color: #c45b00; } /* Information */
+code span.kw { color: #cfcfc2; font-weight: bold; } /* Keyword */
+code span.op { color: #cfcfc2; } /* Operator */
+code span.ot { color: #27ae60; } /* Other */
+code span.pp { color: #27ae60; } /* Preprocessor */
+code span.re { color: #2980b9; background-color: #153042; } /* RegionMarker */
+code span.sc { color: #3daee9; } /* SpecialChar */
+code span.ss { color: #da4453; } /* SpecialString */
+code span.st { color: #f44f4f; } /* String */
+code span.va { color: #27aeae; } /* Variable */
+code span.vs { color: #da4453; } /* VerbatimString */
+code span.wa { color: #da4453; } /* Warning */</style>
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="../index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="../index.html">Home</a>
+      <a href="../language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/guide/02-installing.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+<div class="docs-sidebar-title">Guide contents</div>
+<nav class="docs-guide-nav" aria-label="Guide contents">
+<a href="summary.html">Guide overview</a>
+<div class="docs-guide-part">Part I — Your first tulam programs</div>
+<div class="docs-guide-chapter"><a href="01-welcome.html">1. Welcome to tulam</a></div>
+<div class="docs-guide-chapter current"><a aria-current="page" href="02-installing.html">2. Installing tulam and editor support</a><div class="docs-current-page-toc"><ul>
+<li><a href="#installing-tulam-and-editor-support" id="toc-installing-tulam-and-editor-support">Installing tulam and editor support</a>
+<ul>
+<li><a href="#what-you-need" id="toc-what-you-need">What you need</a></li>
+<li><a href="#get-the-source" id="toc-get-the-source">Get the source</a></li>
+<li><a href="#build-the-compiler" id="toc-build-the-compiler">Build the compiler</a></li>
+<li><a href="#running-the-compiler-from-another-directory" id="toc-running-the-compiler-from-another-directory">Running the compiler from another directory</a></li>
+<li><a href="#syntax-highlighting" id="toc-syntax-highlighting">Syntax highlighting</a></li>
+<li><a href="#optional-confirm-native-compilation" id="toc-optional-confirm-native-compilation">Optional: confirm native compilation</a></li>
+<li><a href="#troubleshooting-the-first-build" id="toc-troubleshooting-the-first-build">Troubleshooting the first build</a>
+<ul>
+<li><a href="#stack-is-not-found" id="toc-stack-is-not-found"><code>stack</code> is not found</a></li>
+<li><a href="#stack-cannot-download-a-compiler-or-packages" id="toc-stack-cannot-download-a-compiler-or-packages">Stack cannot download a compiler or packages</a></li>
+<li><a href="#clang-is-not-found" id="toc-clang-is-not-found"><code>clang++</code> is not found</a></li>
+<li><a href="#native-linking-reports-unsupported-lto-options" id="toc-native-linking-reports-unsupported-lto-options">Native linking reports unsupported LTO options</a></li>
+<li><a href="#the-compiler-cannot-find-its-standard-library-or-native-runtime" id="toc-the-compiler-cannot-find-its-standard-library-or-native-runtime">The compiler cannot find its standard library or native runtime</a></li>
+<li><a href="#the-shell-starts-when-you-expected-a-build" id="toc-the-shell-starts-when-you-expected-a-build">The shell starts when you expected a build</a></li>
+</ul></li>
+<li><a href="#recap" id="toc-recap">Recap</a></li>
+</ul></li>
+</ul></div></div>
+<div class="docs-guide-chapter"><a href="03-first-program.html">3. Your first program</a></div>
+<div class="docs-guide-chapter"><a href="04-commands.html">4. Check, run, build, and test</a></div>
+<div class="docs-guide-chapter"><a href="05-language-tour.html">5. A guided tour of the language</a></div>
+<div class="docs-guide-part">Part II — Everyday expressions and data</div>
+<div class="docs-guide-chapter"><span class="planned">6. Source files, names, and modules</span></div>
+<div class="docs-guide-chapter"><span class="planned">7. Values, literals, and basic types</span></div>
+<div class="docs-guide-chapter"><span class="planned">8. Functions and lambdas</span></div>
+<div class="docs-guide-chapter"><span class="planned">9. Local definitions and decisions</span></div>
+<div class="docs-guide-chapter"><span class="planned">10. Algebraic data types and pattern matching</span></div>
+<div class="docs-guide-chapter"><span class="planned">11. Tuples, records, and telescopes</span></div>
+<div class="docs-guide-chapter"><span class="planned">12. Operators, fixity, and annotations</span></div>
+<div class="docs-guide-part">Part III — Understanding tulam&#39;s type system</div>
+<div class="docs-guide-chapter"><span class="planned">13. How to read a tulam type</span></div>
+<div class="docs-guide-chapter"><span class="planned">14. Polymorphism and universes</span></div>
+<div class="docs-guide-chapter"><span class="planned">15. Dependent functions: Pi types</span></div>
+<div class="docs-guide-chapter"><span class="planned">16. Dependent products: Sigma types</span></div>
+<div class="docs-guide-chapter"><span class="planned">17. Existentials and GADTs</span></div>
+<div class="docs-guide-chapter"><span class="planned">18. Equality, subtyping, and static guarantees</span></div>
+<div class="docs-guide-part">Part IV — Reusable abstractions</div>
+<div class="docs-guide-chapter"><span class="planned">19. Structures, algebras, and morphisms</span></div>
+<div class="docs-guide-chapter"><span class="planned">20. Instances, constraints, and evidence</span></div>
+<div class="docs-guide-chapter"><span class="planned">21. Laws and deriving</span></div>
+<div class="docs-guide-chapter"><span class="planned">22. The standard library&#39;s abstraction vocabulary</span></div>
+<div class="docs-guide-part">Part V — Effects, resources, and evaluation</div>
+<div class="docs-guide-chapter"><span class="planned">23. Effectful functions and operations</span></div>
+<div class="docs-guide-chapter"><span class="planned">24. Actions and sequencing</span></div>
+<div class="docs-guide-chapter"><span class="planned">25. Handlers and resumptions</span></div>
+<div class="docs-guide-chapter"><span class="planned">26. State, mutation, and managed resources</span></div>
+<div class="docs-guide-chapter"><span class="planned">27. Explicit laziness</span></div>
+<div class="docs-guide-chapter"><span class="planned">28. Concurrency</span></div>
+<div class="docs-guide-part">Part VI — Objects, representation, and execution targets</div>
+<div class="docs-guide-chapter"><span class="planned">29. Classes and objects</span></div>
+<div class="docs-guide-chapter"><span class="planned">30. Inheritance and safe casts</span></div>
+<div class="docs-guide-chapter"><span class="planned">31. Primitives, intrinsics, and representations</span></div>
+<div class="docs-guide-chapter"><span class="planned">32. Targets, placement, and transfer</span></div>
+<div class="docs-guide-chapter"><span class="planned">33. Foreign interoperability</span></div>
+<div class="docs-guide-part">Part VII — Building and maintaining software</div>
+<div class="docs-guide-chapter"><span class="planned">34. Projects, products, and dependencies</span></div>
+<div class="docs-guide-chapter"><span class="planned">35. Designing modules and libraries</span></div>
+<div class="docs-guide-chapter"><span class="planned">36. Diagnostics and testing</span></div>
+<div class="docs-guide-chapter"><span class="planned">37. Native compilation and performance</span></div>
+<div class="docs-guide-part">Appendices</div>
+<div class="docs-guide-chapter"><span class="planned">A. Syntax at a glance</span></div>
+<div class="docs-guide-chapter"><span class="planned">B. Operators and precedence</span></div>
+<div class="docs-guide-chapter"><span class="planned">C. Command-line reference</span></div>
+<div class="docs-guide-chapter"><span class="planned">D. Standard library map</span></div>
+<div class="docs-guide-chapter"><span class="planned">E. Grammar map</span></div>
+<div class="docs-guide-chapter"><span class="planned">F. Implementation status and known gaps</span></div>
+<div class="docs-guide-chapter"><span class="planned">G. Glossary</span></div>
+<div class="docs-guide-chapter"><span class="planned">H. Further reading</span></div>
+</nav>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/guide/02-installing.md">Installing tulam and editor support</a></div>
+<h1 id="installing-tulam-and-editor-support">Installing tulam and editor support</h1>
+<p>tulam is currently built from source. A normal installation therefore has two layers: the Haskell toolchain builds the compiler, and a C++ toolchain turns the compiler’s generated LLVM into native executables.</p>
+<p>This chapter uses the repository checkout directly. That keeps the commands reproducible while the compiler is under active development.</p>
+<h2 id="what-you-need">What you need</h2>
+<p>Install these tools before building tulam:</p>
+<ul>
+<li><strong>Git</strong>, to obtain and update the repository;</li>
+<li><strong>Stack</strong>, the Haskell build tool used by this project; and</li>
+<li><strong><code>clang++</code></strong>, with C++17 and link-time optimization support, for the LLVM native target.</li>
+</ul>
+<p>Stack resolves and installs the matching GHC compiler and Haskell dependencies. You do not need an existing Haskell development environment beyond Stack.</p>
+<p>Check that the commands are visible:</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> <span class="at">--version</span></span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> <span class="at">--version</span></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="fu">clang</span>++ <span class="at">--version</span></span></code></pre></div>
+<p>The exact installation command for these tools depends on your operating system. Use the official package or installer for each tool. If <code>stack build</code> succeeds but native compilation later reports <code>clang++</code> as missing, the Haskell compiler is installed correctly and only the native host toolchain still needs attention.</p>
+<blockquote>
+<p><strong>Platform status:</strong> LLVM native is the current reference backend. Building the tulam compiler and using tulam’s planned .NET target are different things; installing a .NET SDK does not currently add a .NET backend. The same applies to Node.js and the planned JavaScript provider.</p>
+</blockquote>
+<h2 id="get-the-source">Get the source</h2>
+<p>Clone the repository and enter it:</p>
+<div class="sourceCode" id="cb2"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="fu">git</span> clone https://github.com/aantich/tulam.git</span>
+<span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a><span class="bu">cd</span> tulam</span></code></pre></div>
+<p>If you already have a checkout, use that directory instead. Commands in this guide assume that the current directory is the repository root unless a chapter explicitly creates a separate example project.</p>
+<h2 id="build-the-compiler">Build the compiler</h2>
+<p>Run:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> build</span></code></pre></div>
+<p>The first build can take longer because Stack may download the selected GHC toolchain and package snapshot. Later builds are incremental.</p>
+<p>Ask the built compiler for its command summary:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> exec tulam <span class="at">--</span> <span class="at">--help</span></span></code></pre></div>
+<p>You should see commands including <code>check</code>, <code>run</code>, <code>build</code>, <code>test</code>, <code>lock</code>, and <code>project</code> operations. The two <code>--</code> tokens serve different purposes: the first belongs to <code>stack exec</code>, and the second is the <code>--help</code> argument passed to <code>tulam</code>.</p>
+<p>For a stronger repository-level verification, run the Haskell unit suite:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> test</span></code></pre></div>
+<p>This tests the compiler itself. It is not required before every tulam program, but it is useful after a fresh checkout or toolchain change.</p>
+<h2 id="running-the-compiler-from-another-directory">Running the compiler from another directory</h2>
+<p>During development, the simplest command is always:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> exec tulam <span class="at">--</span> COMMAND</span></code></pre></div>
+<p>from the repository root. To work in another project directory without installing the executable globally, tell Stack which project to use:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> <span class="at">--stack-yaml</span> /path/to/tulam/stack.yaml exec tulam <span class="at">--</span> check</span></code></pre></div>
+<p>Replace <code>/path/to/tulam</code> with the absolute path of your checkout. The compiler will discover the nearest <code>tulam.project.tl</code> from your current directory.</p>
+<p>You may also use <code>stack install</code> to place <code>tulam</code> in Stack’s local binary directory:</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> install</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> <span class="at">--help</span></span></code></pre></div>
+<p>Whether the second command is immediately available depends on whether Stack’s binary directory is on your <code>PATH</code>. Stack can report that directory with:</p>
+<div class="sourceCode" id="cb9"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> path <span class="at">--local-bin</span></span></code></pre></div>
+<p>The guide continues to spell commands as <code>stack exec tulam -- ...</code> so that it never depends on a machine-specific <code>PATH</code> setup.</p>
+<h2 id="syntax-highlighting">Syntax highlighting</h2>
+<p>The canonical TextMate grammar lives at:</p>
+<pre class="text"><code>editors/vscode-tulam/syntaxes/tulam.tmLanguage.json</code></pre>
+<p>The repository also contains a lightweight Visual Studio Code extension in:</p>
+<pre class="text"><code>editors/vscode-tulam</code></pre>
+<p>It contributes the <code>.tl</code> and <code>.tulam</code> file types, bracket and comment behavior, and syntax highlighting. Because the extension currently contains only editor metadata and grammar files, it does not require a JavaScript build step.</p>
+<p>For development directly from the checkout, copy or link that directory into your Visual Studio Code extensions directory under a name such as:</p>
+<pre class="text"><code>tulam-lang.tulam-0.2.0</code></pre>
+<p>The usual user extension directories are:</p>
+<table>
+<thead>
+<tr>
+<th>Platform</th>
+<th>Directory</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Linux and macOS</td>
+<td><code>~/.vscode/extensions/</code></td>
+</tr>
+<tr>
+<td>Windows</td>
+<td><code>%USERPROFILE%\.vscode\extensions\</code></td>
+</tr>
+</tbody>
+</table>
+<p>Restart Visual Studio Code after adding it. Opening a <code>.tl</code> file should then select the <strong>tulam</strong> language mode. A symlink is convenient for compiler contributors because grammar updates in the checkout become visible after an editor restart.</p>
+<p>Editors that accept TextMate grammars can use the JSON grammar directly. The <a href="https://aantich.github.io/tulam/">tulam website</a> also offers the synchronized grammar as a download. Installation details vary by editor; the source grammar above is authoritative.</p>
+<p>Syntax highlighting is deliberately not a parser. A highlighted program can still be invalid, and a newly supported construct may compile before an old editor session reloads its grammar. <code>tulam check</code> is the authority.</p>
+<h2 id="optional-confirm-native-compilation">Optional: confirm native compilation</h2>
+<p>Create a temporary file named <code>install-check.tl</code> in the repository root:</p>
+<div class="sourceCode" id="cb13"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">main</span>() : <span class="dt">Int</span> <span class="op">=</span> <span class="dv">0</span>;</span></code></pre></div>
+<p>Then compile and run it:</p>
+<div class="sourceCode" id="cb14"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> exec tulam <span class="at">--</span> check install-check.tl</span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a><span class="ex">stack</span> exec tulam <span class="at">--</span> run install-check.tl</span></code></pre></div>
+<p>The first command exercises parsing, module loading, elaboration, and strict checking. The second additionally lowers the checked program through RuntimeCore and LLVM, invokes <code>clang++</code>, and runs the produced executable. An output line containing <code>0</code> is the expected result; the current native entry wrapper prints supported scalar return values.</p>
+<p>You may delete <code>install-check.tl</code> afterward. Chapter 3 replaces it with a program that prints a visible greeting.</p>
+<h2 id="troubleshooting-the-first-build">Troubleshooting the first build</h2>
+<h3 id="stack-is-not-found"><code>stack</code> is not found</h3>
+<p>Stack is either not installed or its executable directory is not on <code>PATH</code>. Open a new terminal after installation and repeat <code>stack --version</code>.</p>
+<h3 id="stack-cannot-download-a-compiler-or-packages">Stack cannot download a compiler or packages</h3>
+<p>The initial build requires network access to the configured package snapshot. Check proxy, certificate, and firewall settings, then rerun <code>stack build</code>.</p>
+<h3 id="clang-is-not-found"><code>clang++</code> is not found</h3>
+<p>Install an LLVM/Clang toolchain and confirm <code>clang++ --version</code>. tulam invokes that command by name for native linking.</p>
+<h3 id="native-linking-reports-unsupported-lto-options">Native linking reports unsupported LTO options</h3>
+<p>The current native provider asks Clang for link-time optimization. Ensure the selected Clang installation includes a compatible linker and LTO support.</p>
+<h3 id="the-compiler-cannot-find-its-standard-library-or-native-runtime">The compiler cannot find its standard library or native runtime</h3>
+<p>When using <code>stack exec</code>, run it against the tulam repository’s <code>stack.yaml</code> as shown above. The checkout supplies <code>lib/</code> and <code>runtime/LLVM/</code>, which are compiler resources rather than packages fetched by a tulam source project.</p>
+<h3 id="the-shell-starts-when-you-expected-a-build">The shell starts when you expected a build</h3>
+<p>Running <code>stack exec tulam</code> with no tulam command opens the front-end shell. Interactive expression execution is intentionally unavailable at present. Use <code>check</code>, <code>run</code>, or <code>build</code> for complete programs.</p>
+<h2 id="recap">Recap</h2>
+<p>At this point you should be able to:</p>
+<ul>
+<li>build the compiler with <code>stack build</code>;</li>
+<li>display its help with <code>stack exec tulam -- --help</code>;</li>
+<li>find both Stack and <code>clang++</code> on <code>PATH</code>;</li>
+<li>optionally run the compiler’s tests; and</li>
+<li>open <code>.tl</code> files with tulam syntax highlighting.</li>
+</ul>
+<p>Next: <a href="03-first-program.html">Your first program</a>.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <a class="previous" href="01-welcome.html"><span>Previous</span><strong>Welcome to tulam</strong></a>
+      <a class="next" href="03-first-program.html"><span>Next</span><strong>Your first program</strong></a>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

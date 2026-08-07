@@ -14,7 +14,7 @@ import           Control.Exception  (bracket)
 import           Control.Monad      (forM, forM_, unless, when)
 import           Data.Char          (isAlphaNum, isLower, isSpace, isUpper,
                                      toLower)
-import           Data.List          (dropWhileEnd, isPrefixOf, nub)
+import           Data.List          (dropWhileEnd, find, isPrefixOf, nub)
 import           Data.Maybe         (fromMaybe)
 import           System.Directory   (canonicalizePath, createDirectoryIfMissing,
                                      doesDirectoryExist, doesFileExist,
@@ -23,8 +23,9 @@ import           System.Directory   (canonicalizePath, createDirectoryIfMissing,
 import           System.Environment (getArgs)
 import           System.Exit        (ExitCode (..), exitFailure, exitSuccess)
 import           System.FilePath    ((</>), isAbsolute, makeRelative, normalise,
-                                     replaceExtension, takeBaseName,
-                                     takeDirectory)
+                                     dropDrive, joinPath, replaceExtension,
+                                     splitDirectories, takeBaseName,
+                                     takeDirectory, takeDrive, takeFileName)
 import           System.IO          (Handle, hClose, hPutStr, openTempFile,
                                      stderr)
 import           System.Process     (readProcessWithExitCode)
@@ -54,6 +55,11 @@ data Page = Page
   , pageTitle  :: String
   }
 
+data GuideEntry
+  = GuidePart String
+  | GuideChapter String FilePath
+  deriving (Show, Eq)
+
 main :: IO ()
 main = do
   args <- getArgs
@@ -74,6 +80,7 @@ main = do
   pages <- buildPages cwd siteDirectory options inputPaths
   when (length (nub (map pageOutput pages)) /= length pages) $
     die "two input documents resolve to the same output file"
+  guideEntries <- loadGuideEntries inputPaths
 
   let syntaxDefinition = repositoryRoot </> "tools" </> "md-to-html" </> "tulam.xml"
   syntaxExists <- doesFileExist syntaxDefinition
@@ -81,11 +88,13 @@ main = do
     die $ "Tulam syntax definition not found: " ++ syntaxDefinition
 
   createDirectoryIfMissing True siteDirectory
-  withTemporaryFile "tulam-doc-template.html" pageTemplate $ \templatePath ->
-    forM_ (zip [0 :: Int ..] pages) $ \(index, page) -> do
-      let previousPage = if index > 0 then Just (pages !! (index - 1)) else Nothing
-          nextPage = if index + 1 < length pages then Just (pages !! (index + 1)) else Nothing
-          filterSource = linkFilter repositoryRoot options page pages
+  forM_ (zip [0 :: Int ..] pages) $ \(index, page) -> do
+    let previousPage = if index > 0 then Just (pages !! (index - 1)) else Nothing
+        nextPage = if index + 1 < length pages then Just (pages !! (index + 1)) else Nothing
+        filterSource = linkFilter repositoryRoot options page pages
+        guideNavigation = renderGuideNavigation guideEntries pages page
+    withTemporaryFile "tulam-doc-template.html"
+        (pageTemplate guideNavigation) $ \templatePath ->
       withTemporaryFile "tulam-doc-links.lua" filterSource $ \filterPath ->
         renderPage pandoc repositoryRoot siteDirectory syntaxDefinition
           templatePath filterPath options page previousPage nextPage
@@ -191,6 +200,94 @@ readDocumentTitle path = do
       Just title | not (all isSpace title) -> Just (trim title)
       _ -> firstHeading rest
 
+loadGuideEntries :: [FilePath] -> IO [GuideEntry]
+loadGuideEntries inputs = case find ((== "SUMMARY.md") . takeFileName) inputs of
+  Nothing -> pure []
+  Just summary -> parseGuideEntries . lines <$> readFile summary
+
+parseGuideEntries :: [String] -> [GuideEntry]
+parseGuideEntries = go False
+  where
+    go _ [] = []
+    go inSection (line : rest)
+      | "## Part " `isPrefixOf` line =
+          GuidePart (drop 3 line) : go True rest
+      | line == "## Appendices" =
+          GuidePart "Appendices" : go True rest
+      | "## " `isPrefixOf` line = go False rest
+      | inSection
+      , Just chapter <- parseGuideChapter line = chapter : go True rest
+      | otherwise = go inSection rest
+
+parseGuideChapter :: String -> Maybe GuideEntry
+parseGuideChapter line = do
+  heading <- stripPrefix "### " line
+  case break (== '[') heading of
+    (prefix, '[' : linked) -> do
+      let (label, afterLabel) = break (== ']') linked
+      targetStart <- stripPrefix "](" afterLabel
+      let (target, _) = break (== ')') targetStart
+      if null target
+        then Nothing
+        else Just $ GuideChapter (trim (prefix ++ label)) target
+    _ -> case break (== '`') heading of
+      (title, '`' : targetStart) ->
+        let target = takeWhile (/= '`') targetStart
+            cleanTitle = trim $ dropWhileEnd
+              (\character -> isSpace character || character == '—') title
+        in if null target
+          then Nothing
+          else Just $ GuideChapter cleanTitle target
+      _ -> Nothing
+renderGuideNavigation :: [GuideEntry] -> [Page] -> Page -> String
+renderGuideNavigation [] _ _ = ""
+renderGuideNavigation entries pages current = unlines $
+  [ "<div class=\"docs-sidebar-title\">Guide contents</div>"
+  , "<nav class=\"docs-guide-nav\" aria-label=\"Guide contents\">"
+  , renderContentsLink
+  ]
+  ++ concatMap renderEntry entries
+  ++ ["</nav>"]
+  where
+    summaryPage = find ((== "SUMMARY.md") . takeFileName . pageSource) pages
+    currentFile = takeFileName (pageSource current)
+    renderContentsLink = case summaryPage of
+      Nothing -> ""
+      Just page -> renderAvailableLink
+        (currentFile == "SUMMARY.md") "Guide overview" page
+
+    renderEntry (GuidePart title) =
+      ["<div class=\"docs-guide-part\">" ++ escapeHtml title ++ "</div>"]
+    renderEntry (GuideChapter title sourceFile) =
+      ["<div class=\"docs-guide-chapter"
+        ++ (if isCurrent then " current\">" else "\">")
+        ++ (case availablePage of
+          Just page -> renderAvailableLink isCurrent title page
+          Nothing -> "<span class=\"planned\">" ++ escapeHtml title ++ "</span>")
+        ++ (if isCurrent && currentFile /= "SUMMARY.md"
+          then "<div class=\"docs-current-page-toc\">$toc$</div>"
+          else "")
+        ++ "</div>"]
+      where
+        availablePage = find ((== sourceFile) . takeFileName . pageSource) pages
+        isCurrent = currentFile == sourceFile
+
+    renderAvailableLink active title page =
+      "<a" ++ (if active then " aria-current=\"page\"" else "")
+      ++ " href=\"" ++ escapeHtml (urlPath (makeRelativePath
+          (takeDirectory (pageOutput current)) (pageOutput page))) ++ "\">"
+      ++ escapeHtml title ++ "</a>"
+
+escapeHtml :: String -> String
+escapeHtml = concatMap escape
+  where
+    escape '&' = "&amp;"
+    escape '<' = "&lt;"
+    escape '>' = "&gt;"
+    escape '"' = "&quot;"
+    escape '\'' = "&#39;"
+    escape character = [character]
+
 renderPage
   :: FilePath
   -> FilePath
@@ -211,9 +308,9 @@ renderPage pandoc repositoryRoot siteDirectory syntaxDefinition templatePath
   createDirectoryIfMissing True (takeDirectory currentOutput)
 
   let relativeAsset asset = urlPath $
-        makeRelative (takeDirectory currentOutput) (siteDirectory </> asset)
+        makeRelativePath (takeDirectory currentOutput) (siteDirectory </> asset)
       relativePage page = urlPath $
-        makeRelative (takeDirectory currentOutput) (pageOutput page)
+        makeRelativePath (takeDirectory currentOutput) (pageOutput page)
       sourceUrl = optSourceUrlPrefix options
         ++ urlPath (makeRelative repositoryRoot currentSource)
       metadata =
@@ -317,8 +414,8 @@ linkFilter repositoryRoot options currentPage pages = unlines $
             makeRelative currentOutputDirectory (pageOutput page)
       in "  [" ++ luaString sourceLink ++ "] = " ++ luaString outputLink ++ ","
 
-pageTemplate :: String
-pageTemplate = unlines
+pageTemplate :: String -> String
+pageTemplate guideNavigation = unlines $
   [ "<!DOCTYPE html>"
   , "<html lang=\"en\">"
   , "<head>"
@@ -351,11 +448,10 @@ pageTemplate = unlines
   , "<button class=\"docs-toc-toggle\" type=\"button\" aria-expanded=\"false\" aria-controls=\"docs-sidebar\">Contents</button>"
   , "<div class=\"docs-shell\">"
   , "  <aside class=\"docs-sidebar\" id=\"docs-sidebar\">"
-  , "    <div class=\"docs-sidebar-title\">On this page</div>"
-  , "$if(toc)$"
-  , "$toc$"
-  , "$endif$"
-  , "  </aside>"
+  ]
+  ++ sidebarContents
+  ++
+  [ "  </aside>"
   , "  <main class=\"docs-main\" id=\"main-content\">"
   , "    <div class=\"docs-source-note\">Authoritative source: <a href=\"$source-url$\">$document-title$</a></div>"
   , "$body$"
@@ -411,6 +507,15 @@ pageTemplate = unlines
   , "</body>"
   , "</html>"
   ]
+  where
+    sidebarContents
+      | null guideNavigation =
+          [ "    <div class=\"docs-sidebar-title\">On this page</div>"
+          , "$if(toc)$"
+          , "$toc$"
+          , "$endif$"
+          ]
+      | otherwise = lines guideNavigation
 
 findRepositoryRoot :: FilePath -> IO FilePath
 findRepositoryRoot start = do
@@ -439,6 +544,26 @@ resolvePath :: FilePath -> FilePath -> FilePath
 resolvePath base path
   | isAbsolute path = normalise path
   | otherwise = normalise (base </> path)
+
+-- System.FilePath.makeRelative leaves an absolute target unchanged when it is
+-- outside the base directory. Website pages in subdirectories need ordinary
+-- parent segments instead (for example ../style.css).
+makeRelativePath :: FilePath -> FilePath -> FilePath
+makeRelativePath base target
+  | takeDrive normalizedBase /= takeDrive normalizedTarget = normalizedTarget
+  | otherwise =
+      let (baseRest, targetRest) = dropCommon
+            (splitDirectories (dropDrive normalizedBase))
+            (splitDirectories (dropDrive normalizedTarget))
+          parts = replicate (length baseRest) ".." ++ targetRest
+      in if null parts then "." else joinPath parts
+  where
+    normalizedBase = normalise base
+    normalizedTarget = normalise target
+
+    dropCommon (left : lefts) (right : rights)
+      | left == right = dropCommon lefts rights
+    dropCommon left right = (left, right)
 
 requireExecutable :: String -> IO FilePath
 requireExecutable name = do

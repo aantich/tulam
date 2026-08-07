@@ -12,6 +12,7 @@ module ElabToCLM
   , emptyLoweringProviders
   , ElabCLMResult(..)
   , LoweredCall(..)
+  , ProviderDecision(..)
   , StageRLoweringProblem(..)
   , lowerElabLambda
   , lowerElabLambdaWithHandlers
@@ -71,25 +72,38 @@ data LoweringProviders = LoweringProviders
   { loweringProviderInstances :: HashMap Name Lambda
   , loweringProviderHandlers :: HashMap Name Lambda
   , loweringProviderExterns :: Set Name
+  , loweringCanonicalStageR :: HashMap Name ElabLambda
   }
 
 emptyLoweringProviders :: LoweringProviders
-emptyLoweringProviders = LoweringProviders Map.empty Map.empty Set.empty
+emptyLoweringProviders = LoweringProviders Map.empty Map.empty Set.empty Map.empty
 
 data DirectCanonicalTarget
   = DirectCanonicalProvider Name Lambda [CLMExpr]
   | DirectCanonicalExpression CLMExpr
 
+-- | Bounded explanation of a canonical-provider decision. Native trace mode
+-- reports these summaries per lowered artifact function, which makes evidence
+-- retention and target devirtualization observable without dumping whole IR.
+data ProviderDecision = ProviderDecision
+  { providerDecisionCaller :: Name
+  , providerDecisionCanonical :: Name
+  , providerDecisionOutcome :: String
+  , providerDecisionTarget :: String
+  } deriving (Show, Eq)
+
 data ElabCLMResult = ElabCLMResult
   { elabCLMLambda :: CLMLam
   , elabCLMCalls :: [LoweredCall]
   , elabCLMProblems :: [StageRLoweringProblem]
+  , elabCLMProviderDecisions :: [ProviderDecision]
   } deriving (Show, Eq)
 
 data LowerState = LowerState
   { lowerCalls :: [LoweredCall]
   , lowerProblems :: [StageRLoweringProblem]
   , lowerHandlerScopes :: Int
+  , lowerProviderDecisions :: [ProviderDecision]
   }
 
 data LowerContext = LowerContext
@@ -97,6 +111,7 @@ data LowerContext = LowerContext
   , lowerTargetInstances :: HashMap Name Lambda
   , lowerHandlerOps :: HashMap Name Lambda
   , lowerTargetExterns :: Set Name
+  , lowerCanonicalStageRMap :: HashMap Name ElabLambda
   , lowerBinderTypes :: HashMap Name Expr
   , lowerCurrentName :: Name
   }
@@ -104,7 +119,7 @@ data LowerContext = LowerContext
 type LowerM = State LowerState
 
 emptyLowerState :: LowerState
-emptyLowerState = LowerState [] [] 0
+emptyLowerState = LowerState [] [] 0 []
 
 lowerElabLambda :: Environment -> LoweringProviders -> ElabLambda
                 -> ElabCLMResult
@@ -136,6 +151,7 @@ lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam =
         (loweringProviderInstances providers)
         (loweringProviderHandlers providers)
         (loweringProviderExterns providers)
+        (loweringCanonicalStageR providers)
         binderTypes (elabLamName lam)
       scope = Set.fromList (Prelude.map elabBinderName binders)
       vars = Prelude.map (binderToCLMVar env) binders
@@ -158,6 +174,7 @@ lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam =
   in ElabCLMResult lowered
        (Prelude.reverse (lowerCalls finalState))
        (Prelude.reverse (lowerProblems finalState))
+       (Prelude.reverse (lowerProviderDecisions finalState))
 
 syntheticHandlerRef :: Name -> ElabRef
 syntheticHandlerRef handlerName =
@@ -1211,11 +1228,26 @@ canonicalTargetProvider
 canonicalTargetProvider context providerKey canonical expression = do
   (_method, typeNames, keyTag) <- parseInstanceKey providerKey
   (calledMethod, arguments) <- providerCall expression
-  let requirementTag = case [tag | NamedRef _ tag <- lamRequires canonical] of
-        tag:_ -> Just tag
-        [] -> keyTag
-      targetKey = mkInstanceKey calledMethod typeNames requirementTag
-  provider <- Map.lookup targetKey (lowerTargetInstances context)
+  let (targetMethod, targetTypes, delegatedTag) =
+        case parseInstanceKey calledMethod of
+          Just (methodName, delegatedTypes, methodTag) ->
+            ( methodName
+            , if Prelude.null delegatedTypes then typeNames else delegatedTypes
+            , methodTag
+            )
+          Nothing -> (calledMethod, typeNames, Nothing)
+      candidateTags = nub
+        (canonicalEvidenceTags context providerKey canonical
+          ++ [delegatedTag, keyTag, Nothing])
+      candidates =
+        [ (targetKey, provider)
+        | requirementTag <- candidateTags
+        , let targetKey = mkInstanceKey targetMethod targetTypes requirementTag
+        , Just provider <- [Map.lookup targetKey (lowerTargetInstances context)]
+        ]
+  (targetKey, provider) <- case candidates of
+    candidate:_ -> Just candidate
+    [] -> Nothing
   pure (targetKey, provider, arguments)
   where
     -- Checked Stage-R makes a `requires` call explicit as a projection from
@@ -1240,6 +1272,17 @@ canonicalTargetProvider context providerKey canonical expression = do
       CLMTYPED inner _ -> providerHead inner
       _ -> Nothing
 
+canonicalEvidenceTags :: LowerContext -> Name -> Lambda -> [Maybe Name]
+canonicalEvidenceTags context providerKey canonical = stageRTags ++ surfaceTags
+  where
+    stageRTags = case Map.lookup providerKey (lowerCanonicalStageRMap context) of
+      Nothing -> []
+      Just stageRLambda ->
+        [ oblTag (elabEvidenceObligation evidence)
+        | evidence <- elabLamEvidence stageRLambda
+        ]
+    surfaceTags = [Just tag | NamedRef _ tag <- lamRequires canonical]
+
 -- A canonical declaration's evidence argument has no runtime slot in its
 -- selected target refinement. Erase it only while discovering the target
 -- operation; the requirement tag still selects the exact provider below.
@@ -1255,7 +1298,9 @@ directCanonicalTarget context providerKey canonical arguments
   -- instances (for example Convertible(Nat, Int)) must retain their recursive
   -- call to the artifact function; attempting to inline them here expands the
   -- provider without a fixed point and exhausts memory.
-  | providerKey == lowerCurrentName context = pure Nothing
+  | providerKey == lowerCurrentName context = do
+      recordProviderDecision context providerKey "recursive-retained" providerKey
+      pure Nothing
   | otherwise = do
       let specialized = prepareProviderLambda context canonical
           providerShapeLambda = specialized { lamRequires = [] }
@@ -1270,19 +1315,95 @@ directCanonicalTarget context providerKey canonical arguments
       canonicalLambda <- lowerProviderLambda context providerKey
         providerShapeLambda
       let applied = applyCLMLam canonicalLambda valueArguments
-      pure $ case canonicalTargetProvider context providerKey canonical applied of
-        Just (targetKey, targetProvider, targetArguments) -> Just
-          (DirectCanonicalProvider targetKey targetProvider targetArguments)
-        Nothing
-          | selectedExternCall context applied ->
-              Just (DirectCanonicalExpression applied)
-          | otherwise -> Nothing
+      case canonicalTargetProvider context providerKey canonical applied of
+        Just (targetKey, targetProvider, targetArguments) -> do
+          recordProviderDecision context providerKey "direct-provider" targetKey
+          pure $ Just
+            (DirectCanonicalProvider targetKey targetProvider targetArguments)
+        Nothing -> case selectedExternCall context applied of
+          Just externName -> do
+            recordProviderDecision context providerKey "direct-extern" externName
+            pure (Just (DirectCanonicalExpression applied))
+          Nothing
+            | primitiveTerminal applied -> do
+                recordProviderDecision context providerKey
+                  "intrinsic-terminal" "primitive"
+                pure Nothing
+            | otherwise -> do
+                recordProviderDecision context providerKey "evidence-retained"
+                  (providerExpressionHead applied ++ "|tags="
+                    ++ show (canonicalEvidenceTags context providerKey canonical))
+                pure Nothing
 
-selectedExternCall :: LowerContext -> CLMExpr -> Bool
+recordProviderDecision :: LowerContext -> Name -> String -> String -> LowerM ()
+recordProviderDecision context canonical outcome target = modify $ \state -> state
+  { lowerProviderDecisions = ProviderDecision
+      { providerDecisionCaller = lowerCurrentName context
+      , providerDecisionCanonical = canonical
+      , providerDecisionOutcome = outcome
+      , providerDecisionTarget = target
+      }
+      : lowerProviderDecisions state
+  }
+
+selectedExternCall :: LowerContext -> CLMExpr -> Maybe Name
 selectedExternCall context expression = case expression of
-  CLMAPP (CLMID externName) _ -> Set.member externName (lowerTargetExterns context)
+  CLMAPP (CLMID externName) _
+    | Set.member externName (lowerTargetExterns context) -> Just externName
   CLMTYPED inner _ -> selectedExternCall context inner
+  _ -> Nothing
+
+primitiveTerminal :: CLMExpr -> Bool
+primitiveTerminal expression = case expression of
+  CLMPRIMCALL -> True
+  CLMAPP function _ -> primitiveTerminal function
+  CLMPAP function _ -> primitiveTerminal function
+  CLMIAP function _ -> primitiveTerminal function
+  CLMTYPED inner _ -> primitiveTerminal inner
   _ -> False
+
+providerExpressionHead :: CLMExpr -> String
+providerExpressionHead expression = case expression of
+  CLMAPP headExpr _ -> headName headExpr
+  CLMPAP headExpr _ -> headName headExpr
+  CLMIAP headExpr _ -> headName headExpr
+  CLMTYPED inner _ -> providerExpressionHead inner
+  _ -> clmNodeName expression
+  where
+    headName (CLMID name) = name
+    headName (CLMFieldAccess (name, index) _) = name ++ "@field" ++ show index
+    headName (CLMTYPED inner _) = headName inner
+    headName other = clmNodeName other
+
+    clmNodeName candidate = case candidate of
+      CLMID _ -> "id"
+      CLMLAM _ -> "lambda"
+      CLMBIND _ _ -> "bind"
+      CLMAPP _ _ -> "app"
+      CLMPAP _ _ -> "pap"
+      CLMIAP _ _ -> "iap"
+      CLMCON _ _ -> "constructor"
+      CLMTUPLE _ -> "tuple"
+      CLMFieldAccess _ _ -> "field"
+      CLMCASE _ _ -> "case"
+      CLMPROG _ -> "program"
+      CLMTYPED _ _ -> "typed"
+      CLMARRAY _ -> "array"
+      CLMMCALL _ _ _ -> "method"
+      CLMSCALL _ _ _ -> "super"
+      CLMNEW _ _ -> "new"
+      CLMEFFECT _ _ -> "effect"
+      CLMREQUEST _ _ _ -> "request"
+      CLMRESUME _ -> "resume"
+      CLMHANDLE _ _ -> "handle"
+      CLMENSURE _ _ -> "ensure"
+      CLMLIT _ -> "literal"
+      CLMPRIMCALL -> "primitive"
+      CLMERR _ _ -> "error"
+      CLMEMPTY -> "empty"
+      CLMU _ -> "universe"
+      CLMREF _ -> "reference"
+      CLMMUTARRAY _ -> "mutable-array"
 
 inheritHandlerSignature :: LowerContext -> Expr -> Lambda -> Lambda
 inheritHandlerSignature context actualEffect implementation =

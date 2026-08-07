@@ -168,6 +168,14 @@ The backend emitter never consumes a target-block Surface body directly.
 Provider extern-ABI signature validation is a target-planning responsibility and
 its current native limitations are tracked only in `ImplementationPlan.md`.
 
+Runtime-core construction receives one immutable selected-provider capability
+set. Canonical wrappers are devirtualized from their checked Stage-R evidence
+identities: delegated instance keys are parsed as identities, not treated as
+new method names, and the selected target provider itself crosses Stage-R before
+contributing executable code. Trace telemetry records each bounded selection
+decision. Retaining evidence is an explicit observed decision, never a silent
+fallback caused by losing the provider tag or duplicating an encoded key.
+
 ## 5. Reachability, Monomorphization, and Specialization
 
 Reachability starts from exported/entry declarations, target runtime roots,

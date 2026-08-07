@@ -70,6 +70,83 @@
   text-decoration: none;
 }
 
+.docs-guide-nav > a {
+  margin-bottom: 0.75rem;
+  color: var(--text);
+  font-weight: 600;
+}
+
+.docs-guide-nav {
+  position: static;
+  inset: auto;
+  z-index: auto;
+  display: block;
+  padding: 0;
+  background: transparent;
+  border: 0;
+}
+
+.docs-guide-part {
+  margin: 1rem 0 0.32rem;
+  color: var(--white);
+  font-size: 0.72rem;
+  font-weight: 700;
+  line-height: 1.35;
+  letter-spacing: 0.025em;
+}
+
+.docs-guide-chapter {
+  margin-left: 0.35rem;
+  padding-left: 0.55rem;
+  border-left: 1px solid transparent;
+}
+
+.docs-guide-chapter > a,
+.docs-guide-chapter > .planned {
+  display: block;
+  padding: 0.2rem 0;
+  font-size: 0.78rem;
+  line-height: 1.32;
+}
+
+.docs-guide-chapter > .planned {
+  color: #656573;
+}
+
+.docs-guide-chapter.current {
+  border-left-color: var(--accent2);
+  background: linear-gradient(90deg, rgba(86, 182, 194, 0.08), transparent);
+}
+
+.docs-guide-chapter.current > a {
+  color: var(--white);
+  font-weight: 700;
+}
+
+.docs-current-page-toc > ul {
+  margin: 0.2rem 0 0.55rem;
+  padding: 0;
+}
+
+.docs-current-page-toc > ul > li > a {
+  display: none;
+}
+
+.docs-current-page-toc > ul > li > ul {
+  margin: 0;
+  padding: 0 0 0.15rem 0.65rem;
+  border-left-color: rgba(86, 182, 194, 0.28);
+}
+
+.docs-current-page-toc a {
+  padding: 0.18rem 0;
+  font-size: 0.74rem;
+}
+
+.docs-current-page-toc ul ul ul {
+  margin-bottom: 0.3rem;
+}
+
 .docs-toc-toggle {
   display: none;
 }
@@ -339,7 +416,7 @@
     z-index: 90;
     display: none;
     max-height: none;
-    padding: 4rem 1.5rem 2rem;
+    padding: 7rem 1.5rem 2rem;
     background: rgba(10, 10, 15, 0.98);
   }
 

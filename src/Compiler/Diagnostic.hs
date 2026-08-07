@@ -438,8 +438,11 @@ jsonEscape = concatMap escape
     escape '\n' = "\\n"
     escape '\r' = "\\r"
     escape '\t' = "\\t"
-    escape c | ord c < 0x20 = "\\u" ++ pad 4 (showHex (ord c) "")
+    escape c | ord c < 0x20 = "\\u" ++ zeroPad 4 (showHex (ord c) "")
              | otherwise = [c]
+
+    zeroPad width value =
+      replicate (max 0 (width - length value)) '0' ++ value
 
 eventKindName :: EventKind -> String
 eventKindName event = case drop 5 (show event) of

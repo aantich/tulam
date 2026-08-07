@@ -1,0 +1,64 @@
+# The standard library's abstraction vocabulary
+
+The standard library is organized in layers so pure data and algebraic
+contracts do not depend on effects or a particular backend.
+
+## Core layers
+
+- `Prelude` declares primitive machine types.
+- `Core` provides `Bool`, `Unit`, `Nat`, `Maybe`, `Either`, `List`, tuples and
+  common combinators.
+- `Algebra` defines numeric, equality, ordering, display, bounded, enumeration,
+  hashing, lattice, and string-related algebras.
+- `Morphism` defines relationships such as conversions, embeddings, and
+  isomorphisms.
+- `Instances` supplies the standard evidence implementations.
+
+`Base` is the umbrella module loaded by compiler commands and re-exports the
+supported library surface.
+
+## Categorical vocabulary
+
+`Categorical` defines ordinary library structures such as `Category`, `Arrow`,
+`Functor`, `Applicative`, and `Monad`, with representative instances.
+
+These are not declaration keywords. The language keywords are `structure`,
+`algebra`/`trait`, and `morphism`/`bridge`; categorical names are APIs built with
+them.
+
+## Collections
+
+`Collection` provides abstractions including folding, sizing, searching,
+filtering, building, indexing, traversal, sorting, zipping, and slicing. Write
+constraints for the operation a function needs rather than requiring a concrete
+container unnecessarily.
+
+## Effects and mutable facilities
+
+`Effect` declares console, file, exception, state, and sequencing contracts plus
+standard handlers. `Mutable` supplies explicit references and mutable arrays.
+Effects remain visible in function types.
+
+## Representation, strings, SIMD, and mathematics
+
+`Repr` contains representation mappings; string modules distinguish primitive
+and UTF-8-oriented abstractions; `SIMD` defines vector and lane facilities.
+Mathematical modules cover numeric, linear algebra, statistics, transforms,
+optimization, and random APIs as their implementations mature.
+
+## Backend layer
+
+`Backend.LLVM.Native` supplies current native intrinsics and handlers. Programs
+should depend on portable contracts where possible and leave provider selection
+to target refinement.
+
+## Navigating the library
+
+Start from the desired operation, find its structure and constraints, then
+inspect available instances. Avoid importing a large module solely to obtain an
+unrelated accidental name. Appendix D gives a compact module map; the generated
+Standard Library reference lists current declarations.
+
+The library evolves, so [StandardLibrary.md](../StandardLibrary.md) describes
+current APIs while the Language Reference remains the authority for syntax.
+

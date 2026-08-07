@@ -205,6 +205,12 @@ required = {
 }
 assert required <= finished.keys(), required - finished.keys()
 assert all(finished[name].get("durationSeconds") is not None for name in required)
+runtime_functions = [
+    value for value in values
+    if value.get("kind") == "event" and value.get("name") == "runtime-function"
+]
+assert runtime_functions
+assert any("providerDecisions" in value.get("fields", {}) for value in runtime_functions)
 assert not any(value.get("code") == "TLC-DEBUG-0001" for value in values)
 PY
 then pass "native trace covers forced canonical pass boundaries without IR dumps"; else fail "native trace covers forced canonical pass boundaries without IR dumps"; fi

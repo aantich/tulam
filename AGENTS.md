@@ -57,6 +57,62 @@ language reference. After changing it, run `npm run sync-pages-download` from
 `editors/vscode-tulam/` and verify with `npm run check-pages-download`. The
 generated Pages download lives at `docs/downloads/tulam.tmLanguage.json`.
 
+### Markdown-to-HTML documentation workflow
+
+Markdown is the authoritative source for long-form documentation. In
+particular, `doc/LanguageReference.md` owns the language reference and the
+multi-chapter user guide belongs under `doc/guide/`. Website HTML is a
+generated artifact: never edit `docs/language-reference.html` or generated
+`docs/guide/*.html` pages by hand. Change the Markdown, renderer, or shared
+styles and regenerate the HTML in the same change.
+
+The standalone renderer is `tools/md-to-html.hs`; its complete usage notes are
+in `tools/md-to-html/README.md`. It requires `runghc` and Pandoc but does not
+depend on the tulam compiler package. Render the language reference with:
+
+```bash
+./tools/md-to-html.hs \
+  --output docs/language-reference.html \
+  doc/LanguageReference.md
+```
+
+Render an ordered guide with:
+
+```bash
+./tools/md-to-html.hs \
+  --output-dir docs/guide \
+  doc/guide/SUMMARY.md \
+  doc/guide/01-welcome.md \
+  doc/guide/02-installing.md \
+  doc/guide/03-first-program.md \
+  doc/guide/04-commands.md \
+  doc/guide/05-language-tour.md
+```
+
+Input order controls previous/next navigation. Links between inputs rendered in
+one invocation become `.html` links; other repository links point to their
+authoritative GitHub sources. When `SUMMARY.md` is included, it also supplies
+the full guide sidebar: rendered chapters link locally, planned chapters remain
+visible, and the current chapter expands its page headings.
+`tools/md-to-html/tulam.xml` is a rendering-only Pandoc syntax definition
+derived from the language reference, not a language authority.
+`docs/style.css` and `docs/document.css` own website presentation.
+
+After renderer or documentation changes, compile-check the script, regenerate
+the relevant pages, and verify the result:
+
+```bash
+ghc -fno-code -Wall tools/md-to-html.hs
+./tools/md-to-html.hs --output docs/language-reference.html doc/LanguageReference.md
+git diff --check
+```
+
+For layout or highlighting changes, serve `docs/` locally and visually inspect
+the generated page at desktop and mobile widths. Check the sticky/mobile table
+of contents, code highlighting, copy controls, local links, horizontal overflow,
+and browser console errors. Generated output must be deterministic across
+identical invocations.
+
 ## Build & Run
 
 ```bash
