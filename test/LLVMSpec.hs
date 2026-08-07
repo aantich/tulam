@@ -21,6 +21,12 @@ import Backends.LLVM.CLMToLIR (lowerFunction, LowerError(..), sanitizeName,
 import State (CurrentFlags(fpContractMode), FPContractMode(..), defaultFlags,
               fpContractModeName, parseFPContractMode)
 
+testIntegerExterns :: ExternMap
+testIntegerExterns = Map.fromList
+  [ ("__add_i64", ExternInfo [LTInt64, LTInt64] LTInt64 (EKInline "add"))
+  , ("__mul_i64", ExternInfo [LTInt64, LTInt64] LTInt64 (EKInline "mul"))
+  ]
+
 -- | All LLVM backend tests.
 llvmTests :: Spec
 llvmTests = describe "LLVM Backend (Phase A.1)" $ do
@@ -148,10 +154,10 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
     it "lowers simple arithmetic CLM to working native code" $ do
       -- Build a CLM function: double(n) = n + n
       let doubleLam = CLMLam [("n", CLMEMPTY)] $
-            CLMAPP (CLMID "add\0Int") [CLMID "n", CLMID "n"]
+            CLMAPP (CLMID "__add_i64") [CLMID "n", CLMID "n"]
           funcMap = Map.fromList
             [("double", ("tulam_double", [LTInt64], LTInt64))]
-      result <- lowerFunction "double" doubleLam funcMap Map.empty HSet.empty Map.empty
+      result <- lowerFunction "double" doubleLam funcMap testIntegerExterns HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Lower failed: " ++ show err
         Right (funcs, globals) -> do
@@ -171,7 +177,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
 
     it "dispatches a named modifyRef updater without a runtime symbol" $ do
       let tripleLam = CLMLam [("x", CLMID "Int")] $
-            CLMAPP (CLMID "mul\0Int") [CLMID "x", CLMLIT (LInt 3)]
+            CLMAPP (CLMID "__mul_i64") [CLMID "x", CLMLIT (LInt 3)]
           updateRefLam = CLMLam [] $
             CLMPROG
               [ CLMBIND "r" (CLMAPP (CLMID "__newref") [CLMLIT (LInt 5)])
@@ -183,7 +189,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
             , ("updateRef", ("tulam_updateRef", [], LTInt64))
             ]
       Right (tripleFuncs, tripleGlobals) <-
-        lowerFunction "triple" tripleLam funcMap Map.empty HSet.empty Map.empty
+        lowerFunction "triple" tripleLam funcMap testIntegerExterns HSet.empty Map.empty
       result <- lowerFunction "updateRef" updateRefLam funcMap Map.empty
         HSet.empty Map.empty
       case result of
@@ -219,10 +225,10 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           -- For recursive fib, let's test with the simpler CLMLam approach
           -- that generates straight-line code (no branching needed in CLM)
           addLam = CLMLam [("a", CLMEMPTY), ("b", CLMEMPTY)] $
-            CLMAPP (CLMID "add\0Int") [CLMID "a", CLMID "b"]
+            CLMAPP (CLMID "__add_i64") [CLMID "a", CLMID "b"]
           funcMap = Map.fromList
             [("myAdd", ("tulam_myAdd", [LTInt64, LTInt64], LTInt64))]
-      result <- lowerFunction "myAdd" addLam funcMap Map.empty HSet.empty Map.empty
+      result <- lowerFunction "myAdd" addLam funcMap testIntegerExterns HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Lower failed: " ++ show err
         Right (funcs, globals) -> do
@@ -369,17 +375,37 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       result `shouldBe` Left (LowerError
         "tuple arity 256 exceeds the current LLVM object-layout limit of 255 fields")
 
+    it "rejects a function without a checked runtime signature" $ do
+      result <- lowerFunction "missing" (CLMLam [] (CLMLIT (LInt 0)))
+        Map.empty Map.empty HSet.empty Map.empty
+      result `shouldBe` Left (LowerError
+        "missing checked runtime signature for function 'missing'")
+
+    it "rejects direct calls absent from the core and target provider" $ do
+      let badLam = CLMLam [] (CLMAPP (CLMID "undeclared") [])
+          funcMap = Map.singleton "bad" ("tulam_bad", [], LTInt64)
+      result <- lowerFunction "bad" badLam funcMap Map.empty HSet.empty Map.empty
+      result `shouldBe` Left (LowerError
+        "unknown direct callee 'undeclared' reached native LIR lowering")
+
+    it "rejects unresolved global values instead of guessing a pointer ABI" $ do
+      let badLam = CLMLam [] (CLMID "undeclared")
+          funcMap = Map.singleton "bad" ("tulam_bad", [], LTPtr)
+      result <- lowerFunction "bad" badLam funcMap Map.empty HSet.empty Map.empty
+      result `shouldBe` Left (LowerError
+        "unknown value reference 'undeclared' reached native LIR lowering")
+
     it "does not emit null as an integer guarded-case result" $ do
       let pointSumLam = CLMLam [("p", CLMEMPTY)] $
             CLMCASE
               [CLMCheckTag (ConsTag "Point" 0) (CLMID "p")]
-              (CLMAPP (CLMID "add\0Int")
+              (CLMAPP (CLMID "__add_i64")
                 [ CLMFieldAccess ("x", 0) (CLMID "p")
                 , CLMFieldAccess ("y", 1) (CLMID "p")
                 ])
           funcMap = Map.fromList
             [("pointSum", ("tulam_pointSum", [LTPtr], LTInt64))]
-      result <- lowerFunction "pointSum" pointSumLam funcMap Map.empty HSet.empty Map.empty
+      result <- lowerFunction "pointSum" pointSumLam funcMap testIntegerExterns HSet.empty Map.empty
       case result of
         Left err -> expectationFailure $ "Guarded-case lower failed: " ++ show err
         Right (funcs, globals) -> do
@@ -418,6 +444,20 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
               ir = emitModule lmod
           out <- compileAndRun ir
           out `shouldBe` Right "42\n"
+
+    it "wraps a declarative inline extern used as a first-class value" $ do
+      let valueLam = CLMLam [] (CLMID "__eq_i64")
+          funcMap = Map.fromList
+            [("value", ("tulam_value", [], LTPtr))]
+          extMap = Map.fromList
+            [("__eq_i64", ExternInfo [LTInt64, LTInt64] LTBool
+                (EKInline "icmp eq"))]
+      result <- lowerFunction "value" valueLam funcMap extMap HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "Lower failed: " ++ show err
+        Right (funcs, _) -> do
+          length funcs `shouldSatisfy` (> 1)
+          show funcs `shouldContain` "LICmpEq"
 
     it "lowers extern-driven LLVM intrinsic via ExternMap" $ do
       -- Build CLM: negf(x) = __neg_f64(x) — tests inline "fneg"

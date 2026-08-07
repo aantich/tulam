@@ -30,7 +30,7 @@
 - **Timing**: Tuesday–Thursday, 9–11am EST (peak engagement window)
 - **Tips**:
   - First comment should be a detailed "what and why" from the author
-  - Mention what's working now (interpreter, native backend, 1050+ tests) and what's coming (JS/.NET targets)
+  - Mention what's working now (canonical compiler pipeline, native provider, conformance suite) and what's coming (JS/.NET providers and a rebuilt interactive shell)
   - Be honest about current status — HN respects that
   - Respond to every comment in the first 2 hours — this keeps the post alive
   - Avoid superlatives in the title; let the numbers speak
@@ -189,7 +189,7 @@
 ## Tier 6 — Multimedia (Month 1-2)
 
 ### YouTube
-- **Video 1**: "tulam in 10 minutes" — REPL demo, type system showcase, benchmark results
+- **Video 1**: "tulam in 10 minutes" — native compiler demo, type system showcase, benchmark results
 - **Video 2**: "Building a compiler that beats C++" — deeper technical walkthrough
 - **Video 3**: "Dependent types for working programmers" — tutorial angle
 - PL YouTube is underserved — good videos get shared widely
@@ -262,6 +262,6 @@
 - [ ] Benchmark chart as a standalone image (for social media sharing)
 - [ ] 3-4 polished code example screenshots (dark theme, syntax highlighted)
 - [ ] Comparison table: tulam vs Haskell vs Lean vs Rust vs OCaml (features matrix)
-- [ ] Architecture diagram (source → CLM → LLVM/JS/.NET)
-- [ ] Short GIF/video of REPL session
+- [ ] Architecture diagram (source → Stage-R → verified RuntimeCore → LLVM/JS/.NET providers)
+- [ ] Short GIF/video of native compilation and execution
 - [ ] "tulam in 30 seconds" code snippet that shows off the best features in minimal lines

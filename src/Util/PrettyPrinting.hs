@@ -71,7 +71,7 @@ ansiEnabled :: IORef Bool
 ansiEnabled = unsafePerformIO (newIORef True)
 
 -- | Compatibility switch for older pretty-printers. Structured diagnostics
--- carry color policy explicitly, while REPL tables still use 'as'.
+-- carry color policy explicitly, while shell tables still use 'as'.
 setAnsiEnabled :: Bool -> IO ()
 setAnsiEnabled = writeIORef ansiEnabled
 

@@ -4,7 +4,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Project Overview
 
-tulam is a type-theory based functional language compiler/interpreter written in Haskell. It targets JavaScript, .NET, and potentially x86 native. The language is built on two primitives: **n-ary tuples/telescopes** and **lambdas**. A telescope is an ordered n-tuple of binders where each field may depend on preceding fields. Compiler-generated nested pair encodings are forbidden in every semantic IR; only explicitly nested source tuples may be nested.
+tulam is a type-theory based functional language compiler written in Haskell. LLVM native is the current reference target; JavaScript and .NET are future providers over the same canonical runtime-core pipeline. The language is built on two primitives: **n-ary tuples/telescopes** and **lambdas**. A telescope is an ordered n-tuple of binders where each field may depend on preceding fields. Compiler-generated nested pair encodings are forbidden in every semantic IR; only explicitly nested source tuples may be nested.
 
 ## Documentation Authority
 
@@ -61,7 +61,7 @@ generated Pages download lives at `docs/downloads/tulam.tmLanguage.json`.
 
 ```bash
 stack build              # Build
-stack exec tulam         # Run the REPL (loads lib/ modules automatically)
+stack exec tulam         # Front-end shell; interactive execution is intentionally disabled
 stack test               # Run tests (test/Spec.hs)
 stack clean              # Clean build artifacts
 ```
@@ -76,13 +76,11 @@ acquisition. See `doc/ProjectDesign.md`; do not invent a second manifest shape.
 
 The project uses Stack with Hpack (`package.yaml` generates `tulam.cabal`). Edit `package.yaml` for dependency changes, not `tulam.cabal` directly.
 
-## REPL Commands
+## Front-end Shell Commands
 
-Once in the REPL: `:load <file>`, `:list types`, `:list functions`, `:env`, `:all`, `:clm`, `:quit`.
-
-### Bytecode VM commands
-- `:bc run <func>` — Compile to bytecode and run (e.g., `:bc run main`)
-- `:bc show <func>` — Show compiled bytecode
+The no-argument shell can load/check files and inspect checked declarations.
+Interactive expression execution is intentionally unavailable until it is
+rebuilt as a client of the canonical compiled-artifact pipeline.
 
 ### Native LLVM commands
 - `:compile native <func>` — Compile to native binary via LLVM (output: `/tmp/tulam_native`)
@@ -94,10 +92,7 @@ Once in the REPL: `:load <file>`, `:list types`, `:list functions`, `:env`, `:al
 LLVM native is the sole reference implementation and the only execution target
 used by routine acceptance, correctness, AWFY, and performance gates. Front-end
 checks remain authoritative for parsing, typing, elaboration, diagnostics, and
-negative programs. The bytecode VM is retained as legacy/debugging code only:
-do not run bytecode conformance, parity, AWFY, or benchmark workloads unless the
-user explicitly requests bytecode work. Passing bytecode tests is not evidence
-that a language feature is complete.
+negative programs. There is no bytecode or alternate compiler pipeline.
 
 ### Primary surface-language acceptance gate
 ```bash
@@ -222,12 +217,18 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
   → Pass 2.1/2.2/2.3: Positivity, Termination, Coverage checks
   → Pass 3: Type Checking (bidirectional type checker with row polymorphism, strict by default)
   → Pass 3.1: Type Annotation (fills UNDEFINED types in Lambdas from TC inference)
-  → Pass 3.2: Type Elaboration (wraps sub-expressions with Typed annotations for downstream passes)
-  → [On-demand] Monomorphization (Surface-level instance dispatch resolution via CompileDriver)
-  → Pass 4: CLM Conversion (Surface AST → Core List Machine IR, intrinsic → CLMPRIMCALL)
-  → Pass 4.5: CLM Optimization (eta-reduce, inline-small, constant-fold, dead-code-elim)
-  → Pass 5: Code Generation (target-specific output: bytecode VM or LLVM native)
+  → Pass 3.2: Closed typed elaboration (Stage-R; explicit evidence/calls/layout)
+  → Artifact planning (roots, reachability, typed specialization, target overlays)
+  → Stage-R → artifact-local RuntimeCoreProgram
+  → Shared effect lowering
+  → Shared verify → optimize → verify (eta, safe inline, fold, known-ctor, DCE)
+  → Target provider (native: RuntimeCore → LIR → LLVM → clang++)
 ```
+
+There is no environment-wide runtime CLM map and no Surface-to-CLM fallback. A
+compiled target must consume the closed `RuntimeCoreProgram`, including its
+exact entries, signatures, and origins, after the shared
+verification/optimization pipeline.
 
 ### Key Modules
 
@@ -236,10 +237,10 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
 | `src/Surface.hs` | Surface AST and canonical `Telescope` product type: `Expr`, `Lambda`, `Var`, `ConsTag`, `ClassInfo`, `ClassModifier`. Core data structures for the entire compiler. |
 | `src/Parser.hs` | Parsec-based parser. Grammar rules for sum types, records, functions, structures. |
 | `src/Lexer.hs` | Tokenizer. Reserved keywords, operators, identifier rules. |
-| `src/Pipeline.hs` | All compilation passes. Environment building, case optimization, CLM conversion. |
+| `src/Pipeline.hs` | Shared front-end desugaring and environment construction only. It contains no executable-core or backend pipeline. |
 | `src/CLM.hs` | Core List Machine IR. Simply-typed intermediate form using explicit n-lists. Beta reduction, lambda application. Class nodes: `CLMMCALL`, `CLMSCALL`, `CLMNEW`. |
-| `src/State.hs` | Interpreter state and monad stack. Environment maps (types, constructors, topLambdas, clmLambdas, classDecls). `ClassMeta` stores class hierarchy. |
-| `src/Monomorphize.hs` | Surface-level monomorphization: resolves implicit-param dispatch to direct calls before CLM conversion. Three strategies: arg-type, morphism (arg+ret), return-type. Lambda enrichment for HOF. Stage-R (from TC obligations) and Surface (fallback) paths. |
+| `src/State.hs` | Compiler state and monad stack. Environment maps checked declarations, Stage-R, evidence, targets, and class metadata; executable RuntimeCore is never stored here. |
+| `src/Monomorphize.hs` | Typed Stage-R specialization/evidence closure. Compiled artifacts cannot fall back to Surface lowering. |
 | `src/ElabCore.hs` | Stage-R intermediate representation: `ElabLambda`, `ElabExpr`, `ElabCallKind` (DirectCall, SemanticCall, EvidenceCall, HandlerCall, IntrinsicCall). Bridges TC output to monomorphizer. |
 | `src/ElabObligation.hs` | `SemanticObligation` (method, class, tag, typeArgs, exprArgs) and `SemanticWitness` (resolved instance key). Carried in `ECall` nodes for structured dispatch. |
 | `src/Intrinsics.hs` | Intrinsic function registry. Maps `(funcName, typeName)` to Haskell evaluation functions for Int/Float64 arithmetic and comparison. |
@@ -250,13 +251,14 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
 | `src/Compiler/Source.hs` | Compiler-wide source positions/spans and legacy SourceInfo compatibility. |
 | `src/Compiler/Stage.hs` | Stable stage/pass/provider registry with implemented/foundation/planned status. |
 | `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
-| `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). No-op in interpreter. |
+| `src/Compiler/RuntimeCore.hs` | Immutable canonical executable core: exact entry points, CLM bodies, checked runtime signatures, origins, validation, and reference discovery. |
+| `src/Compiler/RuntimePipeline.hs` | Shared pure verify→optimize→verify pipeline over one closed runtime-core artifact. |
+| `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). |
 | `src/Project.hs` | Restricted manifest evaluation, project discovery/validation, module/package graph planning, pinned dependency acquisition, hashing, and lockfiles. |
-| `src/Backends/Bytecode/` | Bytecode VM: `Value.hs` (tagged union values), `Instruction.hs` (opcode set + encode/decode), `Compile.hs` (CLM→bytecode compiler), `VM.hs` (register-based execution engine with TCO), `Module.hs` (bytecode module type), `Debug.hs` (disassembler + stack traces). |
-| `src/Backends/LLVM/` | Native LLVM backend: `LIR.hs` (low-level IR), `CLMToLIR.hs` (CLM→LIR lowering with closures and pattern matching), `LIRToLLVM.hs` (LIR→LLVM IR text emission), `NativeCompile.hs` (orchestration: CompileDriver→CLM→LIR→LLVM→clang++). Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
+| `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core; `NativeProvider.hs` is the environment-free provider boundary; `CLMToLIR.hs`, `LIRToLLVM.hs`, and `NativeCompile.hs` lower and emit/link the artifact. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
 | `runtime/LLVM/` | C++ runtime for native backend: `tlm_runtime.cpp` (arena allocator, string ops, printing, mutable refs/arrays, clock), `tlm_object.hpp` (heap object layout: 8-byte header + fields). |
 | `lib/Backend/LLVM/Native.tl` | Native backend stdlib: algebra instances mapping to LLVM inline ops and C runtime calls. Effect handlers for Console, FileIO, Ref, MutArray, Clock. |
-| `app/Main.hs` | REPL loop (Haskeline), file loading, interactive command dispatch. |
+| `app/Main.hs` | Haskeline front-end shell, file loading, inspection, and native compilation dispatch. Interactive expression execution remains disabled until rebuilt over the canonical artifact pipeline. |
 
 ### Monad Stack
 
@@ -269,7 +271,7 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 ### Key Design Decisions
 
 - **Tuple-lambda invariant**: `Telescope [(Maybe Name, Expr)]` is the canonical type of positional, named, and dependent n-tuples. Lambda parameter lists and application argument lists are n-ary telescopes/tuples. Binary Sigma is only the two-field mathematical view. Do not introduce `foldr Sigma`, nested pair encodings, or backend-specific semantic tuple trees. Erasure emits one typed-to-runtime field map.
-- **Tuple target limits**: semantic and CLM telescope arity is arbitrary finite. The current bytecode and LLVM layouts encode at most 255 retained fields and must reject wider tuples explicitly; never truncate arity or treat 255 as a language-level bound.
+- **Tuple target limits**: semantic and CLM telescope arity is arbitrary finite. The current LLVM layout encodes at most 255 retained fields and must reject wider tuples explicitly; never truncate arity or treat 255 as a language-level bound.
 - **Constructor tags**: Integer tags on tuples for discriminated union pattern matching (needed for .NET/JS targets, unlike GHC's tagless approach). Sum types use `+`-separated constructors (`A + B + C`), with `*` for named fields (`Just * val:a`). Pattern matching uses `match | pat -> expr` syntax.
 - **Implicit parameters**: Structure (typeclass) functions generate implicit-parameter functions, e.g. `(+) [a:Type] (x:a,y:a):a`. Instance declarations expand the case body.
 - **Dependent computation**: Type-level normalization and erased evidence run at compile time, while value-level dependent functions may execute at runtime. Erasure is determined per binder by relevance, not by whether a Pi type is dependent.
@@ -277,10 +279,10 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - **Universe hierarchy**: `U 0` = `Type` (types of values), `U 1` = `Type1` (kinds / type constructors), `U 2` = `Type2`, etc. `pattern Type = U 0` provides backward compatibility. **Cumulativity** is an upward subtype/lift relation; distinct universe levels do not unify definitionally. Type-level computation currently uses `evalCLMPure`; the normative normalization and level-solver direction is in `doc/CoreDesign.md`.
 - **Categorical structure vocabulary**: `algebra` (single-type structure, e.g. Monoid) and `morphism` (multi-type structure, e.g. Convertible) specialize `structure`. Functor, Natural, Monad, Category, and Arrow are standard library structures, not present or future declaration keywords. See `doc/CategoricalDesign.md`.
 - **Primitive types**: `primitive` keyword declares machine-level types with no constructors (Int, Float64, String, Char). Operations come through algebra instances.
-- **Intrinsics**: `intrinsic` keyword marks compiler-provided implementations. Works at instance level (`instance Num(Int) = intrinsic;`) or function level. The intrinsic registry in `src/Intrinsics.hs` maps `(funcName, typeName)` to Haskell evaluation functions. Intrinsics are checked before normal instance lookup in CLMIAP dispatch.
-- **Repr system**: `repr UserType as ReprType` declares a representation mapping. Stored in `reprMap` in `InterpreterState`. `toRepr`/`fromRepr` are registered as implicit-param wrapper lambdas + instance lambdas. `expr as Type` (`ReprCast`) resolves direction in `exprToCLM` using the repr map.
+- **Intrinsics**: `intrinsic` keyword marks compiler-provided implementations. Works at instance level (`instance Num(Int) = intrinsic;`) or function level. The registry in `src/Intrinsics.hs` maps `(funcName, typeName)` to compiler implementations. Stage-R specialization resolves intrinsic evidence before RuntimeCore verification; a target provider never performs semantic instance lookup.
+- **Repr system**: `repr UserType as ReprType` declares a representation mapping. Stored in `reprMap` in `InterpreterState`. `toRepr`/`fromRepr` are registered as implicit-param wrapper lambdas + instance lambdas. `expr as Type` (`ReprCast`) is resolved during Stage-R-to-RuntimeCore lowering using the repr map.
 - **Pi types (dependent functions)**: `a -> b` (non-dependent) and `(x:A) -> B(x)` (dependent) parse in all type positions via `pTypeArrow` (right-associative). `Pi (Maybe Name) Expr Expr` is the current surface node. Proper application capture-safely substitutes the accepted argument term, including an explicit coercion when subsumption is used; only binders marked erased disappear at runtime. Higher-kinded declarations check, but first-class runtime passage of type constructors remains an explicit gap. `Prim`/`PrimCall` are removed (use `Function` + `Intrinsic`).
-- **Type checker**: Bidirectional type checking (infer/check) uses unified `Expr` type terms, canonical `Telescope` product types, row polymorphism for genuinely open records, controlled conversion, universe-level constraints, nominal subtyping, and structure-constraint resolution. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict mode is the default; relaxed REPL checking may accumulate warnings, but invalid declarations cannot enter artifacts.
+- **Type checker**: Bidirectional type checking (infer/check) uses unified `Expr` type terms, canonical `Telescope` product types, row polymorphism for genuinely open records, controlled conversion, universe-level constraints, nominal subtyping, and structure-constraint resolution. Structure constraints (`CStructure`) are emitted for implicit-param functions and resolved against `instanceLambdas`. Strict checking is mandatory for every compiled artifact.
 - **Class system (OOP)**: First-class classes have single inheritance, dynamic method dispatch, and abstract/sealed modifiers. The current CLM uses `CLMNEW`, `CLMMCALL`, and `CLMSCALL`; portable dispatch is tag-based. Target backends may map canonical classes to native .NET/JS/C++ class mechanisms. Nominal subtype acceptance elaborates an explicit upcast coercion and preserves it in dependent Pi results. Checked `downcast(Target, value)` returns `Maybe(Target)` and lowers to portable class-tag cases; `as` is repr-only. `lookupAnyConstructor` checks both ADT and class constructors. See `doc/ClassDesign.md`.
 
 ### Design Documents
@@ -304,11 +306,10 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - `doc/backends/LLVMBackendDesign.md` — LLVM native code backend: evaluation strategy, memory representation, Perceus RC, monomorphization, unboxing, defunctionalization, SIMD. 1700-line comprehensive design with comparison tables vs GHC/OCaml/MLton/Lean/Koka/Rust.
 - `doc/backends/LazinessAndThreadingDesign.md` — Laziness treatment (Lazy(a) type, ~syntax, demand analysis, corecursion detection) and multi-threading options (biased RC, STM, green threads, fork-join). Options exploration, no final decisions. Includes §18 phased strategy (single-threaded first → OS threads → full concurrency).
 - `doc/backends/PhaseA1_Design.md` — Detailed implementation design for Phase A.1 (LLVM backend foundation): LIR types, CLM→LIR lowering, LLVM IR emission, C runtime, memory representation, build pipeline, test strategy, implementation order.
-- `doc/backends/BytecodeVMDesign.md` — Register-based bytecode VM: NaN-boxing, flat closures, TCO, instruction set, CLM→bytecode compilation, dispatch strategy, effect handler support, debug info.
 
 ### Data Files
 
-- `lib/` — Consolidated standard library (13 files). REPL loads all modules from here via `loadModuleTree "lib/Base.tl"`.
+- `lib/` — Consolidated standard library (13 files). Compiler commands load all modules from here via `loadModuleTree "lib/Base.tl"`.
   - `lib/Prelude.tl` — Primitive type declarations only (Int, Float64, String, Char, Int8-64, UInt8-64, Float32, Byte, Array). Loaded first.
   - `lib/Core.tl` — Pure algebraic data types: Bool, Unit, Ordering, Nat, Maybe, Either, List, Pair, NonEmpty, Tree, combinators (id, const, compose, flip, apply). No algebra imports.
   - `lib/Algebra.tl` — All algebra definitions: Semigroup, Monoid, Group, Additive, Multiplicative, Ring, Field, Floating, Absolute, Bits, StringOps, Eq, Ord, Show, Bounded, Enum, Hashable, Lattice, StringExt, StringLike.

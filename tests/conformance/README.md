@@ -25,8 +25,7 @@ a faster focused subset for work on Phases 0-4; it is not an additional
 language-acceptance requirement.
 
 The default catalog contains front-end and LLVM native rows. LLVM native is the
-sole reference execution target; the legacy bytecode VM is not part of this
-gate.
+sole reference execution target and the only current compiled provider.
 
 Known conformance gaps are reported as `XFAIL`; regressions and unexpected
 successes make the command fail. To make every remaining gap fail the command,

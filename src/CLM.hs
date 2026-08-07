@@ -372,7 +372,7 @@ countCLMIAP = go
       + maybe 0 (go . snd) (clmHandlerReturn handler)
       + maybe 0 go (clmHandlerFinally handler)
 
--- | T1.4: count residual CLMIAP across the whole clmLambdas environment.
+-- | Count residual CLMIAP nodes across one artifact-local runtime-core map.
 -- Returns per-lambda counts for lambdas that have at least one CLMIAP.
 findResidualCLMIAP :: Map.HashMap Name CLMLam -> [(Name, Int)]
 findResidualCLMIAP lams =
@@ -512,7 +512,7 @@ instance PrettyPrint CLMLam where
 -- and instance dispatch (via lookupInstanceFn for algebra method resolution).
 -- Does NOT handle: IO intrinsics, mutable refs, effect handlers.
 -- The lookupFn parameter abstracts over where function definitions come from
--- (topLambdas during type checking, clmLambdas at runtime).
+-- (checked declarations during type normalization, artifact maps at runtime).
 -- The lookupInstanceFn parameter resolves algebra instances given a function name
 -- and evaluated arguments (infers types from constructor tags/literals).
 evalCLMPure :: (Name -> Maybe CLMLam)              -- ^ lookup top-level/clm lambda by name

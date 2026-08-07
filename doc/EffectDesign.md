@@ -482,8 +482,8 @@ Before lowering, the compiler performs:
   duplication constraints.
 - Unknown handlers use explicit evidence tables and a target runtime ABI.
 
-The bytecode VM and native backend must agree on observable deep-handler and
-resumption semantics even if their mechanics differ.
+Every target provider must agree on observable deep-handler and resumption
+semantics even when provider mechanics differ.
 
 ## 17. Optimization Rules
 

@@ -53,6 +53,8 @@ import Specialize (specializeLambdas)
 data CompilationPlan = CompilationPlan
     { cpFunctions    :: HashMap Name Lambda  -- ^ Reachable top-level functions (monomorphized)
     , cpInstances    :: HashMap Name Lambda  -- ^ Reachable instance functions (monomorphized)
+    , cpFunctionsR   :: HashMap Name ElabLambda -- ^ Authoritative compiled Stage-R functions
+    , cpInstancesR   :: HashMap Name ElabLambda -- ^ Authoritative compiled Stage-R instances
     , cpExternRefs   :: HashSet Name         -- ^ Extern functions actually referenced
     , cpConstructors :: HashSet Name         -- ^ Constructors needed
     , cpTypes        :: HashSet Name         -- ^ Types needed
@@ -101,7 +103,8 @@ buildCompilationPlanWithRoots :: Bool -> [Name] -> [Name] -> Name
 buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLevel specLvl env state =
     let -- Phase A: Reachability analysis (pre-monomorphization)
         planningRoots = nub (entryPoints ++ compilerRoots)
-        -- Pass target name so reachability prefers target instances over interpreter instances
+        -- Pass target name so reachability prefers selected target refinements
+        -- over canonical fallback instances.
         (reachFuncs, reachInsts, reachCons, reachTypes) =
             computeReachableSet planningRoots targetName monoLevel env
 
@@ -216,9 +219,23 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             , Just rlam <- [stageRFor item]
             ]
 
+        compiledFunctionsR = Map.fromList
+            [ (key, stageRLambda)
+            | item@(key, _) <- Map.toList compiledFuncs
+            , Just stageRLambda <- [stageRFor item]
+            ]
+        compiledInstancesR = Map.fromList
+            [ (key, stageRLambda)
+            | item@(key, lam) <- Map.toList usedInsts
+            , isRuntimeInstance lam
+            , Just stageRLambda <- [stageRFor item]
+            ]
+
     in CompilationPlan
         { cpFunctions    = compiledFuncs
         , cpInstances    = usedInsts
+        , cpFunctionsR   = compiledFunctionsR
+        , cpInstancesR   = compiledInstancesR
         , cpExternRefs   = externRefs
         , cpConstructors = reachCons
         , cpTypes        = reachTypes
@@ -230,7 +247,7 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
         }
 
 -- | Compute the transitive closure of names reachable from entry points.
--- Uses target-specific instances when available (not all interpreter instances).
+-- Uses selected target refinements when available.
 -- Returns (reachable functions, reachable instance keys, constructors, types).
 computeReachableSet :: [Name] -> Name -> MonomorphLevel -> Environment
                     -> (HashSet Name, HashSet Name, HashSet Name, HashSet Name)

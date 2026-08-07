@@ -21,6 +21,13 @@ When documents overlap, use this order:
    implementation-status, reference-target, acceptance-gate, and phase-order
    document.
 
+Within that order, [CodegenDesign.md](CodegenDesign.md) is the sole authority
+for compiler stage ordering, IR boundaries, and the backend-provider contract.
+Backend documents may refine work after the provider boundary but may not add a
+second front end, Surface-to-backend route, mutable global core, or private
+optimization pipeline. Historical pass diagrams are superseded by
+`CodegenDesign.md` even when retained for implementation history.
+
 If code differs from a normative document, that is an implementation gap. It
 is not an alternative language rule.
 
@@ -63,6 +70,7 @@ documentation in authority order.
 | [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
 | [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
 | [ProjectDesign.md](ProjectDesign.md) | Project discovery, manifest schema, products, dependencies, lockfiles, and project CLI |
+| [CodegenDesign.md](CodegenDesign.md) | Canonical compiler pipeline, shared executable core, and backend-provider boundary |
 | [ImplementationPlan.md](ImplementationPlan.md) | Current status, reference targets, dependencies, milestones, acceptance tests |
 
 ## Supporting Documents
@@ -86,7 +94,6 @@ must use the normative surface language and terminology above:
   validated law inventory.
 - [NetworkingDesign.md](NetworkingDesign.md): effectful networking library and
   target-provider contract.
-- [CodegenDesign.md](CodegenDesign.md): backend-neutral compilation architecture.
 - [DependencyDesign.md](DependencyDesign.md): content identity and packages.
 - [ProjectDesign.md](ProjectDesign.md): the implemented lightweight project,
   product, dependency-root, and lockfile boundary.
@@ -94,9 +101,8 @@ must use the normative surface language and terminology above:
   interfaces, invalidation, and target artifacts.
 - [StandardLibrary.md](StandardLibrary.md): generated library API reference; it
   describes current library declarations, not additional language syntax.
-- [backends/LLVMBackendDesign.md](backends/LLVMBackendDesign.md),
-  [backends/BytecodeVMDesign.md](backends/BytecodeVMDesign.md), and
-  [backends/PerceusDesign.md](backends/PerceusDesign.md): backend implementation.
+- [backends/LLVMBackendDesign.md](backends/LLVMBackendDesign.md) and
+  [backends/PerceusDesign.md](backends/PerceusDesign.md): native-provider implementation.
 - [backends/LazinessAndThreadingDesign.md](backends/LazinessAndThreadingDesign.md):
   runtime mechanics for explicit laziness and shared-memory execution.
 

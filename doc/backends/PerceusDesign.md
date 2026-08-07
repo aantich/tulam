@@ -15,7 +15,7 @@ also used in production by Koka and Lean4).
 2. [Background: Perceus in One Page](#2-background-perceus-in-one-page)
 3. [Current State (Phase A.1 Baseline)](#3-current-state-phase-a1-baseline)
 4. [Target Memory Model](#4-target-memory-model)
-5. [IR Extensions (CLM)](#5-ir-extensions-clm)
+5. [Native Ownership IR](#5-native-ownership-ir)
 6. [Compiler Passes](#6-compiler-passes)
 7. [Runtime Design](#7-runtime-design)
 8. [Codegen (LIR → LLVM)](#8-codegen-lir--llvm)
@@ -32,7 +32,7 @@ also used in production by Koka and Lean4).
 
 ### 1.1 Goals
 
-- **Bounded memory** for long-running programs (servers, REPL sessions, AWFY loops).
+- **Bounded memory** for long-running programs (servers, workers, AWFY loops).
   Today the 64 MB arena runs out and we leak forever.
 - **Deterministic reclamation** — dropping the last reference frees immediately.
   No stop-the-world pauses, predictable latency.
@@ -42,8 +42,8 @@ also used in production by Koka and Lean4).
   This is the key win that makes functional-style List/Tree code match imperative
   performance; Koka's FBIP benchmarks.
 - **Zero GC pauses**, no write barriers, no shadow stack, no card tables.
-- **Compatible with existing non-native targets** — bytecode VM and future .NET/JS
-  targets are unaffected; Perceus lives in the native lowering pipeline only.
+- **Compatible with future non-native targets** — Perceus lives after the native
+  provider boundary and cannot alter shared RuntimeCore semantics.
 
 ### 1.2 Non-Goals (deferred)
 
@@ -226,30 +226,30 @@ is far safer than overflow. Cost: one branch on dec, negligible.
 
 ---
 
-## 5. IR Extensions (CLM)
+## 5. Native Ownership IR Extensions
 
-Four new `CLMExpr` variants. They are introduced by the N7.1 drop-insertion
-pass and consumed by the N7 code generator. Non-native backends will
-simply ignore them (degrade to no-op) — or, more conservatively, refuse to
-run a drop-annotated program through the bytecode VM (enforced by a flag).
+These nodes belong to a native-provider ownership IR derived from verified
+RuntimeCore. They must not be added to shared `CLMExpr`, where another target
+could accidentally observe or ignore native ownership semantics. N7.1
+introduces them and native LIR lowering consumes them.
 
 ```haskell
-data CLMExpr
+data NativeOwnershipExpr
   = ...existing...
-  | CLMDUP   Name CLMExpr
+  | CLMDUP   Name NativeOwnershipExpr
     -- dup x in e   — increment x's RC, then evaluate e.
     -- Equivalent operationally to `seq (rc_inc x) e`.
 
-  | CLMDROP  Name CLMExpr
+  | CLMDROP  Name NativeOwnershipExpr
     -- drop x in e  — decrement x's RC (recursively dropping if last ref),
     -- then evaluate e.
 
-  | CLMDROPREUSE Name Name CLMExpr
+  | CLMDROPREUSE Name Name NativeOwnershipExpr
     -- drop_reuse x as r in e
     -- Decrements x. If RC was 1 (sole owner), binds r to x's memory cell
     -- (as a reuse token); else binds r to null. Evaluates e.
 
-  | CLMREUSE Name ConsTag [CLMExpr]
+  | CLMREUSE Name ConsTag [NativeOwnershipExpr]
     -- reuse r with Con[args]  — if r != null, overwrite r's tag/fields
     -- and return r. If r is null, fall back to normal allocation.
     -- The number of fields must be ≤ r's original arity (caller guarantees
@@ -257,7 +257,10 @@ data CLMExpr
     -- cell reuse — see §6.4).
 ```
 
-All four forms are **expression-level** for uniformity with existing CLM.
+The `CLM*` spellings in this document are historical mnemonics for
+**native-provider-only** ownership nodes; they are not constructors of shared
+`CLMExpr`. All four forms are expression-level for a direct, mechanical
+translation from RuntimeCore.
 `CLMDUP`/`CLMDROP` behave like `seq` (statement sequencing); `CLMDROPREUSE`
 binds a new name; `CLMREUSE` is a rvalue (returns the cell).
 
@@ -293,25 +296,29 @@ After N7.3 reuse pairing:
 
 ## 6. Compiler Passes
 
-All passes run **after** Pass 4.5 (CLM optimization) and **before** native
-code generation (N6/N5). They live under `src/Backends/LLVM/` because they
-are native-specific.
+All passes consume the verified, optimized, artifact-local `RuntimeCoreProgram`
+after the shared compiler pipeline and before LLVM emission. They live under
+`src/Backends/LLVM/` because they are native-specific and may not read Surface,
+Stage-R, or mutable compiler environment state.
 
-Pipeline insertion point (extends the one in `CLAUDE.md`):
+Pipeline insertion point:
 
 ```
-  → Pass 4 (CLM) → Pass 4.5 (CLM opt)
-  → [native only] Pass 4.6.a — Borrow inference     (N7.4)
-  → [native only] Pass 4.6.b — Drop insertion        (N7.1)
-  → [native only] Pass 4.6.c — Dup elision           (N7.2)
-  → [native only] Pass 4.6.d — Reuse pairing         (N7.3)
-  → [native only] Pass 4.6.e — Reuse specialization  (N7.5)
-  → Codegen: LLVM native
+  → closed RuntimeCore
+  → shared verify → optimize → verify
+  → native provider
+  → [native only] Borrow inference     (N7.4)
+  → [native only] Drop insertion        (N7.1)
+  → [native only] Dup elision           (N7.2)
+  → [native only] Reuse pairing         (N7.3)
+  → [native only] Reuse specialization  (N7.5)
+  → LIR → LLVM → native executable
 ```
 
 ### 6.1 Borrow inference (N7.4)
 
-**Input:** `Map Name CLMLam` (monomorphized lambdas).
+**Input:** native ownership functions translated from the closed, optimized
+`RuntimeCoreProgram`.
 **Output:** `Map Name [ParamMode]` where `ParamMode = Own | Borrow`.
 
 Algorithm (iterative, bounded fixed-point):
@@ -340,13 +347,13 @@ be `Borrow`. Result: zero RC ops in `length`.
 
 ### 6.2 Drop insertion (N7.1)
 
-**Input:** `CLMLam` with borrow annotations.
-**Output:** `CLMLam` with `CLMDROP` nodes inserted.
+**Input:** a native ownership function with borrow annotations.
+**Output:** a native ownership function with `CLMDROP` nodes inserted.
 
 Algorithm is the Reinking et al. bottom-up translation, adapted to CLM:
 
 ```
-ins : Env × CLMExpr → Set[Name] × CLMExpr
+ins : Env × NativeOwnershipExpr → Set[Name] × NativeOwnershipExpr
 -- Env maps names to Own|Borrow
 -- Returns (used set, annotated expr)
 ```
@@ -749,9 +756,8 @@ thing). Reuse-aware `modifyRef` is a N7.5 optimization.
   Dropping a `Ref` recursively drops its contents.
 - `MutArray`: variable-arity `tlm::Object` with a single pointer-bitmap bit
   that applies to *all* elements (monomorphization fixes the element type).
-  Existing `CLMMUTARRAY` handle model (currently backed by `IORef` on the
-  Haskell side) migrates to this layout for native. Interpreter stays on
-  the `IORef`-backed path.
+  Opaque `CLMMUTARRAY` handles are rejected by RuntimeCore verification. Native
+  mutable-array operations lower directly to this provider-owned layout.
 
 ### 9.7 Primitives (Int, Float, ...)
 
@@ -1005,15 +1011,13 @@ RC ops. Measurable AWFY wins.
 
 | File | Change |
 |------|--------|
-| `src/CLM.hs` | Add `CLMDUP`, `CLMDROP`, `CLMDROPREUSE`, `CLMREUSE` variants + traversal cases |
+| `src/Backends/LLVM/PerceusTypes.hs` | Define native ownership nodes; shared `CLMExpr` is unchanged |
 | `src/Backends/LLVM/LIR.hs` | Add `LRcInc`, `LRcDec`, `LDropReuse`, `LReuseOrAlloc` |
-| `src/Backends/LLVM/CLMToLIR.hs` | Lower the four new CLM nodes |
+| `src/Backends/LLVM/CLMToLIR.hs` | Translate RuntimeCore into the native ownership form, then LIR |
 | `src/Backends/LLVM/LIRToLLVM.hs` | Emit LLVM for the four new LIR ops |
-| `src/Backends/LLVM/NativeCompile.hs` | Insert Perceus pass; emit bitmap table; wire `classMeta` into LowerState |
+| `src/Backends/LLVM/NativeCompile.hs` | Insert Perceus; emit bitmap data; accept a native-only diagnostic/benchmark disable option |
 | `runtime/LLVM/tlm_runtime.cpp` | Rewrite `tlm_rc_dec`; add `tlm_stats`; wire `tlm_free` |
 | `runtime/LLVM/tlm_object.hpp` | (no change; header already supports Perceus) |
-| `src/State.hs` | Add `perceusEnabled :: Bool` flag (default True, off for debugging) |
-| `app/Main.hs` | Add `:s perceus on|off` REPL command |
 | `doc/ImplementationPlan.md` | Mark N7 in progress → done |
 
 ---
@@ -1045,9 +1049,9 @@ RC ops. Measurable AWFY wins.
 
 6. **Interaction with inlining.** If `f` is inlined into `g`, dup/drop
    pairs at the call boundary can often cancel. Do this via a late
-   LIR peephole pass or keep it in the CLM optimizer? Decision: keep
-   in CLM opt (Pass 4.5) since CLMDUP/CLMDROP are CLM nodes; add a
-   "`dup x; drop x` → identity" rewrite after inlining.
+   LIR peephole pass or keep it in the native ownership optimizer? Decision:
+   keep it in the provider-owned optimizer; add a "`dup x; drop x` → identity"
+   rewrite after inlining. Shared RuntimeCore optimization remains unchanged.
 
 7. **Debug mode.** Provide `-fperceus-audit` that inserts runtime checks:
    every `drop` verifies `rc > 0`; `reuse` verifies `rc == 1`. Useful for

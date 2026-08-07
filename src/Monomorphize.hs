@@ -1,23 +1,11 @@
 {-# LANGUAGE OverloadedStrings #-}
 {-# LANGUAGE TupleSections #-}
--- | Pre-CLM monomorphization: resolve implicit-param dispatch at the Surface AST level.
---
--- This pass runs BEFORE CLM conversion (between Pass 3.1 and Pass 4).
--- At the Surface level, we have full type information: Lambda params carry
--- concrete types (filled in by the type annotation pass), the type checker
--- has run, and we can directly substitute target instance bodies.
---
--- After this pass, no implicit-param function calls remain in the AST for
--- functions that have concrete instance implementations. exprToCLM then
--- generates only CLMAPP (direct calls), never CLMIAP (dispatch).
---
--- Design principle: monomorphize where types are available (Surface AST),
--- not where they've been erased (CLM). The type checker does ALL inference;
--- this pass only does instance resolution.
+-- | Reachability-scoped specialization planning over the checked elaborated
+-- view. The transformed lambdas supply concrete specialization signatures;
+-- Stage-R remains the semantic source and 'resolveStageRLambdaEvidence'
+-- preserves the checker's evidence decisions before RuntimeCore lowering.
 module Monomorphize
-    ( monomorphizeForTarget
-    , monomorphizeLambdas
-    , monomorphizePass
+    ( monomorphizeLambdas
     , resolveImplicitCalls
     , inferExprTypeName
     , buildHandlerOpsMap
@@ -29,7 +17,6 @@ import Data.HashMap.Strict (HashMap)
 import Data.Maybe (mapMaybe, fromMaybe, catMaybes)
 import Control.Applicative ((<|>))
 import Data.List (foldl', intercalate, partition, sortOn)
-import Control.Monad.Trans.State.Strict (get, modify)
 
 import Surface
 import Logs (SourceInfo(..))
@@ -51,50 +38,8 @@ dbg :: Bool -> String -> a -> a
 dbg _ _ x = x
 
 -- ============================================================================
--- Pipeline Integration (Pass 3.5)
--- ============================================================================
-
--- | Optional monomorphization pass for the compilation pipeline.
--- Controlled by the `monomorphLevel` compiler flag.
--- When MonoNone (default for interpreter), this is a no-op.
--- When MonoFull, resolves all instance dispatch to direct calls.
-monomorphizePass :: IntState ()
-monomorphizePass = do
-    st <- get
-    let flags = currentFlags st
-        level = monomorphLevel flags
-    case level of
-        MonoNone -> return ()  -- no-op for interpreter
-        _ -> do
-            let env = currentEnvironment st
-                debug = debugTrace flags
-                -- For pipeline-level mono, we don't have a specific target.
-                -- Use empty target name: only resolves instanceLambdas (MonoFull),
-                -- not target-specific externs. Backend CompileDriver adds those.
-                env' = monomorphizeForTarget debug level "" env
-            modify (\s -> s { currentEnvironment = env' })
-            verboseLog "  Pass 3.5: monomorphization complete"
-
--- ============================================================================
 -- Core API
 -- ============================================================================
-
--- | Monomorphize all top-level and instance lambdas for a given target.
--- Replaces implicit-param calls (like (+)(x,y)) with target instance bodies
--- (like __add_i64(x,y)) wherever concrete types can be determined.
--- Also resolves effect handler operations (putStrLn, readRef, etc.) to their
--- target handler bodies.
-monomorphizeForTarget :: Bool -> MonomorphLevel -> Name -> Environment -> Environment
-monomorphizeForTarget debug monoLevel targetName env =
-    let tInstances = fromMaybe Map.empty (Map.lookup targetName (targetInstances env))
-        handlerOps = buildHandlerOpsMap targetName env
-        -- Use elaborated lambdas (with Typed wrappers) as input when available
-        topInput  = topLambdasByRep ElabLambdaRep env
-        instInput = instanceLambdasByRep ElabLambdaRep env
-        topLams' = Map.mapWithKey (resolveInLambdaAt debug monoLevel env tInstances handlerOps) topInput
-        instLams' = Map.mapWithKey (resolveInLambdaAt debug monoLevel env tInstances handlerOps) instInput
-        -- Write monomorphized results to elab maps, preserving raw canonical maps
-    in env { topLambdasElab = topLams', instanceLambdasElab = instLams' }
 
 -- | Monomorphize specific sets of lambdas, using the full environment for lookups.
 -- Used by CompileDriver for reachability-driven compilation.
@@ -996,9 +941,9 @@ resolveImplicitCalls debug monoLevel env tInstances handlerOps typeEnv mLamRet =
     substRetType = applyTypeSubstitution
 
     -- | Try resolving via instanceLambdas when MonoFull.
-    -- Intrinsic instances ARE resolved to their instance key — CLM/bytecode handle
-    -- intrinsic dispatch via CLMPRIMCALL. The monomorphizer's job is just to resolve
-    -- WHICH instance to call, not whether the body is native code or interpreted.
+    -- Intrinsic instances ARE resolved to their instance key. RuntimeCore
+    -- lowering turns the selected intrinsic into a concrete primitive call; the
+    -- monomorphizer selects the implementation but does not emit provider code.
     tryInstanceLambdaFallback :: Name -> [Name] -> [Expr] -> Expr
     tryInstanceLambdaFallback funcName argTypes args'
         | monoLevel /= MonoFull = App (Id funcName) args'

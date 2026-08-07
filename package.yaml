@@ -1,5 +1,5 @@
 name:                tulam
-version:             0.9.26
+version:             0.9.27
 github:              "githubuser/fool"
 license:             BSD3
 author:              "Anton Antich"
@@ -77,16 +77,6 @@ executables:
     - time
     - directory
     - filepath
-
-  tulam-bench:
-    main:                Main.hs
-    source-dirs:         tools/tulam-bench
-    ghc-options:
-    - -threaded
-    - -rtsopts
-    - -with-rtsopts=-N
-    dependencies:
-    - tulam
 
 tests:
   tulam-test:

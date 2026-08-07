@@ -25,8 +25,9 @@ acceptance alone does not make legacy syntax normative.
   from nominal subtyping, representation conversion, and propositional laws.
 - Nominal subtype use elaborates to explicit core coercions. This preserves
   dependent substitution while supporting ordinary OOP ergonomics.
-- Batch compilation is strict. A permissive REPL may recover after diagnostics,
-  but invalid declarations never enter executable artifacts.
+- Artifact compilation is strict. A future interactive shell may recover after
+  diagnostics, but it must use the canonical artifact pipeline and invalid
+  declarations never enter executable artifacts.
 
 ### 2.2 Abstraction vocabulary
 

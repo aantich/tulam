@@ -8,11 +8,15 @@ providers lower canonical tulam semantics. Target selection is specified in
 [LanguageDesign.md](LanguageDesign.md). Implementation ordering is specified in
 [ImplementationPlan.md](ImplementationPlan.md).
 
-The current concrete backends are the bytecode VM and LLVM/native pipeline.
-.NET and JavaScript/TypeScript are target providers to be added without changing
-the source language.
+LLVM/native is the current concrete backend and sole reference target. .NET,
+JavaScript/TypeScript, and any future execution system are added as providers
+after the same shared executable-core boundary; they do not introduce parallel
+compiler pipelines.
 
-## 2. Compiler Pipeline
+## 2. The Canonical Compiler Pipeline
+
+This is the one valid compiled-artifact pipeline. It is normative for every
+target and is enforced structurally in the implementation:
 
 ```text
 Source
@@ -21,17 +25,54 @@ Source
   -> positivity, required termination, and coverage checks
   -> bidirectional type/effect/elaboration
   -> explicit evidence, coercions, handlers, Pi/telescope terms (Stage-R)
-  -> target-neutral optimization
-  -> reachability and specialization
-  -> placement/target graph planning
-  -> per-region representation, erasure, and layout
-  -> backend-neutral LIR where appropriate
+  -> artifact/region planning, reachability, and specialization
+  -> per-region representation, erasure, and layout decisions
+  -> Stage-R to closed runtime core
+  -> shared effect lowering
+  -> runtime-core verification
+  -> shared target-neutral runtime-core optimization
+  -> runtime-core verification
   -> target provider lowering
+  -> provider-owned IR where appropriate (native: LIR)
   -> link/package/deploy artifacts
 ```
 
 Semantic elaboration precedes target planning. A backend never repairs an
-untyped or unresolved source construct.
+untyped or unresolved source construct. No target may skip Stage-R, reconstruct
+executable core from Surface, read a mutable environment-wide core map, or run
+a private copy of shared optimizations. A target may omit a provider-owned
+low-level IR when its platform does not need one, but it must consume the
+verified, optimized `RuntimeCoreProgram` produced by the shared pipeline.
+
+The two runtime-core verification points are intentional. The first prevents
+an optimizer from hiding an illegal residual semantic node; the second proves
+that optimization preserved the executable-core contract. Optimization always
+receives the exact closed artifact selected by reachability, never the mutable
+compiler environment or a separately reconstructed function map.
+
+### 2.1 Enforced ownership invariants
+
+The following are architectural invariants, not migration preferences:
+
+1. `Pipeline.hs` owns source desugaring and environment construction only. It
+   does not create executable core or emit target code.
+2. `Environment` stores source declarations, checked/elaborated declarations,
+   Stage-R, and semantic metadata. It never stores an environment-wide
+   RuntimeCore/CLM program or target artifact.
+3. `RuntimeCoreProgram` is created once per requested artifact from closed,
+   reachable Stage-R. It is immutable and contains its own entry points,
+   signatures, origins, and generated dispatchers.
+4. Every target-neutral executable-core transformation is registered and run
+   by `Compiler.RuntimePipeline`. Providers receive only its verified output.
+5. Provider code may introduce provider-owned IR and optimizations, but it may
+   not import Surface semantics as an alternate lowering source or silently
+   recover unresolved evidence.
+6. Interactive tools, when rebuilt, must call this exact artifact builder. An
+   evaluator, REPL cache, or convenience command is never allowed to become a
+   second compiler pipeline.
+
+Any path that violates one of these invariants is dead code or a compiler bug
+and must be removed, not maintained as a compatibility path.
 
 ## 3. Authoritative IR Layers
 
@@ -41,7 +82,7 @@ Preserves user syntax, declarations, source spans, unresolved implicit
 obligations, and parsed placement metadata. It is not consumed directly by a
 backend.
 
-### 3.2 Elaborated IR (Stage-R successor)
+### 3.2 Elaborated IR (Stage-R)
 
 Contains:
 
@@ -66,23 +107,33 @@ must be produced after typed decisions needed for dependency, evidence, effects,
 and erasure are explicit. `CLMEMPTY` represents an intentionally erased value,
 not unsupported lowering.
 
+For compiled artifacts, CLM bodies are carried in an immutable
+`RuntimeCoreProgram` together with their entry points, checked runtime
+signatures, and source origins. This aggregate is the canonical executable-core
+boundary. Target providers consume it without consulting Surface declarations,
+or mutable compiler state. There is no environment-wide CLM program and no
+Surface-to-CLM compatibility converter. Runtime CLM exists only inside the
+artifact-local `RuntimeCoreProgram`; compiler-generated dispatchers are inserted
+into that same artifact during planning.
+
 CLM and every successor IR preserve semantic n-arity. A target may
 scalar-replace or ABI-lower a tuple, but no generic lowering pass may turn it
 into nested pairs.
 
 Target encodings may impose a temporary finite field-count limit. Such a limit
 is a target capability, not a semantic tuple bound, and must produce an explicit
-diagnostic before encoding. The current bytecode and LLVM object formats accept
-at most 255 retained fields; CLM itself has no 255-field limit.
+diagnostic before encoding. The current LLVM object format accepts at most 255
+retained fields; CLM itself has no 255-field limit.
 
 ### 3.4 LIR
 
-LIR represents target-neutral low-level control, storage, arithmetic, closures,
-objects, effects/continuations, lazy operations, and runtime calls. Semantic
-integer widths, failure, and memory behavior remain explicit.
+LIR is the native provider's low-level control, storage, arithmetic, closure,
+object, and runtime-call IR. Semantic integer widths, failure, and memory
+behavior remain explicit.
 
-Source/managed backends may lower elaborated/CLM directly when LIR would destroy
-useful high-level constructs, but they obey the same backend contract.
+Managed or source-emitting providers may lower `RuntimeCoreProgram` directly
+when LIR would destroy useful high-level constructs. They may not lower Surface
+or Stage-R directly and may not bypass shared verification and optimization.
 
 ## 4. Compilation Plans
 
@@ -108,6 +159,14 @@ TargetRegion
 
 The plan contains no unresolved target switch expression. Target blocks are
 implementation overlays selected while creating regions.
+
+Target-refinement declarations are compiler/provider inputs, not a second
+frontend. Evidence/coherence validation happens during environment construction;
+selection happens in the artifact plan; every selected executable body must
+cross Stage-R and join the same `RuntimeCoreProgram` before shared optimization.
+The backend emitter never consumes a target-block Surface body directly.
+Provider extern-ABI signature validation is a target-planning responsibility and
+its current native limitations are tracked only in `ImplementationPlan.md`.
 
 ## 5. Reachability, Monomorphization, and Specialization
 
@@ -245,7 +304,6 @@ types if platform failure/reentrancy semantics differ.
 
 Memory strategy is target-specific behind ownership-aware IR:
 
-- bytecode VM tagged values and managed heap;
 - native Perceus-style reference counting, uniqueness, reuse, and regions;
 - managed runtime GC/handles;
 - JavaScript GC;
@@ -262,14 +320,25 @@ the current benchmark process exits quickly.
 
 ```text
 TargetRegion
- -> CLM/typed lowering
- -> closure conversion and specialization
- -> ownership/reuse analysis
- -> LIR
- -> LLVM IR
- -> runtime/linker
- -> executable/library/object artifact
+ -> select reachable closed Stage-R declarations and target overlays
+ -> Stage-R to runtime core
+ -> lower effects with selected native/default providers
+ -> verify closed runtime core
+ -> shared runtime-core optimization
+ -> verify optimized runtime core
+ -> native provider: runtime core to LIR
+ -> LLVM IR emission
+ -> clang++/runtime link
+ -> executable or emitted LLVM artifact
 ```
+
+The native artifact adapter is the only native layer that may inspect the
+checked compiler environment. It freezes the artifact and target capabilities;
+the native provider and every later pass receive explicit immutable values.
+Demand, ownership/reuse, unboxing, and broader closure specialization remain
+future native optimizations and must be added after the shared verified-core
+boundary unless their semantics require a typed Stage-R pass shared by all
+targets.
 
 ### 14.2 Runtime ABI
 
@@ -283,23 +352,7 @@ Native optimization includes unboxing, scalar replacement, closure lifting,
 decision trees, tail calls, Perceus reuse, vectorization, law-gated bulk fusion,
 and target-library calls. Each optimization consumes typed semantic facts.
 
-## 15. Bytecode VM Provider
-
-The VM is both an execution backend and semantic reference for target-neutral
-runtime behavior. It provides:
-
-- register bytecode and verified module format;
-- tagged values/objects/closures;
-- tail calls and pattern branches;
-- class dispatch;
-- effect/handler and lazy semantics;
-- deterministic concurrency mode;
-- source maps, stack traces, and disassembly.
-
-NaN boxing or other value-layout optimization must preserve all semantic values,
-including object/target handles and future continuations.
-
-## 16. .NET Provider
+## 15. .NET Provider
 
 Preferred mappings:
 
@@ -315,7 +368,7 @@ Preferred mappings:
 CLR inability to express HKT/dependent indices does not weaken internal checking;
 indices erase or specialize while exported wrappers preserve validation.
 
-## 17. JavaScript/TypeScript Provider
+## 16. JavaScript/TypeScript Provider
 
 Preferred mappings:
 
@@ -331,7 +384,7 @@ Preferred mappings:
 The provider must not map full `Int` to imprecise `number` without a restricted
 contract or alternate representation.
 
-## 18. Heterogeneous/Isolated Providers
+## 17. Heterogeneous/Isolated Providers
 
 An accelerator, process, container, browser worker, or remote service provider
 implements `Compiles`/`Executes`, representations, handlers, transfers, and
@@ -341,7 +394,7 @@ sites.
 Artifact launch and completion integrate with effects/tasks. Data residence can
 span regions. Fallback follows the no-duplicate-observable-effects rule.
 
-## 19. Separate Compilation
+## 18. Separate Compilation
 
 Module interfaces contain normalized canonical declarations, effects, classes,
 instances/evidence, laws/status, target requirements, and exported semantic IDs.
@@ -352,7 +405,7 @@ Link-time planning combines interfaces, target providers, deployment policy,
 reflection roots, and entry points. Cross-module optimization is optional; type
 checking does not require loading all source bodies.
 
-## 20. Content and Artifact Identity
+## 19. Content and Artifact Identity
 
 Canonical semantic hashes exclude soft placement preference and backend
 artifacts. Artifact keys include target profile/ABI, selected variants/evidence,
@@ -362,12 +415,12 @@ compiler/runtime versions, and deployment-sensitive dispatch.
 There is no `TargetSwitch` node in canonical identity because expression-level
 target switching is not a language construct.
 
-## 21. Optimization Validation
+## 20. Optimization Validation
 
 Critical transformations support:
 
 - typed verifier checks before/after;
-- differential execution against interpreter/VM;
+- differential execution with shared optimization enabled and disabled;
 - randomized/property inputs including edge values;
 - target variant comparison to canonical fallback;
 - law-gating negative tests;
@@ -376,7 +429,7 @@ Critical transformations support:
 
 Optimization failure cannot silently fall back to ill-typed or opaque code.
 
-## 22. Diagnostics
+## 21. Diagnostics
 
 - reachable opaque elaborated/CLM node;
 - unresolved evidence/call/handler/constructor;
@@ -389,7 +442,7 @@ Optimization failure cannot silently fall back to ill-typed or opaque code.
 - emitted metadata cannot represent exported contract;
 - artifact semantic/ABI/version mismatch.
 
-## 23. Conformance Matrix
+## 22. Conformance Matrix
 
 Every backend/provider reports support for:
 

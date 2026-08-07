@@ -50,7 +50,7 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument(
         "--backend",
-        choices=("all", "frontend", "bytecode", "llvm"),
+        choices=("all", "frontend", "llvm"),
         default="all",
         help="run only one conformance layer (default: all)",
     )
@@ -426,19 +426,16 @@ def classify_stage(output: str, status: int, requested: str) -> str:
             or "monomorphization" in lowered or "clm boundary" in lowered
             or "implicit dispatch" in lowered):
         return "lowering"
-    if ("tlc-bc-" in lowered or "tlc-llvm-" in lowered or "tlc-tool-" in lowered
+    if ("tlc-llvm-" in lowered or "tlc-tool-" in lowered
             or "compile error:" in lowered or (requested == "llvm" and status != 0)):
         return "backend"
     if ("tlc-run-" in lowered or "runtime error:" in lowered
-            or (requested in ("bytecode", "llvm") and status != 0)):
+            or (requested == "llvm" and status != 0)):
         return "runtime"
     return requested
 
 
 def compiler_input(case: dict[str, Any], target: str) -> str | None:
-    entry = case.get("entry", "run_all")
-    if target == "bytecode":
-        return f":load {case['file']}\n:bc run {entry}\n:quit\n"
     return None
 
 
@@ -459,8 +456,6 @@ def compiler_command(
     worker_rts = ["+RTS", "-N1", "-RTS"]
     if target == "frontend":
         return [str(compiler), "check", case["file"], *feedback, *worker_rts]
-    if target == "bytecode":
-        return [str(compiler), *worker_rts]
     if target == "llvm" and native_binary is not None:
         return [
             str(compiler),
@@ -590,7 +585,7 @@ def result_status(case: dict[str, Any], met_normative: bool, observed: dict[str,
 
 
 def selected_targets(case: dict[str, Any], requested: str) -> list[str]:
-    targets = case.get("targets", ["bytecode", "llvm"])
+    targets = case.get("targets", ["frontend", "llvm"])
     if requested == "all":
         return targets
     return [requested] if requested in targets else []
@@ -801,7 +796,7 @@ def main() -> int:
                 results.append(result)
                 print_result(result)
 
-    target_order = {"frontend": 0, "bytecode": 1, "llvm": 2}
+    target_order = {"frontend": 0, "llvm": 1}
     results.sort(key=lambda result: (result["_order"], target_order[result["target"]]))
     for result in results:
         del result["_order"]

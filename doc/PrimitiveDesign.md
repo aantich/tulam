@@ -111,12 +111,12 @@ not cause silent fallback to a differently typed primitive.
 
 The same semantic operation may have:
 
-1. an interpreter evaluator;
-2. a bytecode opcode or runtime call;
-3. a target-neutral low-level IR operation;
+1. a total compile-time evaluator;
+2. a target-neutral RuntimeCore operation;
+3. a provider-owned low-level IR operation;
 4. a target instruction sequence;
 5. a foreign library implementation;
-6. a portable tulam fallback.
+6. a portable tulam provider.
 
 The target planner selects among conforming implementations. This hierarchy is
 not visible as overloads in user code.

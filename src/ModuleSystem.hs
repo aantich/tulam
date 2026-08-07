@@ -36,10 +36,8 @@ module ModuleSystem
 import Surface (Name, ModulePath, Expr(..), ImportSpec(..), Lambda(..), Var(..))
 import State
 import Compiler.Stage (PassId(..))
-import Pipeline (afterparserPass, actionDesugarPass, stringLiteralDesugarPass, buildEnvPass, recordDesugarPass, lamToCLMPass, timedPass)
+import Pipeline (afterparserPass, actionDesugarPass, stringLiteralDesugarPass, buildEnvPass, recordDesugarPass, timedPass)
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness, positivityCheckPass, terminationCheckPass, coverageCheckPass)
-import CLMOptimize (runCLMOptPasses)
-import EffectLowering (effectElaborationPass)
 import Parser (parseWholeFile, parseErrorSourceInfo, parseErrorMessage)
 import Logs
 import TypeCheck (typeCheckPass, typeAnnotatePass)
@@ -255,9 +253,9 @@ data CompiledModule = CompiledModule
     , cmExports     :: [(ModulePath, Maybe [Name])]
     } deriving (Show)
 
--- | Run all compilation passes (0 through 4.5) on the current parsedModule.
+-- | Run all module passes through closed Stage-R on the current parsedModule.
 -- Assumes parsedModule is already populated with this module's expressions.
--- Modifies currentEnvironment in place (adds types, constructors, lambdas, CLM, etc.).
+-- Executable runtime core is created later from an explicit artifact plan.
 runModulePasses :: IntState ()
 runModulePasses = do
     -- Reset the compilation-error counter once per module. Safety passes (in
@@ -271,7 +269,9 @@ runModulePasses = do
     st1 <- get
     let phase1Errors = tcErrorCount st1
     if phase1Errors > 0 && strictTypes (currentFlags st1)
-      then
+      then do
+        modify (\s -> s { compilationBlocked = Just
+          (show phase1Errors ++ " safety error(s) in " ++ currentSourceFile s) })
         compilerMsg Errors $ "[safety] " ++ show phase1Errors
              ++ " safety error(s) found. Halting compilation (strict mode)."
       else runPhase2Passes
@@ -297,7 +297,7 @@ runPhase1Passes = do
     timedPass (PassId "safety.coverage") coverageCheckPass
     flushLogs
 
--- | Phase 2: Type checking through CLM (Passes 3-4.5).
+-- | Phase 2: type checking and closed Stage-R construction.
 -- Assumes Phase 1 has run and currentEnvironment is fully populated.
 runPhase2Passes :: IntState ()
 runPhase2Passes = do
@@ -309,28 +309,27 @@ runPhase2Passes = do
     flushLogs
     timedPass (PassId "types.annotate") typeAnnotatePass
     timedPass (PassId "types.check") typeCheckPass
-    timedPass (PassId "types.elaborate") typeElaboratePass
-    -- In strict mode, halt pipeline if type errors were found in this module
+    flushLogs
+    -- Strict checking is the gate into Stage-R. Invalid declarations must
+    -- never be elaborated, finalized as checked, cached, or reach artifacts.
     st <- get
     let moduleErrors = tcErrorCount st
     let shouldHalt = strictTypes (currentFlags st) && moduleErrors > 0
     if shouldHalt
-      then
+      then do
+        modify (\s -> s { compilationBlocked = Just
+          (show moduleErrors ++ " type error(s) in " ++ currentSourceFile s) })
         compilerMsg Errors $ "[TC] " ++ show moduleErrors
              ++ " type error(s) found. Halting compilation (strict mode)."
       else do
-        timedPass (PassId "clm.lower") lamToCLMPass
-        flushLogs
-        timedPass (PassId "effects.elaborate") effectElaborationPass
-        flushLogs
-        timedPass (PassId "clm.optimize") runCLMOptPasses
+        timedPass (PassId "types.elaborate") typeElaboratePass
         flushLogs
 
 -- | Finalize a compiled module: compute public/private names, build ModuleEnv,
 -- enforce visibility, and write cache if applicable.
-finalizeModule :: String -> T.Text -> Set.Set Name -> HashMap String ModuleEnv
+finalizeModule :: Bool -> String -> T.Text -> Set.Set Name -> HashMap String ModuleEnv
                -> [Expr] -> IntState CompiledModule
-finalizeModule nm fileText moduleNames _prevLoadedMods exprs = do
+finalizeModule allowCache nm fileText moduleNames _prevLoadedMods exprs = do
     st' <- get
     let privDeclNames = extractPrivateNames exprs
     let pubNames = Set.difference moduleNames privDeclNames
@@ -364,9 +363,10 @@ finalizeModule nm fileText moduleNames _prevLoadedMods exprs = do
     let srcHash = hashSource fileText
     modify (\s -> s { moduleSourceHashes = Map.insert modKey srcHash (moduleSourceHashes s) })
     -- Write module cache for modules with proper module declarations only
-    case modPath of
-        [] -> return ()
-        _  -> do
+    case (allowCache, modPath) of
+        (False, _) -> return ()
+        (_, []) -> return ()
+        (_, _)  -> do
             st'' <- get
             let depModKeys = [modPathToKey dp | (dp, _, Nothing) <- imports]
             let depsHashes = [(dk, h) | dk <- depModKeys
@@ -435,7 +435,7 @@ sliceTargetMap ownership = Map.mapMaybeWithKey $ \target declarations -> do
 
 -- | Two-phase file loading for a single file.
 -- Phase 1 (env build + case opt) then immediately Phase 2 (TC + CLM).
--- Used for REPL :load and test program loading (single files on top of existing env).
+-- Used for shell :load and test-program loading (single files on an existing env).
 loadFileQuiet :: String -> IntState ()
 loadFileQuiet nm = do
     loadFileQuietPhase1 nm
@@ -510,44 +510,48 @@ runModulePhase2 nm = do
             let fileText = case Map.lookup nm (loadedSources st) of
                     Just t  -> t
                     Nothing -> ""
+            let priorErrors = tcErrorCount st
+                priorBlock = compilationBlocked st
             put $ st { parsedModule = savedParsed
                      , currentSource = fileText
                      , currentSourceFile = nm
+                     , tcErrorCount = 0
+                     , compilationBlocked = Nothing
                      }
             let exprs = Prelude.map fst savedParsed
-            -- Check if all imported modules are loaded; defer TC if not
-            let deps = extractDependencies exprs
-                importedKeys = [intercalate "." d | d <- deps]
-                loadedKeys = loadedModules (currentModuleEnv st)
-                missingKeys = [k | k <- importedKeys, not (Map.member k loadedKeys)]
-            if Prelude.null missingKeys
-              then do
-                -- All deps loaded: run Phase 2 passes (TC + CLM)
-                runPhase2Passes
-                -- Finalize module (visibility, cache, etc.)
-                _cm <- finalizeModule nm fileText moduleNames savedPrevLoadedMods exprs
-                completed <- get
-                when (tcErrorCount completed == 0) $
-                  emitDetailedCompilerEvent stageModule EventSummary nm
-                    ("checked and lowered module " ++ nm ++ " successfully") Nothing
-                    [("source", nm), ("cache", toCachePath (cmModuleKey _cm))]
-                -- Restore accumulated parsedModule
-                st' <- get
-                let allParsed = parsedModule st' ++ prevParsedModule
-                modify (\s -> s { parsedModule = allParsed })
-              else do
-                -- Deps not loaded: defer TC, but still register Phase 1 completion
-                -- (definitions ARE available, TC is just deferred validation)
-                _cm <- finalizeModule nm fileText moduleNames savedPrevLoadedMods exprs
-                modify (\s -> s { deferredTCModules =
-                    (nm, savedParsed, missingKeys) : deferredTCModules s })
-                emitDetailedCompilerEvent stageModule EventProgress nm
-                  ("deferred type checking for module " ++ nm) Nothing
-                  [("source", nm), ("waitingFor", intercalate ", " missingKeys)]
-                -- Restore accumulated parsedModule
-                st' <- get
-                let allParsed = parsedModule st' ++ prevParsedModule
-                modify (\s -> s { parsedModule = allParsed })
+            -- Phase 1 has already built the complete semantic environment for
+            -- every source module, including legal mutually dependent groups.
+            -- Phase 2 therefore checks every module directly; waiting for
+            -- interface finalization here would create an unchecked-cache path.
+            runPhase2Passes
+            checked <- get
+            let moduleErrors = tcErrorCount checked
+                moduleBlock = compilationBlocked checked
+                moduleSucceeded = moduleErrors == 0 && moduleBlock == Nothing
+                localFailure = case moduleBlock of
+                  Just reason -> Just reason
+                  Nothing | moduleErrors > 0 ->
+                    Just (show moduleErrors ++ " type error(s) in " ++ nm)
+                  Nothing -> Nothing
+                combinedBlock = case priorBlock of
+                  Just reason -> Just reason
+                  Nothing -> localFailure
+            -- Finalization still records ownership so later diagnostics can
+            -- resolve names, but only checked modules publish cache entries.
+            compiledModule <- finalizeModule moduleSucceeded nm fileText
+              moduleNames savedPrevLoadedMods exprs
+            modify (\s -> s
+              { tcErrorCount = priorErrors + moduleErrors
+              , compilationBlocked = combinedBlock
+              })
+            when moduleSucceeded $
+              emitDetailedCompilerEvent stageModule EventSummary nm
+                ("checked and elaborated module " ++ nm ++ " successfully") Nothing
+                [("source", nm),
+                 ("cache", toCachePath (cmModuleKey compiledModule))]
+            st' <- get
+            let allParsed = parsedModule st' ++ prevParsedModule
+            modify (\s -> s { parsedModule = allParsed })
 
 -- | Load a module from cache if fresh, otherwise compile from source and cache.
 -- Returns True for a cache restoration and False for source compilation.
@@ -621,6 +625,14 @@ loadModuleTreeFromSources entryFile publishSnapshot = do
     -- Parse entry file to get its dependencies
     compilerMsg Normal "  Resolving module dependencies..."
     allModules <- liftIO $ resolveAllDeps searchPaths Set.empty [entryFile]
+    -- Cache validation must see the complete source graph before deciding any
+    -- individual hit. In SCCs, checking incrementally by traversal order can
+    -- otherwise mix a restored environment slice with the same source module.
+    graphHashes <- liftIO $ forM allModules $ \(modKey, filePath) -> do
+      contents <- TIO.readFile filePath
+      pure (modKey, hashSource contents)
+    modify (\s -> s { moduleSourceHashes = Map.union
+      (Map.fromList graphHashes) (moduleSourceHashes s) })
     compilerMsg Normal $ "  Loading " ++ show (length allModules) ++ " modules..."
     mapM_ (\(modKey, filePath) ->
       emitDetailedCompilerEvent stageModule EventProgress modKey
@@ -635,6 +647,21 @@ loadModuleTreeFromSources entryFile publishSnapshot = do
     mapM_ (\(_, filePath) -> do
         runModulePhase2 filePath
         ) phase1Modules
+    afterPhase2 <- get
+    let pendingModules = deferredTCModules afterPhase2
+    when (not (Prelude.null pendingModules)) $ do
+      let pendingNames = [name | (name, _, _) <- pendingModules]
+      emitDiagnosticNow $ addHelp
+        "Fix failed or missing imports; unchecked modules cannot enter an artifact."
+        (mkDiagnostic "TLC-PIPE-0001" stageModule SeverityError
+          GeneralDiagnostic SourceInteractive
+          "module validation did not complete"
+          ("Deferred modules: " ++ intercalate ", " pendingNames))
+      modify (\s -> s
+        { tcErrorCount = tcErrorCount s + 1
+        , compilationBlocked = Just
+            ("module validation incomplete: " ++ intercalate ", " pendingNames)
+        })
     emitDetailedCompilerEvent stageModule EventSummary "standard-library"
       "standard library module load complete" Nothing
       [("modules", show (Prelude.length allModules + 1))
@@ -643,20 +670,23 @@ loadModuleTreeFromSources entryFile publishSnapshot = do
           + if preludeRestored then 1 else 0))]
     when publishSnapshot $ do
       completed <- get
-      let moduleFiles = ("Prelude", preludeFile) : allModules
-      sourceEntries <- liftIO $ forM moduleFiles $ \(modKey, filePath) -> do
-          contents <- TIO.readFile filePath
-          return (StdlibModule modKey filePath (hashSource contents))
-      liftIO $ writeStdlibCache StdlibCache
-          { scVersion = cacheVersion
-          , scModules = sourceEntries
-          , scEnvironment = currentEnvironment completed
-          , scModuleEnvironment = currentModuleEnv completed
-          , scSourceHashes = Map.toList (moduleSourceHashes completed)
-          }
-      emitDetailedCompilerEvent stageModule EventCache "standard-library"
-        "published aggregate standard library cache" Nothing
-        [("cache", toCachePath "__stdlib__"), ("modules", show (Prelude.length moduleFiles))]
+      when (tcErrorCount completed == 0
+            && compilationBlocked completed == Nothing
+            && Prelude.null (deferredTCModules completed)) $ do
+        let moduleFiles = ("Prelude", preludeFile) : allModules
+        sourceEntries <- liftIO $ forM moduleFiles $ \(modKey, filePath) -> do
+            contents <- TIO.readFile filePath
+            return (StdlibModule modKey filePath (hashSource contents))
+        liftIO $ writeStdlibCache StdlibCache
+            { scVersion = cacheVersion
+            , scModules = sourceEntries
+            , scEnvironment = currentEnvironment completed
+            , scModuleEnvironment = currentModuleEnv completed
+            , scSourceHashes = Map.toList (moduleSourceHashes completed)
+            }
+        emitDetailedCompilerEvent stageModule EventCache "standard-library"
+          "published aggregate standard library cache" Nothing
+          [("cache", toCachePath "__stdlib__"), ("modules", show (Prelude.length moduleFiles))]
     compilerMsg Normal "  All modules loaded."
 
 restoreStdlibSnapshot :: StdlibCache -> IntState ()
@@ -757,6 +787,11 @@ loadFileWithCacheOrPhase1 modKey filePath = do
             emitDetailedCompilerEvent stageModule EventCache modKey
               ("cache miss for module " ++ modKey ++ "; compiling source") Nothing
               [("source", filePath), ("cache", toCachePath modKey), ("result", "miss")]
+            -- Dependency hashes describe source identity, not validation.
+            -- Record all of them before Phase 2 so mutually dependent modules
+            -- receive complete cache dependency metadata.
+            modify (\s -> s { moduleSourceHashes =
+              Map.insert modKey srcHash (moduleSourceHashes s) })
             loadFileQuietPhase1 filePath
             return True  -- Phase 2 still needed
 

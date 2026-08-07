@@ -13,7 +13,6 @@
 #   hs      — Haskell (GHC -O2 compiled) reference implementation
 #   js      — JavaScript (Node.js) reference implementation
 #   ghci    — Haskell (runghc interpreted), available only when requested
-#   bc      — legacy tulam bytecode VM, available only when requested
 #   native  — tulam LLVM native compilation
 #
 # Adding new backends:
@@ -68,7 +67,7 @@ for arg in "$@"; do
     --iters=*)    ITERS="${arg#*=}" ;;
     --help)
       echo "Usage: $0 [--backends=cpp,hs,js,native] [--iters=N]"
-      echo "Legacy ghci and bc runners are available only when named explicitly."
+      echo "The ghci reference runner is available only when named explicitly."
       exit 0 ;;
   esac
 done
@@ -76,7 +75,7 @@ done
 IFS=',' read -ra BACKEND_LIST <<< "$BACKENDS"
 
 for backend in "${BACKEND_LIST[@]}"; do
-  if [ "$backend" = "native" ] || [ "$backend" = "bc" ]; then
+  if [ "$backend" = "native" ]; then
     source "$PROJECT_ROOT/tests/test_common.sh"
     resolve_tulam_compiler "$PROJECT_ROOT"
     break
@@ -212,26 +211,6 @@ run_ghci() {
   fi
 }
 
-run_bc() {
-  local bench=$1
-  local iters=$2
-  local tlfile="$AWFY_DIR/AWFY_${bench}.tl"
-  if [ ! -f "$tlfile" ]; then
-    echo "SKIP"
-    return
-  fi
-  local output
-  output=$(echo -e ":load lib/Backend/LLVM/Native.tl\n:load $tlfile\n:bc run main\n:quit" | \
-    (cd "$PROJECT_ROOT" && "$TULAM_BIN") 2>&1)
-  local total
-  total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
-  if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
-    echo $(( total / iters ))
-  else
-    echo "ERR"
-  fi
-}
-
 run_native() {
   local bench=$1
   local iters=$2
@@ -355,10 +334,6 @@ fi
 if contains_backend "native" && contains_backend "js"; then
   RATIO_PAIRS+=("native:js"); RATIO_LABELS+=("nat/js")
 fi
-if contains_backend "bc" && contains_backend "ghci"; then
-  RATIO_PAIRS+=("bc:ghci"); RATIO_LABELS+=("bc/ghci")
-fi
-
 COL_RATIO=10
 
 # Helper: compute ratio string "N.Mx" from two microsecond values

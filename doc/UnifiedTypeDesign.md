@@ -45,8 +45,12 @@ source text
   -> target-independent specialization
   -> target planning and target specialization
   -> backend-neutral runtime core
-  -> bytecode / LLVM / managed / script / accelerator backend
+  -> shared verify / optimize / verify
+  -> LLVM / managed / script / accelerator target provider
 ```
+
+Every compiled target crosses this boundary. Providers cannot consume Surface
+or mutable compiler environment state directly.
 
 The canonical surface AST may retain ergonomic constructs. Stage-R may not
 retain an `ESurface` or equivalent escape hatch in a compilable declaration.
@@ -308,7 +312,7 @@ The same typed method contract can lower to:
 - a JavaScript/TypeScript class method;
 - a C++ class method;
 - a portable object layout and dispatch table;
-- a closed-world tag switch in the bytecode/native runtime.
+- a closed-world tag switch in a provider runtime.
 
 The selected representation is a target concern. Public nominal identity,
 subtyping, method types, visibility, and effects are not.

@@ -562,7 +562,7 @@ where those affect emitted code.
 
 **Risk:** Debugging by hash is painful. "Your function `#ab12cd34` failed" is not helpful.
 
-**Mitigation:** Hashes are never shown to the user unless they ask. The tooling always resolves hashes back to names. Error messages say "your function `sort` (at Collections.SortedSet, line 42) failed." The hash is available via `--verbose` or `:inspect` in the REPL.
+**Mitigation:** Hashes are never shown to the user unless they ask. The tooling always resolves hashes back to names. Error messages say "your function `sort` (at Collections.SortedSet, line 42) failed." The hash is available via `--verbose` or the front-end shell's `:inspect` command.
 
 **Risk:** Renaming a function does not change its hash.
 
@@ -604,7 +604,7 @@ These are decisions to make during implementation, not upfront:
 
 6. **Law equivalence.** Should two algebras with same functions but different laws have the same structural compatibility hash? Recommendation: yes, because laws are specifications, not implementations.
 
-7. **REPL integration.** Should REPL definitions be hashed? Recommendation: no, REPL definitions are ephemeral.
+7. **Interactive-shell integration.** Should transient definitions be hashed? Recommendation: no; they remain ephemeral until accepted into a strict artifact.
 
 8. **Backward compatibility.** File-based loading should coexist with content addressing during transition. Recommendation: compute hashes lazily on load.
 
@@ -739,4 +739,5 @@ tulam publish                   # upload hashes + manifest to shared store
 - After Pass 0 (desugar): compute hashes for all top-level definitions
 - Pass 1 (env build): populate environment using hash-backed definitions
 - Pass 3 (type check): use structural compatibility hashes for constraint resolution
-- Pass 4 (CLM convert): hash-based instance lookup in `CLMIAP` dispatch
+- Stage-R closure: hash-based evidence and instance identity resolution
+- RuntimeCore lowering: only already-resolved semantic calls enter artifacts

@@ -2,7 +2,8 @@
 ///
 /// These are declared as effects so that backends can provide target-specific
 /// handlers (e.g., Native.tl maps them to __newref/__readref/etc. primitives).
-/// The interpreter uses the default intrinsic handlers below.
+/// Compiled targets replace the default intrinsic declarations below with
+/// target refinements before RuntimeCore verification.
 module Mutable;
 
 // ============================================================================
@@ -20,7 +21,7 @@ effect MutableRef(a:Type) = {
     function modifyRef(r:Ref(a), f: a -> a) : Unit
 };
 
-/// Default interpreter handler — dispatches to intrinsics.
+/// Default intrinsic provider declaration.
 handler IntrinsicRef : MutableRef(a) = default {
     function newRef(val) = intrinsic;
     function readRef(r) = intrinsic;
@@ -46,7 +47,7 @@ effect MutableArray(a:Type) = {
     function mutPush(arr:MutArray(a), val:a) : Unit
 };
 
-/// Default interpreter handler — dispatches to intrinsics.
+/// Default intrinsic provider declaration.
 handler IntrinsicMutArray : MutableArray(a) = default {
     function newMutArray(n, val) = intrinsic;
     function mutRead(arr, i) = intrinsic;

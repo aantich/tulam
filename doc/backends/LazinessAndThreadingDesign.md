@@ -88,8 +88,8 @@ LazyObject
   }
 ```
 
-The bytecode VM can use a tagged `Value` pointing to a heap `LazyObject`. Managed
-targets can map to an equivalent once-cell/future object while preserving
+Portable and managed providers can use a tagged value pointing to a heap
+`LazyObject` or equivalent once-cell/future object while preserving
 black-hole and failure semantics.
 
 Target layout may combine state bits with the object header, but terminal value
@@ -325,17 +325,7 @@ Target regions are larger than individual tasks where profitable. Placement
 planning can keep data resident and launch a region asynchronously while the
 calling task awaits a typed completion effect.
 
-## 16. Bytecode VM
-
-The VM first supports deterministic single-thread tasks by maintaining runnable,
-blocked, timer, channel, STM, and lazy waiter queues. This validates source
-semantics and enables reproducible tests.
-
-A later VM can run multiple interpreter workers only after `Value`, module,
-handler, object, lazy, and GC/RC state are thread-safe. Host-thread execution is
-not required for the first semantic concurrency milestone.
-
-## 17. Native/LLVM Backend
+## 16. Native/LLVM Backend
 
 Native lowering needs runtime calls/IR for:
 
@@ -352,7 +342,7 @@ Ownership analysis crosses suspend points conservatively: values live across a
 suspension are retained in task/continuation frames. Last-use release executes
 on all normal, failure, and cancellation paths.
 
-## 18. Diagnostics and Profiling
+## 17. Diagnostics and Profiling
 
 Runtime diagnostics retain source metadata for task creation, scope ownership,
 handler installation, lazy allocation/force, channel wait, STM retry, and target
@@ -369,7 +359,7 @@ Profiler events include:
 - foreign blocking;
 - target launch/transfer/residence.
 
-## 19. Conformance Tests
+## 18. Conformance Tests
 
 ### Lazy
 

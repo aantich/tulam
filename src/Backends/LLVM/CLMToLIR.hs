@@ -4,8 +4,7 @@
 -- Phase A.1 subset: CLMLIT, CLMID, CLMAPP, CLMCON, CLMCASE,
 -- CLMLam/CLMLamCases, CLMFieldAccess, CLMPROG, CLMBIND, CLMERR, CLMEMPTY, CLMU.
 module Backends.LLVM.CLMToLIR
-  ( lowerModule
-  , lowerFunction
+  ( lowerFunction
   , LowerError(..)
   , sanitizeName
   -- * Declarative extern mapping (replaces hardcoded intrinsicToLIR)
@@ -350,21 +349,22 @@ lowerExpr (CLMID name) = do
   case mop of
     Just op -> return op
     Nothing -> do
-      -- Check if this is a known top-level function used as a value
-      -- (e.g., passed as argument to higher-order function).
-      -- If so, create a closure wrapper that adapts the calling convention:
-      -- closure dispatch calls funcptr(_cls, args...) but top-level functions
-      -- don't have _cls. We emit a small wrapper that forwards args without _cls.
+      -- Functions and declarative target externs are both first-class values.
+      -- Closure dispatch uses a uniform word ABI, so either kind receives an
+      -- explicit wrapper. Inline externs are expanded inside that wrapper;
+      -- target knowledge remains entirely in ExternMap.
       fmap' <- getsS lsFuncMap
-      case Map.lookup name fmap' of
-        Just (llvmName, paramTys, retTy) -> do
-          wrapperName <- wrapTopLevelAsClosure llvmName paramTys retTy
-          -- Create closure: field 0 = funcptr to the wrapper
-          clsObj <- emitFresh "fncls_" LTPtr (LAllocInline closureTag 1)
-          fpAsI64 <- emitFresh "fnfp_" LTInt64 (LPtrToInt (LFuncRef wrapperName) LTInt64)
-          void $ emitFresh "_sfnfp_" LTVoid (LStore fpAsI64 clsObj 0)
-          return clsObj
-        Nothing -> return $ LVar name LTPtr  -- unknown global reference
+      extMap <- getsS lsExternMap
+      case Map.lookup name extMap of
+        Just externInfo -> do
+          wrapperName <- wrapExternAsClosure name externInfo
+          allocateFunctionClosure wrapperName
+        Nothing -> case Map.lookup name fmap' of
+          Just (llvmName, paramTys, retTy) -> do
+            wrapperName <- wrapTopLevelAsClosure llvmName paramTys retTy
+            allocateFunctionClosure wrapperName
+          Nothing -> throwL $ "unknown value reference '" ++ name
+            ++ "' reached native LIR lowering"
 
 -- Phase N1: Ref operations — always inline as direct load/store.
 -- readRef/__readref(ref) → direct load i64 from pointer (no function call)
@@ -427,9 +427,8 @@ lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr, valExpr])
 
 -- Direct function application: CLMAPP (CLMID funcName) args
 -- Resolution order: (1) declarative ExternMap, (2) lexical value,
--- (3) known compiled function, (4) legacy intrinsic fallback. A compiled
--- Stage-R wrapper may deliberately share a historical intrinsic key and must
--- receive its complete runtime telescope before target lowering.
+-- (3) known compiled function. Target operations must be declared by the
+-- selected provider; there is no second hard-coded intrinsic registry here.
 lowerExpr (CLMAPP (CLMID funcName) args) = do
   extMap <- getsS lsExternMap
   case resolveExtern extMap funcName of
@@ -460,16 +459,8 @@ lowerExpr (CLMAPP (CLMID funcName) args) = do
             coercedOps <- zipWithM coerceArg ops (expectedPtys ++ repeat LTInt64)
             emitFresh "r_" retTy (LCall llvmName coercedOps retTy)
 
-          (Nothing, Nothing) -> case intrinsicToLIR funcName of
-            Just mkInstr -> do
-              ops <- mapM lowerExpr args
-              let instr = mkInstr ops
-              emitFresh "t_" (instrResultType instr) instr
-            -- Unknown function: assume it's a global (legacy fallback).
-            Nothing -> do
-              ops <- mapM lowerExpr args
-              let llvmName = "tulam_" ++ sanitizeName funcName
-              emitFresh "r_" LTInt64 (LCall llvmName ops LTInt64)
+          (Nothing, Nothing) -> throwL $ "unknown direct callee '" ++ funcName
+            ++ "' reached native LIR lowering"
 
 -- Immediately-applied lambda: beta-reduce (let bindings, if/then/else)
 -- CLMAPP (CLMLAM (CLMLam [vars] body)) [args] → bind vars=args, lower body
@@ -631,7 +622,7 @@ lowerExpr (CLMIAP func args) = do
   ops <- mapM lowerExpr args
   dispatchClosure funcOp ops
 
--- Phase 6: Partial application — delegate to CLMAPP (bytecode does the same)
+-- Phase 6: Partial application — use the same lowering path as CLMAPP.
 lowerExpr (CLMPAP func args) = lowerExpr (CLMAPP func args)
 
 -- Phase N8: OOP class construction. Look up the class's unique tag and
@@ -658,9 +649,9 @@ lowerExpr (CLMNEW className args) = do
     Nothing ->
       throwL $ "CLMNEW: unknown class " ++ className
 
--- Phase N8: OOP method dispatch — still TODO. The bytecode VM's own MCALL is
--- also a stub today; implementing this properly requires a tag→method switch
--- per method name across all subclasses and is tracked separately.
+-- Phase N8: OOP method dispatch — still TODO. Implementing this requires a
+-- tag→method switch per method name across all subclasses; there is no
+-- alternate execution path to use as a fallback.
 lowerExpr (CLMMCALL _ _ _)    = throwL "CLMMCALL not yet supported (Phase N8)"
 lowerExpr (CLMSCALL _ _ _)    = throwL "CLMSCALL not yet supported (Phase N8)"
 
@@ -678,9 +669,11 @@ lowerExpr (CLMENSURE body finalizer) = do
   _ <- lowerExpr finalizer
   return result
 
--- Phase 3: Opaque ref/mutarray handles — not expected after monomorphization
-lowerExpr (CLMREF _)          = return LLitNull
-lowerExpr (CLMMUTARRAY _)     = return LLitNull
+-- Compile-time evaluator handles have no stable native representation.
+lowerExpr (CLMREF refId) = throwL $
+  "compile-time reference handle escaped into native core: " ++ show refId
+lowerExpr (CLMMUTARRAY arrayId) = throwL $
+  "compile-time mutable-array handle escaped into native core: " ++ show arrayId
 
 -- Phase 3: Array literals
 lowerExpr (CLMARRAY elems) = do
@@ -697,7 +690,7 @@ lowerExpr (CLMARRAY elems) = do
     void $ emitFresh "_as_" LTVoid (LGepStore coercedVal arr offsetOp LTInt64)
   return arr
 
-lowerExpr CLMPRIMCALL         = return LLitNull  -- Bare primcall marker; should be resolved upstream
+lowerExpr CLMPRIMCALL = throwL "bare primitive marker reached native LIR lowering"
 
 -- ============================================================================
 -- Pattern check lowering
@@ -764,73 +757,70 @@ lowerOneCheck (CLMCheckLit lit scrutExpr) = do
 -- | Lower a named CLMLam to LFunctions + any generated globals.
 -- Returns a list of functions (main + any lambda-lifted helpers) and globals.
 -- The ExternMap provides declarative extern specs from Native.tl.
--- Pass Map.empty to use only the legacy intrinsicToLIR mapping.
 lowerFunction :: Name -> CLMLam -> HashMap Name (Name, [LType], LType)
               -> ExternMap
               -> HSet.HashSet Name   -- ^ Constructor names represented as null (from compilation plan)
               -> HashMap Name (Int, Int)  -- ^ Phase N8: className -> (tag, fieldCount)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
 lowerFunction name clmLam funcMap extMap nullaryTags classMeta = do
-  let llvmName = "tulam_" ++ sanitizeName name
-      vars = clmLamParams clmLam
-      -- Use types from funcTypeMap if available (correct ADT types from Lambda annotations)
-      paramTypes = case Map.lookup name funcMap of
-                     Just (_, ptys, _) -> ptys
-                     Nothing -> map (const LTInt64) vars
-      params = zipWith (\(n, _) ty -> (sanitizeName n, ty)) vars
-                       (paramTypes ++ repeat LTInt64)  -- pad with i64 if mismatch
-      retTy = case Map.lookup name funcMap of
-                Just (_, _, rt) -> rt
-                Nothing         -> LTInt64
-      initEnv = Map.fromList [(n, LVar (sanitizeName n) ty) | (n, ty) <- params]
+  case Map.lookup name funcMap of
+    Nothing -> return $ Left $ LowerError
+      ("missing checked runtime signature for function '" ++ name ++ "'")
+    Just (_, paramTypes, retTy)
+      | length paramTypes /= length vars -> return $ Left $ LowerError
+          ("runtime signature arity mismatch for function '" ++ name
+            ++ "': signature=" ++ show (length paramTypes)
+            ++ ", core=" ++ show (length vars))
+      | otherwise -> lowerChecked paramTypes retTy
+  where
+    llvmName = "tulam_" ++ sanitizeName name
+    vars = clmLamParams clmLam
+
+    lowerChecked paramTypes retTy = do
+      let params = zipWith (\(n, _) ty -> (sanitizeName n, ty)) vars paramTypes
+          initEnv = Map.fromList [(n, LVar (sanitizeName n) ty) | (n, ty) <- params]
       -- Phase N1: Analyze which Ref variables can be stack-allocated
-      clmBody = case clmLam of
-                  CLMLam _ body -> body
-                  CLMLamCases _ cases -> CLMPROG cases
-      allocaRefs = analyzeNonEscapingRefs clmBody
+          clmBody = case clmLam of
+                      CLMLam _ body -> body
+                      CLMLamCases _ cases -> CLMPROG cases
+          allocaRefs = analyzeNonEscapingRefs clmBody
       -- Phase N5: Compute whole-body variable use counts for last-use deallocation
-      bodyUseCounts = countVarUses clmBody
-      funcParamNames = HSet.fromList (map fst vars)
-      initState = emptyLowerState
-        { lsEnv = initEnv
-        , lsFuncMap = funcMap
-        , lsExternMap = extMap
-        , lsCurrentBlock = "entry"
-        , lsGlobalPrefix = sanitizeName name ++ "_"
-        , lsNullaryAsNull = nullaryTags
-        , lsAllocaRefs = allocaRefs
-        , lsBodyUseCounts = bodyUseCounts
-        , lsFuncParams = funcParamNames
-        , lsClassMeta = classMeta
-        }
-  result <- runLowerM initState $ case clmLam of
-    CLMLam _vars body -> do
-      resultOp <- lowerExpr body
-      -- Coerce result to match function return type
-      finalOp <- if retTy == LTVoid || operandType resultOp == LTVoid
-                  then return resultOp
-                  else coerceArg resultOp retTy
-      st <- getS
-      let instrs = reverse (lsCurrentInstrs st)
-          -- Tail call optimization: if the last instruction is a call whose
-          -- result is directly returned, replace call+ret with musttail call.
-          (instrs', terminator) = optimizeTailCall instrs finalOp retTy
-          finalBlock = LBlock (lsCurrentBlock st) instrs' terminator
-          -- Optimize tail calls across all blocks (handles phi+trampoline chains)
-          allBlocks = optimizeTailCalls (reverse (finalBlock : lsBlocks st))
-      return (allBlocks, reverse (lsGlobals st))
+          bodyUseCounts = countVarUses clmBody
+          funcParamNames = HSet.fromList (map fst vars)
+          initState = emptyLowerState
+            { lsEnv = initEnv
+            , lsFuncMap = funcMap
+            , lsExternMap = extMap
+            , lsCurrentBlock = "entry"
+            , lsGlobalPrefix = sanitizeName name ++ "_"
+            , lsNullaryAsNull = nullaryTags
+            , lsAllocaRefs = allocaRefs
+            , lsBodyUseCounts = bodyUseCounts
+            , lsFuncParams = funcParamNames
+            , lsClassMeta = classMeta
+            }
+      result <- runLowerM initState $ case clmLam of
+        CLMLam _vars body -> do
+          resultOp <- lowerExpr body
+          finalOp <- if retTy == LTVoid || operandType resultOp == LTVoid
+                      then return resultOp
+                      else coerceArg resultOp retTy
+          st <- getS
+          let instrs = reverse (lsCurrentInstrs st)
+              (instrs', terminator) = optimizeTailCall instrs finalOp retTy
+              finalBlock = LBlock (lsCurrentBlock st) instrs' terminator
+              allBlocks = optimizeTailCalls (reverse (finalBlock : lsBlocks st))
+          return (allBlocks, reverse (lsGlobals st))
 
-    CLMLamCases _vars cases -> do
-      (blocks, globals) <- lowerCaseChain cases retTy
-      return (blocks, globals)
+        CLMLamCases _vars cases -> lowerCaseChain cases retTy
 
-  case result of
-    Left err -> return (Left err)
-    Right ((blocks, globals), finalSt) ->
-      let attrs = computeFuncAttrs blocks
-          mainFunc = LFunction llvmName params retTy blocks False attrs
-          lifted = lsLiftedFuncs finalSt
-      in return $ Right (mainFunc : lifted, globals)
+      case result of
+        Left err -> return (Left err)
+        Right ((blocks, globals), finalSt) ->
+          let attrs = computeFuncAttrs blocks
+              mainFunc = LFunction llvmName params retTy blocks False attrs
+              lifted = lsLiftedFuncs finalSt
+          in return $ Right (mainFunc : lifted, globals)
 
 -- | Try to extract a simple tag-switch pattern from case arms.
 -- Returns (scrutinee name, [((tag, consName), body)], Maybe defaultBody) if all arms
@@ -1178,96 +1168,6 @@ lowerCaseExprChainLinear cases = do
     else emitFresh "phi_" commonTy (LPhi coercedResults commonTy)
 
 -- ============================================================================
--- Module lowering
--- ============================================================================
-
--- | Lower CLM functions to an LIR module.
--- ExternMap provides declarative extern specs; pass Map.empty for legacy mode.
-lowerModule :: Name                    -- Module name
-            -> HashMap Name CLMLam     -- clmLambdas (top-level)
-            -> HashMap Name CLMLam     -- clmInstances
-            -> [Name]                  -- Functions to compile (empty = all top-level)
-            -> ExternMap               -- Declarative extern specs from Native.tl
-            -> IO (Either LowerError LModule)
-lowerModule modName clmLams clmInsts requested extMap = do
-  let allFuncs = Map.union clmLams clmInsts
-      funcMap = Map.mapWithKey (\k lam ->
-        let llName = "tulam_" ++ sanitizeName k
-            ptys   = [inferParamType n | (n, _) <- clmLamParams lam]
-        in (llName, ptys, LTInt64)) allFuncs
-
-      toCompile
-        | null requested = Map.toList clmLams
-        | otherwise = [(n, lam) | (n, lam) <- Map.toList allFuncs, n `elem` requested]
-
-  -- Nullary-as-null disabled in lowerModule (used by unit tests).
-  -- Full null optimization is computed in NativeCompile.hs with access to Environment.
-  let globalNullary = HSet.empty :: HSet.HashSet Name
-      emptyClassMeta = Map.empty :: HashMap Name (Int, Int)
-  results <- mapM (\(n, lam) -> lowerFunction n lam funcMap extMap globalNullary emptyClassMeta) toCompile
-
-  case sequence results of
-    Left err -> return (Left err)
-    Right funcsAndGlobals -> do
-      let (funcLists, globalss) = unzip funcsAndGlobals
-          funcs = concat funcLists
-          -- Add extern declarations for non-inline externs used by the module
-          externs = externDeclarations extMap
-      return $ Right $ LModule modName (concat globalss) funcs externs
-
--- ============================================================================
--- Intrinsic mapping
--- ============================================================================
-
--- | Map intrinsic function names to LIR instruction builders.
--- Key format: "funcName\0TypeName" for instance-resolved intrinsics.
-intrinsicToLIR :: Name -> Maybe ([LOperand] -> LInstr)
--- Arithmetic
-intrinsicToLIR "add\0Int"      = Just $ \[a,b] -> LAdd a b
-intrinsicToLIR "sub\0Int"      = Just $ \[a,b] -> LSub a b
-intrinsicToLIR "mul\0Int"      = Just $ \[a,b] -> LMul a b
-intrinsicToLIR "div\0Int"      = Just $ \[a,b] -> LDiv a b
-intrinsicToLIR "rem\0Int"      = Just $ \[a,b] -> LRem a b
-intrinsicToLIR "negate\0Int"   = Just $ \[a]   -> LNeg a
-
-intrinsicToLIR "add\0Float64"  = Just $ \[a,b] -> LFAdd a b
-intrinsicToLIR "sub\0Float64"  = Just $ \[a,b] -> LFSub a b
-intrinsicToLIR "mul\0Float64"  = Just $ \[a,b] -> LFMul a b
-intrinsicToLIR "div\0Float64"  = Just $ \[a,b] -> LFDiv a b
-intrinsicToLIR "negate\0Float64" = Just $ \[a] -> LFNeg a
-
--- Comparison
-intrinsicToLIR "eq\0Int"       = Just $ \[a,b] -> LICmpEq a b
-intrinsicToLIR "neq\0Int"      = Just $ \[a,b] -> LICmpNe a b
-intrinsicToLIR "lt\0Int"       = Just $ \[a,b] -> LICmpLt a b
-intrinsicToLIR "le\0Int"       = Just $ \[a,b] -> LICmpLe a b
-intrinsicToLIR "gt\0Int"       = Just $ \[a,b] -> LICmpGt a b
-intrinsicToLIR "ge\0Int"       = Just $ \[a,b] -> LICmpGe a b
-
-intrinsicToLIR "eq\0Float64"   = Just $ \[a,b] -> LFCmpEq a b
-intrinsicToLIR "lt\0Float64"   = Just $ \[a,b] -> LFCmpLt a b
-intrinsicToLIR "le\0Float64"   = Just $ \[a,b] -> LFCmpLe a b
-intrinsicToLIR "gt\0Float64"   = Just $ \[a,b] -> LFCmpGt a b
-intrinsicToLIR "ge\0Float64"   = Just $ \[a,b] -> LFCmpGe a b
-
--- Bitwise
-intrinsicToLIR "band\0Int"     = Just $ \[a,b] -> LAnd a b
-intrinsicToLIR "bor\0Int"      = Just $ \[a,b] -> LOr a b
-intrinsicToLIR "bxor\0Int"     = Just $ \[a,b] -> LXor a b
-intrinsicToLIR "shl\0Int"      = Just $ \[a,b] -> LShl a b
-intrinsicToLIR "shr\0Int"      = Just $ \[a,b] -> LAShr a b
-
--- Print intrinsics (runtime calls)
-intrinsicToLIR "print_int"     = Just $ \[a] -> LCall "tlm_print_int" [a] LTVoid
-intrinsicToLIR "print_float"   = Just $ \[a] -> LCall "tlm_print_float" [a] LTVoid
-intrinsicToLIR "print_string"  = Just $ \[a] -> LCall "tlm_print_string" [a] LTVoid
-intrinsicToLIR "print_char"    = Just $ \[a] -> LCall "tlm_print_char" [a] LTVoid
-intrinsicToLIR "print_bool"    = Just $ \[a] -> LCall "tlm_print_bool" [a] LTVoid
-intrinsicToLIR "print_newline" = Just $ \[]  -> LCall "tlm_print_newline" [] LTVoid
-
-intrinsicToLIR _ = Nothing
-
--- ============================================================================
 -- Helpers
 -- ============================================================================
 
@@ -1299,10 +1199,6 @@ sanitizeName = concatMap go
     go '#' = "_hash_"
     go '.' = "_dot_"
     go _   = "_"
-
--- | Phase A.1: all params default to i64.
-inferParamType :: Name -> LType
-inferParamType _ = LTInt64
 
 -- | Coerce an operand to match an expected type at a call site.
 -- Inserts inttoptr/ptrtoint/zext/trunc as needed.
@@ -1417,6 +1313,48 @@ wrapTopLevelAsClosure llvmName paramTys retTy = do
           (LRet resultOp)] False ["alwaysinline"]
   modifyS $ \s -> s { lsLiftedFuncs = wrapFunc : lsLiftedFuncs s }
   return wrapperName
+
+-- | Wrap a declarative target extern as a first-class closure. This is needed
+-- when specialization exposes an extern implementation as a higher-order
+-- value (for example, an equality or display function passed to an assertion).
+-- Inline operations are emitted in the wrapper; runtime calls and LLVM
+-- intrinsics use the same ExternInfo that direct calls consume.
+wrapExternAsClosure :: Name -> ExternInfo -> LowerM Name
+wrapExternAsClosure externName externInfo = do
+  extMap <- getsS lsExternMap
+  mkInstruction <- case resolveExtern extMap externName of
+    Just builder -> return builder
+    Nothing -> throwL $ "declarative extern '" ++ externName
+      ++ "' has no valid lowering strategy"
+  cnt <- getsS lsLiftedCount
+  prefix <- getsS lsGlobalPrefix
+  modifyS $ \s -> s { lsLiftedCount = cnt + 1 }
+  let paramTys = eiParamTypes externInfo
+      retTy = eiRetType externInfo
+      wrapperName = "tulam_" ++ prefix ++ "extern_wrap_" ++ show cnt
+      indexedTypes = zip [(0 :: Int)..] paramTys
+      wrapParams = ("_cls", LTPtr) :
+        [("a" ++ show i, LTInt64) | (i, _) <- indexedTypes]
+      adaptedArgs = Prelude.map adaptClosureArgument indexedTypes
+      argInstrs = Prelude.concatMap fst adaptedArgs
+      callArgs = Prelude.map snd adaptedArgs
+      externInstr = mkInstruction callArgs
+      resultName = "_wr"
+      resultInstr = (resultName, externInstr)
+      (resultInstrs, resultOp) = packClosureResult resultName retTy
+      wrapFunc = LFunction wrapperName wrapParams LTInt64
+        [LBlock "entry" (argInstrs ++ [resultInstr] ++ resultInstrs)
+          (LRet resultOp)] False ["alwaysinline"]
+  modifyS $ \s -> s { lsLiftedFuncs = wrapFunc : lsLiftedFuncs s }
+  return wrapperName
+
+allocateFunctionClosure :: Name -> LowerM LOperand
+allocateFunctionClosure wrapperName = do
+  clsObj <- emitFresh "fncls_" LTPtr (LAllocInline closureTag 1)
+  fpAsI64 <- emitFresh "fnfp_" LTInt64
+    (LPtrToInt (LFuncRef wrapperName) LTInt64)
+  void $ emitFresh "_sfnfp_" LTVoid (LStore fpAsI64 clsObj 0)
+  return clsObj
 
 adaptClosureArgument :: (Int, LType) -> ([(Name, LInstr)], LOperand)
 adaptClosureArgument (index, targetType) =
@@ -1968,6 +1906,9 @@ liftLambda vars body = do
 
       -- Allocate closure object: field 0 = funcptr, fields 1..N = captures
       let nFields = 1 + length captureOps  -- funcptr + captures
+      when (nFields > 255) $ throwL $
+        "closure retains " ++ show (length captureOps)
+          ++ " captures; native object layout supports at most 254 captures"
       clsObj <- emitFresh "cls_" LTPtr (LAllocInline closureTag nFields)
 
       -- Store function pointer in field 0 (ptrtoint @liftedName to i64)

@@ -1,7 +1,7 @@
 /// Umbrella module that re-exports all standard library modules.
 ///
 /// Loading Base.tl brings every standard library module into scope.
-/// The REPL loads this automatically via `loadModuleTree "lib/Base.tl"`.
+/// Compiler commands load this through the normal module pipeline.
 ///
 /// Layer order:
 ///   0. Prelude      — primitive type declarations (loaded separately)

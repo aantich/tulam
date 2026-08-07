@@ -484,7 +484,7 @@ classifyLegacy body
 
 diagnosticExplanations :: [(String, String)]
 diagnosticExplanations =
-  [ ("TLC-CLI-0001", "The command line or REPL command is malformed. The diagnostic help lists the accepted form.")
+  [ ("TLC-CLI-0001", "The command line or shell command is malformed. The diagnostic help lists the accepted form.")
   , ("TLC-PROJECT-0001", "No project manifest was found at the requested path or in any parent directory.")
   , ("TLC-PROJECT-0002", "Compiler resources could not be located. Configure TULAM_HOME to identify the installation prefix.")
   , ("TLC-PROJECT-0003", "The project manifest is not syntactically valid Tulam.")
@@ -536,11 +536,10 @@ diagnosticExplanations =
   , ("TLC-TARGET-0001", "No registered target/backend satisfies the requested target name or capabilities.")
   , ("TLC-TARGET-0002", "Target planning found no reachable concrete function to compile for the requested entry point.")
   , ("TLC-TARGET-0003", "A reachable intrinsic declaration has no implementation provider for the selected target.")
-  , ("TLC-BC-0001", "The bytecode backend could not lower or execute the requested program.")
   , ("TLC-LLVM-0001", "The native backend could not lower the requested program to LLVM.")
   , ("TLC-TOOL-0001", "An external compiler or linker failed. Detailed mode includes its exit status and output.")
   , ("TLC-RUN-0001", "A compiled program failed during execution. Source and call-stack details are shown when available.")
-  , ("TLC-DEBUG-0001", "An implementation-level debug record requested through trace/debug controls.")
+  , ("TLC-DEBUG-0001", "An implementation-level debug record requested through the explicit debug control.")
   , ("TLC-INTERNAL-0001", "A compiler invariant failed. This is a compiler defect rather than a source-program error.")
   , ("TLC-LEGACY-0001", "This message comes from a producer awaiting a more specific diagnostic code; stage and source provenance remain structured.")
   ]

@@ -1421,8 +1421,8 @@ Map a monadic function over a list, discarding results.
 
 Array operations: functor, element access, and higher-order functions.
 
-Array is declared as a primitive in Prelude. Operations are backed
-by intrinsic implementations in the interpreter.
+Array is declared as a primitive in Prelude. Operations are selected during
+Stage-R specialization and lowered by the target provider.
 
 
 - **`instance Functor(Array) = intrinsic`**
@@ -2022,8 +2022,8 @@ Algebra for constructing values from UTF-8 byte arrays.
 
 Umbrella module that re-exports all standard library modules.
 
-Loading Base.tl brings every standard library module into scope.
-The REPL loads this automatically via `loadModuleTree "lib/Base.tl"`.
+Loading Base.tl brings every standard library module into scope. Compiler
+commands load it through the normal module pipeline.
 
 Layer order:
 0. Prelude      — primitive type declarations (loaded separately)
@@ -2039,5 +2039,4 @@ Layer order:
 10. SIMD         — vector types and lane operations
 11. Repr         — representation mappings
 12. Str          — UTF-8 string type
-
 

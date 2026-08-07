@@ -1,5 +1,11 @@
 # Phase A.1: LLVM Backend Foundation — Detailed Implementation Design
 
+> **Historical record — superseded.** This document describes the original
+> bring-up path from mutable environment CLM. It is not a valid compiler
+> architecture or implementation guide. The only current pipeline is defined
+> by `../CodegenDesign.md`: closed Stage-R → artifact-local RuntimeCore → shared
+> effects → verify → optimize → verify → native provider → LIR → LLVM.
+
 > Historical foundation record. This document explains the original LLVM
 > bootstrap and may show superseded intermediate representations. Current
 > surface syntax, typed elaboration, runtime architecture, and implementation

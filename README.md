@@ -3,8 +3,8 @@
 tulam is an experimental high-level language and compiler written in Haskell. It
 combines dependent functional programming, algebraic abstractions, first-class
 OOP, effects, explicit laziness, and an abstract multi-target execution model.
-The existing compiler includes an interpreter/REPL, a register bytecode VM, and
-an LLVM native backend.
+LLVM native is the current reference backend. All future backends consume the
+same closed, verified, optimized RuntimeCore artifact.
 
 The language is built from tuple/telescope data and lambdas at its core, while
 the surface language provides sums, products, Pi and Sigma types, structures,
@@ -20,7 +20,8 @@ authority and terminology.
 - [Target Design](doc/TargetDesign.md): compilation, placement, and execution
 - [Project Design](doc/ProjectDesign.md): manifests, products, dependencies, and lockfiles
 - [Implementation Plan](doc/ImplementationPlan.md): current status and roadmap
-- [Compiler Architecture](doc/UnifiedTypeDesign.md): typed elaboration boundary
+- [Compiler Pipeline](doc/CodegenDesign.md): canonical shared pipeline and provider boundary
+- [Typed Elaboration](doc/UnifiedTypeDesign.md): typed elaboration boundary
 
 ## Build and Run
 
@@ -30,8 +31,10 @@ stack exec tulam
 stack test
 ```
 
-The REPL loads `lib/Base.tl` and its module tree automatically. In a directory
-containing `tulam.project.tl`, the project driver discovers the nearest manifest:
+The no-argument front-end shell loads `lib/Base.tl`, but interactive execution
+is intentionally disabled until it is rebuilt on the canonical artifact
+pipeline. In a directory containing `tulam.project.tl`, the project driver
+discovers the nearest manifest:
 
 ```bash
 stack exec tulam -- check
@@ -47,15 +50,25 @@ The manifest is a restricted pure Tulam value checked against
 Git dependencies, abstract target profiles, and defaults. `--locked` requires
 an unchanged `tulam.lock`; `--offline` prevents dependency acquisition.
 
-Useful commands include:
+The native shell command remains available for compiler development:
 
 ```text
 :load path/to/file.tl
-:bc show functionName
-:bc run functionName
 :compile native functionName
 :quit
 ```
+
+For bounded, structured compilation telemetry (including real pass timings and
+per-function RuntimeCore lowering progress), use trace verbosity. JSON Lines is
+convenient for retaining and filtering a build log:
+
+```bash
+stack exec tulam -- build path/to/Main.tl --backend native --entry main \
+  --verbosity trace --diagnostic-detail detailed --message-format jsonl
+```
+
+Trace mode does not dump whole IR bodies. Full implementation-level IR output
+remains an explicit shell debug/inspection action.
 
 ## Test Suites
 
@@ -71,8 +84,8 @@ stack test
 ./tests/bench_native.sh
 ```
 
-LLVM native is the project reference implementation. Routine acceptance and
-performance suites do not run the legacy bytecode VM.
+LLVM native is the project reference implementation and the only current
+execution backend.
 
 The project is under active semantic and backend development. See the verified
 baseline and current failures in

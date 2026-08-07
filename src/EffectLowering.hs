@@ -15,7 +15,6 @@ module EffectLowering
   ( EffectProviderMap
   , UnhandledEffectPolicy(..)
   , EffectLoweringError(..)
-  , effectElaborationPass
   , lowerEffectProgram
   , lowerEffectProgramFrom
   , markResumptionCalls
@@ -34,15 +33,7 @@ import qualified Data.Set as Set
 import Data.Set (Set)
 
 import CLM
-import Compiler.Stage (StageId(..))
 import EffectCore
-import Logs
-import State
-  ( Environment(..)
-  , IntState
-  , InterpreterState(..)
-  , emitDiagnosticNow
-  )
 import Surface (ConsTag(..), Expr(..), Name, litTypeName)
 
 type EffectProviderMap = HashMap EffectOperationId CLMLam
@@ -72,31 +63,6 @@ data LowerContext = LowerContext
   }
 
 type LowerM = StateT Int (Either EffectLoweringError)
-
--- | Pipeline-level target-neutral pass.  Residual requests are intentionally
--- retained: target selection happens later.  Native compilation invokes the
--- same pure lowering with target providers and a rejecting policy.
-effectElaborationPass :: IntState ()
-effectElaborationPass = do
-  compilerState <- get
-  let env = currentEnvironment compilerState
-      topProgram = clmLambdas env
-      instanceProgram = clmInstances env
-      program = Map.union (clmLambdas env) (clmInstances env)
-  case lowerEffectProgram PreserveUnhandledEffects Map.empty program of
-    Left loweringError -> do
-      emitDiagnosticNow $ mkDiagnostic "TLC-EFFECT-0006" (StageId "effects")
-        SeverityError StaticDiagnostic SourceInteractive
-        "effect elaboration failed" (renderEffectLoweringError loweringError)
-      modify (\state -> state
-        { compilationBlocked = Just (renderEffectLoweringError loweringError) })
-    Right lowered -> do
-      let keep original = Map.filterWithKey (\name _ -> Map.member name original) lowered
-          env' = env
-            { clmLambdas = keep topProgram
-            , clmInstances = keep instanceProgram
-            }
-      modify (\state -> state { currentEnvironment = env' })
 
 -- | Lower a complete reachable CLM program.  The whole map is required because
 -- a lexical handler must be able to see requests reached through ordinary

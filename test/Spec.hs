@@ -6,6 +6,7 @@ import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict
 import qualified Data.Text as T
 import Data.Char (isDigit, isUpper)
+import Data.Maybe (isJust)
 
 import Surface
 import CLM
@@ -27,10 +28,9 @@ import qualified Data.Sequence as Seq
 import System.Directory (doesFileExist, doesDirectoryExist, listDirectory)
 import System.FilePath ((</>), takeExtension)
 import CaseOptimization (positivityCheckPass, terminationCheckPass, coverageCheckPass)
-import Pipeline (installDefaultHandlers)
 import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
 import LLVMSpec (llvmTests)
-import BytecodeSpec (bytecodeTests)
+import PipelineArchitectureSpec (pipelineArchitectureTests)
 import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName, rewriteClassCalls)
 import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabEvidence(..),
                  ElabField(..),
@@ -44,16 +44,14 @@ import qualified ElabMetadata as EM
 import ElabObligation (ObligationOrigin(..), SemanticObligation(..), SemanticWitness(..),
                        EvidenceFailure(..), EvidenceFailureKind(..),
                        witnessSemanticId)
-import ElabToCLM (ElabCLMResult(..), LoweredCall(..), lowerElabLambda,
+import ElabToCLM (ElabCLMResult(..), LoweredCall(..), LoweringProviders(..),
+                  emptyLoweringProviders, lowerElabLambda,
                   specializeElabLambdaTypes)
 import Evidence
 import CompileDriver (EvidencePlanIssue(..), evidenceIssueCode,
                       collectEvidenceIssuesR)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
 import CLMOptimize (CLMOptPass(..), allCLMPasses, freeVarsCLM)
-import Backends.Bytecode.Compile (compileCLMModuleWithDebug)
-import Backends.Bytecode.Module (lookupSourceAtPC, bmFunctions, fiEntry)
-import qualified Data.Vector as V
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -63,7 +61,6 @@ setupEnv = do
   where
     setup = do
         loadModuleTree baseModulePath
-        installDefaultHandlers
 
 -- Helper: run an IntState action with a fresh state
 runFresh :: IntState a -> IO a
@@ -160,7 +157,7 @@ main = do
 
             it "renders stable human, JSON Lines, and SARIF diagnostics" $ do
                 let span' = SourceSpan "sample.tl" (SourcePosition 2 3) (SourcePosition 2 7)
-                    diagnostic = withTarget "bytecode" $
+                    diagnostic = withTarget "native" $
                       addFix (FixIt span' "1" "replace with an Int" MachineApplicable) $
                       addLabel span' "this expression has type Bool" $
                       addHelp "Choose an Int expression."
@@ -194,16 +191,6 @@ main = do
                 detailed `shouldSatisfy` isInfixOf "source: sample.tl"
                 detailed `shouldSatisfy` isInfixOf "owner: TypeCheck"
 
-            it "emits declaration provenance into bytecode source maps" $ do
-                let origin = SourceInfo 7 5 "origin.tl" ""
-                    functions = Map.singleton "main" (CLMLam [] (CLMLIT (LInt 1)))
-                case compileCLMModuleWithDebug "debug" functions Map.empty (Map.singleton "main" origin) of
-                  Left problem -> expectationFailure (show problem)
-                  Right bytecode -> do
-                    V.length (bmFunctions bytecode) `shouldBe` 1
-                    let entry = fiEntry (V.head (bmFunctions bytecode))
-                    lookupSourceAtPC bytecode entry `shouldBe` Just origin
-
             it "routes all timed pipeline calls through registered IDs" $ do
                 sourceFiles <- findHaskellSources ["src", "app"]
                 sources <- mapM readFile sourceFiles
@@ -214,6 +201,21 @@ main = do
                 [ passName pass | pass <- allCLMPasses
                   , lookupPass (PassId ("clm." ++ passName pass)) == Nothing ]
                   `shouldBe` []
+
+            it "has no competing global, bytecode, or direct-source compiler pipeline" $ do
+                sourceFiles <- findHaskellSources ["src", "app"]
+                sources <- mapM readFile sourceFiles
+                let combined = concat sources
+                mapM_ (\legacyName -> combined `shouldSatisfy`
+                    (not . isInfixOf legacyName))
+                  [ "clmLambdas"
+                  , "clmInstances"
+                  , "exprToCLMTC"
+                  , "lambdaToCLMLambda"
+                  , "lamToCLMPass"
+                  , "compile2JSpass"
+                  , "Backends.Bytecode"
+                  ]
 
             it "blocks execution artifacts when an unregistered pass is attempted" $ do
                 let silent = emptyIntState
@@ -382,12 +384,13 @@ main = do
                 issues `shouldBe` []
 
         llvmTests
-        bytecodeTests
+        pipelineArchitectureTests
         describe "Class dispatch lowering" $ do
             it "rewrites type-wrapped field calls to the dynamic dispatcher" $ do
                 let dispatcher = methodDispatcherName "speak"
                     plan = ClassDispatchPlan
                         (Map.singleton dispatcher (CLMLam [] CLMEMPTY))
+                        Map.empty
                         Map.empty
                         Map.empty
                     input = CLMLam [] $ CLMAPP
@@ -1285,9 +1288,11 @@ main = do
 
             describe "Phase 2 source rejection programs" $ do
                 let expectTypeRejection path = do
-                        diagnostics <- runAndGetWarnings st (loadFileQuiet path)
-                        diagnostics `shouldSatisfy`
-                            Prelude.any ("[TC]" `isInfixOf`)
+                        rejected <- evalStateT
+                            (execStateT (loadFileQuiet path) st)
+                            initLogState
+                        tcErrorCount rejected `shouldSatisfy` (> 0)
+                        compilationBlocked rejected `shouldSatisfy` isJust
 
                 it "rejects Refl for definitionally distinct values" $
                     expectTypeRejection "tests/programs/neg/neg_phase2_bad_refl.tl"
@@ -1416,7 +1421,7 @@ main = do
                           , instanceLambdasR = Map.singleton "combine\0Int" methodR
                           }
                         lowered = elabCLMLambda
-                          (lowerElabLambda evidenceEnv Map.empty Map.empty callerR)
+                          (lowerElabLambda evidenceEnv emptyLoweringProviders callerR)
                     case lowered of
                       CLMLam [] (CLMAPP (CLMID "combine\0Int")
                           [CLMTUPLE _, CLMLIT (LInt 7)]) -> pure ()
@@ -1535,7 +1540,8 @@ main = do
                                   (NTuple [(Just "x", Id "Int"), (Just "y", Id "Int")])
                         case toStageRLambda initialEnvironment Map.empty ("flatRuntime", lam) of
                             Just (_, rlam) ->
-                                let result = lowerElabLambda initialEnvironment Map.empty Map.empty rlam
+                                let result = lowerElabLambda initialEnvironment
+                                      emptyLoweringProviders rlam
                                 in elabCLMLambda result `shouldBe`
                                     CLMLam
                                       [("x", CLMID "Int"), ("y", CLMID "Int")]
@@ -2108,7 +2114,8 @@ main = do
                                   (App (Id "callee") [Lit (LInt 7)]) (Id "Int")
                         case toStageRLambda initialEnvironment Map.empty ("caller", lam) of
                             Just (_, rlam) ->
-                                let result = lowerElabLambda initialEnvironment Map.empty Map.empty rlam
+                                let result = lowerElabLambda initialEnvironment
+                                      emptyLoweringProviders rlam
                                 in case (elabCLMLambda result, elabCLMCalls result) of
                                     (CLMLam [] (CLMAPP (CLMID "callee") [CLMLIT (LInt 7)]),
                                      [LoweredCall callId _ DirectCall]) ->
@@ -2140,7 +2147,10 @@ main = do
                                 (Id "Bool")
                         case toStageRLambda env Map.empty ("compareDigits", lam) of
                             Just (_, rlam) ->
-                                elabCLMLambda (lowerElabLambda env targetMap Map.empty rlam)
+                                elabCLMLambda (lowerElabLambda env
+                                  emptyLoweringProviders
+                                    { loweringProviderInstances = targetMap }
+                                  rlam)
                                   `shouldBe` CLMLam
                                     [("x", CLMID "Digit"), ("y", CLMID "Digit")]
                                     (CLMAPP (CLMID digitKey) [CLMID "x", CLMID "y"])
@@ -2174,7 +2184,10 @@ main = do
                         case toStageRLambda env Map.empty ("addInts", lam) of
                             Just (_, rlam) -> do
                                 let lowered = elabCLMLambda
-                                      (lowerElabLambda env targetMap Map.empty rlam)
+                                      (lowerElabLambda env
+                                        emptyLoweringProviders
+                                          { loweringProviderInstances = targetMap }
+                                        rlam)
                                 lowered `shouldBe` CLMLam
                                   [("x", CLMID "Int"), ("y", CLMID "Int")]
                                   (CLMAPP (CLMID "__add_i64")
@@ -2199,7 +2212,8 @@ main = do
                                 (Id "Bool")
                         case toStageRLambda env Map.empty ("defaultCompare", lam) of
                             Just (_, rlam) ->
-                                elabCLMLambda (lowerElabLambda env Map.empty Map.empty rlam)
+                                elabCLMLambda (lowerElabLambda env
+                                  emptyLoweringProviders rlam)
                                   `shouldBe` CLMLam
                                     [("x", CLMID "Digit"), ("y", CLMID "Digit")]
                                     (CLMAPP (CLMID digitKey) [CLMID "x", CLMID "y"])
@@ -2223,7 +2237,7 @@ main = do
                                ("useDictionary", lam) of
                             Just (_, rlam) ->
                                 elabCLMLambda (lowerElabLambda initialEnvironment
-                                  Map.empty Map.empty rlam) `shouldBe`
+                                  emptyLoweringProviders rlam) `shouldBe`
                                     CLMLam
                                       [("dictionary", CLMID "Dictionary"),
                                        ("item", CLMID "Int")]
@@ -3959,12 +3973,12 @@ main = do
                     let result = normalizeTy env (App (Id "plus") [Meta 0, Id "Z"])
                     result `shouldBe` App (Id "plus") [Meta 0, Id "Z"]
 
-                it "exprToCLMTC: Z → CLMCON Z 0 []" $ do
-                    let result = exprToCLMTC env (Id "Z")
+                it "type normalizer encodes Z as CLMCON Z 0 []" $ do
+                    let result = typeTermToNormalizationCLM env (Id "Z")
                     result `shouldBe` CLMCON (ConsTag "Z" 0) []
 
-                it "exprToCLMTC: Succ(Z) → CLMCON Succ 1 [CLMCON Z 0 []]" $ do
-                    let result = exprToCLMTC env (App (Id "Succ") [Id "Z"])
+                it "type normalizer encodes Succ(Z) as nested constructors" $ do
+                    let result = typeTermToNormalizationCLM env (App (Id "Succ") [Id "Z"])
                     result `shouldBe` CLMCON (ConsTag "Succ" 1) [CLMCON (ConsTag "Z" 0) []]
 
                 it "clmToExpr: CLMCON Z → Id Z" $ do
@@ -4057,22 +4071,22 @@ main = do
                         result = normalizeTy env (App (Id "compare") [Id "Z", natSZ])
                     result `shouldBe` Id "LessThan"
 
-                -- exprToCLMTC edge cases
-                it "exprToCLMTC: function name → CLMID" $ do
-                    let result = exprToCLMTC env (Id "plus")
+                -- Private compile-time normalization encoding edge cases.
+                it "type normalizer encodes a function name as CLMID" $ do
+                    let result = typeTermToNormalizationCLM env (Id "plus")
                     result `shouldBe` CLMID "plus"
 
-                it "exprToCLMTC: Id → CLMID" $ do
-                    let result = exprToCLMTC env (Id "a")
+                it "type normalizer encodes an Id as CLMID" $ do
+                    let result = typeTermToNormalizationCLM env (Id "a")
                     result `shouldBe` CLMID "a"
 
-                it "exprToCLMTC: U (LConst 0) → CLMU (LConst 0)" $ do
-                    let result = exprToCLMTC env (U (LConst 0))
+                it "type normalizer encodes U (LConst 0) as CLMU" $ do
+                    let result = typeTermToNormalizationCLM env (U (LConst 0))
                     result `shouldBe` CLMU (LConst 0)
 
-                it "exprToCLMTC: nested constructor Succ(Succ(Z))" $ do
+                it "type normalizer encodes nested constructor Succ(Succ(Z))" $ do
                     let n2 = App (Id "Succ") [App (Id "Succ") [Id "Z"]]
-                        result = exprToCLMTC env n2
+                        result = typeTermToNormalizationCLM env n2
                     result `shouldBe` CLMCON (ConsTag "Succ" 1) [CLMCON (ConsTag "Succ" 1) [CLMCON (ConsTag "Z" 0) []]]
 
                 -- clmToExpr edge cases

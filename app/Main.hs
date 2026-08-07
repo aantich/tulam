@@ -26,23 +26,17 @@ import Surface
 import Pipeline
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness, terminationCheckPass, positivityCheckPass, coverageCheckPass)
 import TypeCheck (typeCheckPass, typeAnnotatePass)
-import TypeElaborate (elaborateExpr)
 import TypeElaborate (typeElaboratePass)
--- addBinding, traceExpr, installDefaultHandlers are in Pipeline (imported unqualified)
 import CLM (pprSummary)
 import ElabCore (ElabLambda(..), validateStageRExpr)
-import Backends.Bytecode.Runner (runBytecode, evalInteractive, compileToBytecodeDiagnostic, BytecodeResult(..))
 import Logs
 import Util.PrettyPrinting as TC
 import ModuleSystem (loadModuleTree, loadFileQuiet, loadResolvedModules, baseModulePath, preludeModulePath, runModulePasses, extractDependencies, resolveModulePath, extractModulePath)
 import Project
 import qualified Data.Set as Set
 import Interface (cacheVersion, toCachePath, ensureCacheDir)
-import CLMOptimize (runCLMOptPasses, allCLMPasses, CLMOptPass(..))
-import EffectLowering (effectElaborationPass)
+import CLMOptimize (allCLMPasses, CLMOptPass(..))
 import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), NativeDebugInfo(..), defaultNativeConfig)
-import Backends.Bytecode.Module (dumpModule)
-import Backends.Bytecode.Value (valToString)
 
 import Text.Pretty.Simple (pPrint, pShow)
 
@@ -71,12 +65,14 @@ processNew :: T.Text -> IntState ()
 processNew line = do
     res <- runRegisteredPass (PassId "parse") (parseToplevel line)
     case res of
-        Right ex -> do
+        Right _ -> do
             logDetail "Parsed one top-level expression."
-            traceExpr ex
-            addBinding ex
-            flushLogs
-            -- processSurfaceExpr ex -- processing expressions one by one
+            emitDiagnosticNow $ addHelp
+              "Use a source file with `tulam check`, `tulam build`, or `tulam run`; interactive execution will be rebuilt on the canonical artifact pipeline."
+              (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError
+                GeneralDiagnostic SourceInteractive
+                "interactive evaluation is unavailable"
+                "Interactive execution is disabled until it is rebuilt over closed Stage-R and RuntimeCore.")
         Left err -> do
             -- it's not a top level expression, trying interactive expression
             res1 <- runRegisteredPass (PassId "parse") (parseExpr line)
@@ -87,21 +83,12 @@ processNew line = do
                     mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
                       (parseErrorSourceInfo err1) "could not parse interactive input"
                       (parseErrorMessage err1)
-                Right ex1 -> do
-                    -- Desugar the expression (BinaryOp → App, IfThenElse → match, etc.)
-                    let ex = desugarActions . desugarStringLiterals . afterparse $ traverseExpr afterparse ex1
-                    -- Phase 2: Add Typed wrappers from environment info before bytecode compilation.
-                    -- This gives mono type information for dispatch resolution in REPL expressions.
-                    st <- get
-                    let env = currentEnvironment st
-                        ex' = elaborateExpr env Map.empty Nothing ex
-                    result <- liftIO $ evalInteractive env st ex'
-                    case result of
-                        BCRunOK val -> liftIO $ putStrLn $ T.unpack (valToString val)
-                        BCCompileError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Error: " ++ e
-                        BCRuntimeError e -> liftIO $ putStrLn $ TC.as [TC.bold, TC.red] "Runtime error: " ++ e
-                        BCDiagnostic diagnostic -> emitDiagnosticNow diagnostic
-                        _ -> pure ()
+                Right _ -> emitDiagnosticNow $ addHelp
+                    "Use a source file with `tulam run`; interactive execution will be rebuilt as a client of the canonical artifact pipeline."
+                    (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError
+                      GeneralDiagnostic SourceInteractive
+                      "interactive evaluation is unavailable"
+                      "Interactive expression execution is unavailable while it is rebuilt on the canonical artifact pipeline.")
 
 
 showHelp :: IO ()
@@ -110,7 +97,7 @@ showHelp = do
     putStrLn ":h[elp]           -- this message"
     putStrLn ":q[uit]           -- quit"
     putStrLn ":a[ll]            -- list everything that was parsed, -d - in core format"
-    putStrLn ":l[oad] <name>    -- load and interpret file <name>"
+    putStrLn ":l[oad] <name>    -- load and check file <name>"
     putStrLn ":s[et] <command>  -- set environment and feedback controls"
     putStrLn ":s diagnostic-detail concise|normal|detailed|explain"
     putStrLn ":s verbosity silent|errors|warnings|normal|verbose|trace"
@@ -125,8 +112,6 @@ showHelp = do
     putStrLn ":s opt:<name> on/off    -- toggle individual pass"
     putStrLn ":s opt:none             -- disable all passes"
     putStrLn ":e[nv]            -- show current environment"
-    putStrLn ":clm              -- show CLM (core list machine) format functions"
-    putStrLn ":clm-raw          -- show pre-optimization CLM (raw)"
     putStrLn ":inspect <name>        -- show full detail of a type, function, or constructor"
     putStrLn ":list <types, functions, constructors, targets> [-d] -- list all global functions / types / constructors / target decls"
     putStrLn ":cache status         -- show module cache stats"
@@ -379,10 +364,8 @@ inspectName name = do
         foundFunc = Map.lookup name (topLambdas env)
         foundCons = Map.lookup name (constructors env)
         foundInst = findInstances name env
-        foundClm  = Map.lookup name (clmLambdas env)
     let noneFound = not (isJust' foundType) && not (isJust' foundFunc)
                   && not (isJust' foundCons) && Prelude.null foundInst
-                  && not (isJust' foundClm)
     if noneFound
       then liftIO $ putStrLn $ TC.as [red] ("  Not found: " ++ name)
       else do
@@ -420,13 +403,6 @@ inspectName name = do
               ) foundInst
             putStrLn ""
           else return ()
-        -- CLM lambda
-        case foundClm of
-          Just clm -> liftIO $ do
-            putStrLn $ TC.as [bold, underlined] "CLM"
-            putStrLn $ indent 2 ++ ppr clm
-            putStrLn ""
-          Nothing -> return ()
   where
     isJust' Nothing = False
     isJust' (Just _) = True
@@ -462,9 +438,6 @@ processCommand (":set":s:xs) = processSet s xs
 processCommand (":compile":"native":args) = compileNativeCmd args False
 processCommand (":compile":"native-ir":args) = compileNativeCmd args True
 processCommand (":compile":_) = liftIO $ putStrLn "Usage: :compile native [funcName] | :compile native-ir [funcName]"
-processCommand (":bc":"run":args) = runBytecodeCmd args
-processCommand (":bc":"disasm":args) = disasmBytecodeCmd args
-processCommand (":bc":_) = liftIO $ putStrLn "Usage: :bc run <funcName> | :bc disasm <funcName>"
 processCommand (":inspect":name:_) = inspectName name
 processCommand (":inspect":_) = liftIO $ putStrLn "Usage: :inspect <name>"
 processCommand (":explain":code:_) = case explainDiagnosticCode code of
@@ -546,41 +519,6 @@ processCommand (":list":"targets":_) = do
             forM_ (Map.toList handMap) $ \(nm, (eff, _, _)) ->
                 liftIO $ putStrLn $ "  " ++ nm ++ " : " ++ eff
 
-processCommand (":clm":"-d":_) = do
-    liftIO $ putStrLn "\n--------------- CLM LAMBDAS ----------------"
-    res <- get >>= \s -> pure ( (clmLambdas . currentEnvironment) s)
-    let fkeys = Map.keys res
-    liftIO $ mapM_ (fenv1 res) fkeys
-    where fenv1 ts tk = do 
-                        let (Just tt) = Map.lookup tk ts
-                        putStrLn $ (TC.as [bold,green] (tk ++ ":")) ++ "\n  "
-                        pPrint tt
-
-
-processCommand (":clm":_) = do
-    liftIO $ putStrLn "\n--------------- CLM LAMBDAS ----------------"
-    res <- get >>= \s -> pure ( (clmLambdas . currentEnvironment) s)
-    let fkeys = Map.keys res
-    liftIO $ mapM_ (fenv1 res) fkeys
-    where fenv1 ts tk = do
-                        let (Just tt) = Map.lookup tk ts
-                        putStrLn $ (TC.as [bold,green] (tk ++ ":"))
-                        putStrLn $ ppr tt
-
-processCommand (":clm-raw":_) = do
-    liftIO $ putStrLn "\n--------------- RAW CLM LAMBDAS (pre-optimization) ----------------"
-    res <- get >>= \s -> pure ( (rawCLMLambdas . currentEnvironment) s)
-    if Map.null res
-        then liftIO $ putStrLn "(no raw CLM snapshot — optimization may be disabled)"
-        else do
-            let fkeys = Map.keys res
-            liftIO $ mapM_ (fenv1 res) fkeys
-    where fenv1 ts tk = do
-                        let (Just tt) = Map.lookup tk ts
-                        putStrLn $ (TC.as [bold,green] (tk ++ ":"))
-                        putStrLn $ ppr tt
-
-
 processCommand (":env":_) = do
     fl <- gets currentFlags
     liftIO $ print fl
@@ -596,14 +534,6 @@ processCommand (":all":_) = do
     mod <- get >>= \s -> pure (parsedModule s)
     liftIO (mapM_ (\(ex,_) -> (putStrLn . ppr) ex ) mod )
     
-   
-
-{- 
-liftIO $ putStrLn "\n--------------- JS REALM ----------------"
-    jsp <- get >>= \s -> pure ( (outProgram . currentEnvironment) s)
-    liftIO $ mapM_ putStrLn jsp
--}
-
 processCommand (":cache":"status":_) = do
     let dir = ".tulam-cache/v" ++ show cacheVersion
     exists <- liftIO $ doesDirectoryExist dir
@@ -693,39 +623,13 @@ compileNativeCmd args emitIR = do
                         [f] -> Just f
                         _   -> Nothing
                     }
-            result <- liftIO $ compileNative env st config funcNames
+            result <- compileNative env st config funcNames
             case result of
                 CompileOK path -> liftIO $ putStrLn $ TC.as [TC.bold, TC.green] "Compiled: " ++ path
                 CompileIR ir   -> liftIO $ putStr ir
                 CompileError e -> emitDiagnosticNow $ mkDiagnostic "TLC-LLVM-0001" stageLLVM
                   SeverityError TargetDiagnostic SourceInteractive "native compilation failed" e
                 CompileDiagnostic diagnostic -> emitDiagnosticNow diagnostic
-
--- | Run function(s) via bytecode VM.
-runBytecodeCmd :: [String] -> IntState ()
-runBytecodeCmd [] = liftIO $ putStrLn "Usage: :bc run <funcName> [funcName2 ...]"
-runBytecodeCmd args = do
-    st <- get
-    let env = currentEnvironment st
-    result <- liftIO $ runBytecode env st args
-    case result of
-        BCRunOK val    -> liftIO $ putStrLn $ TC.as [TC.bold, TC.green] "Result: " ++ show val
-        BCCompileError e -> emitDiagnosticNow $ mkDiagnostic "TLC-BC-0001" stageBytecode
-          SeverityError TargetDiagnostic SourceInteractive "bytecode compilation failed" e
-        BCRuntimeError e -> emitDiagnosticNow $ mkDiagnostic "TLC-RUN-0001" stageBytecodeRuntime
-          SeverityError RuntimeDiagnostic SourceInteractive "bytecode execution failed" e
-        BCDiagnostic diagnostic -> emitDiagnosticNow diagnostic
-        BCDisassembly d  -> liftIO $ putStr d
-
--- | Disassemble function(s) to bytecode.
-disasmBytecodeCmd :: [String] -> IntState ()
-disasmBytecodeCmd [] = liftIO $ putStrLn "Usage: :bc disasm <funcName> [funcName2 ...]"
-disasmBytecodeCmd args = do
-    st <- get
-    let env = currentEnvironment st
-    case compileToBytecodeDiagnostic env st args of
-        Left diagnostic -> emitDiagnosticNow diagnostic
-        Right bm -> liftIO $ putStr (dumpModule bm)
 
 -- various environment settings
 -- processSet :: String -> IntState ()
@@ -935,7 +839,7 @@ feedbackUsage usage = emitDiagnosticNow $
       (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError GeneralDiagnostic
         SourceInteractive "invalid feedback setting" usage)
 
--- | Parse a SafetyPolicy argument from REPL. Accepts error|warn|off, plus
+-- | Parse a SafetyPolicy shell argument. Accepts error|warn|off, plus
 -- on (→error) and off (→off) for back-compat with the old Bool-style flags.
 parseSafetyArg :: String -> Maybe SafetyPolicy
 parseSafetyArg s = case s of
@@ -981,7 +885,7 @@ loadFileNew nm = do
 loadFileNewImpl :: String -> IntState ()
 loadFileNewImpl nm = do
     -- Entry-module loading is transactional. A failed declaration must not
-    -- remain visible in the REPL, and a later corrected load starts with fresh
+    -- remain visible in the shell, and a later corrected load starts with fresh
     -- per-compilation failure state.
     loadSnapshot <- get
     modify (\s -> s { tcErrorCount = 0, compilationBlocked = Nothing })
@@ -1061,7 +965,7 @@ loadFileNewImpl nm = do
                 flushLogs
                 timedPass (PassId "cases.optimize") caseOptimizationPass
                 timedPass (PassId "safety.sealed") checkSealedExhaustiveness
-                -- T1.2: run positivity + coverage checks in the REPL load path
+                -- T1.2: run positivity + coverage checks in the shell load path
                 -- too (previously only runModulePasses did this). They share the
                 -- tcErrorCount counter with the TC, and the halt check below
                 -- picks up their PolicyError diagnostics.
@@ -1071,7 +975,7 @@ loadFileNewImpl nm = do
                 -- T1.2: if safety passes (positivity/coverage) emitted errors
                 -- under PolicyError, halt before the type checker runs. The
                 -- file is still registered as "loaded" so the user can inspect
-                -- the error in the REPL; the rest of the pipeline is skipped.
+                -- the error in the shell; the rest of the pipeline is skipped.
                 stSafety <- get
                 let safetyErrs = tcErrorCount stSafety
                     safetyStrict = strictTypes (currentFlags stSafety)
@@ -1132,7 +1036,6 @@ loadFileNewImpl nm = do
                       , compilationBlocked = compilationBlocked stFinal
                       , diagnosticBuffer = diagnosticBuffer stFinal
                       }
-                -- compile2JSpass
                 -- showAllLogsWSource
                 -- clearAllLogs
                 -- mod <- get >>= \s -> pure (parsedModule s)
@@ -1184,7 +1087,6 @@ runCurrentModulePhase2 modNm = do
     flushLogs
     timedPass (PassId "types.annotate") typeAnnotatePass
     timedPass (PassId "types.check") typeCheckPass
-    timedPass (PassId "types.elaborate") typeElaboratePass
     flushLogs
     st <- get
     let errs = tcErrorCount st
@@ -1195,24 +1097,19 @@ runCurrentModulePhase2 modNm = do
         modify (\s -> s { compilationBlocked = Just
             (show errs ++ " type error(s) in " ++ modNm) })
         compilerMsg Errors $ "[TC] " ++ show errs ++ " type error(s) in " ++ modNm
-            ++ ". Halting before CLM generation (strict mode)."
+            ++ ". Halting before artifact planning (strict mode)."
         flushLogs
         pure False
       else do
-        timedPass (PassId "clm.lower") lamToCLMPass
-        flushLogs
-        timedPass (PassId "effects.elaborate") effectElaborationPass
-        flushLogs
-        timedPass (PassId "clm.optimize") runCLMOptPasses
+        timedPass (PassId "types.elaborate") typeElaboratePass
         flushLogs
         completed <- get
         let env = currentEnvironment completed
         emitDetailedCompilerEvent stageModule EventSummary modNm
-          ("checked and lowered module " ++ modNm ++ " successfully") Nothing
+          ("checked and elaborated module " ++ modNm ++ " successfully") Nothing
           [("source", modNm)
           , ("errors", "0")
-          , ("environmentTypedFunctions", show (Map.size (topLambdasR env)))
-          , ("environmentCLMFunctions", show (Map.size (clmLambdas env)))]
+          , ("environmentTypedFunctions", show (Map.size (topLambdasR env)))]
         pure True
 
 -- | Register a module in loadedModules by its file path.
@@ -1254,8 +1151,8 @@ loop = do
                 -- otherwise parsing our language input
                 _ -> lift (processNew $ T.pack input) >> loop
 
-runInterpreter :: Bool -> InputTState ()
-runInterpreter noStdlib = do
+runFrontEndShell :: Bool -> InputTState ()
+runFrontEndShell noStdlib = do
     if noStdlib
         then do
             liftIO $ putStrLn "Skipping standard library (--nostdlib)."
@@ -1263,12 +1160,11 @@ runInterpreter noStdlib = do
         else do
             liftIO $ putStrLn "Loading standard library..."
             lift $ loadModuleTree baseModulePath
-            lift $ installDefaultHandlers
             liftIO $ putStrLn "Ready."
     loop
 
 data DriverMode
-    = DriverRepl
+    = DriverShell
     | DriverCheck FilePath
     | DriverRun FilePath
     | DriverBuild FilePath
@@ -1305,7 +1201,7 @@ data DriverOptions = DriverOptions
     } deriving Show
 
 defaultDriverOptions :: DriverOptions
-defaultDriverOptions = DriverOptions DriverRepl False "native" "main" Nothing
+defaultDriverOptions = DriverOptions DriverShell False "native" "main" Nothing
     DetailNormal Normal RemarksOff FormatHuman ColorAuto 100 FPContractOff False
     Nothing Nothing Nothing False False
 
@@ -1341,11 +1237,11 @@ runDriver options
         Just explanation -> putStrLn (code ++ ": " ++ explanation)
         Nothing -> hPutStrLn stderr ("unknown diagnostic code: " ++ code) >> exitFailure
       DriverStages -> mapM_ printStage allStages
-      DriverRepl -> do
+      DriverShell -> do
         state <- configuredState options
         greetings
         runIntState (runInputT defaultSettings {historyFile=Just "./.tulam_history"}
-          (runInterpreter (driverNoStdlib options))) state
+          (runFrontEndShell (driverNoStdlib options))) state
       DriverProject command requested -> runProjectCommand options command
         (driverProduct options `orElse` requested)
       mode -> runBatch options mode
@@ -1500,7 +1396,7 @@ compileProject options command compilerRoot plan = do
     if driverBackend options /= "native"
       then projectFailure $ ProjectProblem "TLC-PROJECT-0020"
         "project backend is unavailable"
-        "Project products currently compile through the LLVM native reference target; single-file bytecode remains a legacy debug option."
+        "Project products currently compile through the LLVM native reference target."
         (manifestPath (planManifest plan))
       else if not availableTarget
       then projectFailure $ ProjectProblem "TLC-PROJECT-0020"
@@ -1570,7 +1466,7 @@ compileProjectNative options command compilerRoot plan selectedFP entry compiled
       , ("optimization", show optimization)
       , ("fpContract", fpContractModeName selectedFP)
       , ("debugInfo", show debugInfo)]
-    result <- liftIO $ compileNative (currentEnvironment compiledState) compiledState config [entryName]
+    result <- compileNative (currentEnvironment compiledState) compiledState config [entryName]
     case result of
       CompileError problemText -> projectBackendFailure stageLLVM "TLC-LLVM-0001"
         "native project compilation failed" problemText
@@ -1656,42 +1552,36 @@ batchAction :: DriverOptions -> DriverMode -> IntState Bool
 batchAction options mode = do
     unless (driverNoStdlib options) $ do
       loadModuleTree baseModulePath
-      installDefaultHandlers
-    let sourceFile = case mode of
-          DriverCheck file -> file
-          DriverRun file -> file
-          DriverBuild file -> file
-          _ -> ""
-    when (driverBackend options == "native" && not (driverNoStdlib options)) $ do
-      state <- get
-      let nativeLoaded = Map.member "Backend.LLVM.Native"
-            (loadedModules (currentModuleEnv state))
-      unless nativeLoaded $ loadFileQuiet "lib/Backend/LLVM/Native.tl"
-    loadFileNew sourceFile
-    state <- get
-    let frontOK = tcErrorCount state == 0 && compilationBlocked state == Nothing
-    if not frontOK then pure False else case mode of
-      DriverCheck _ -> do
-        emitCompilerEvent Normal stageDriver EventSummary "check"
-          ("checked " ++ sourceFile ++ " successfully") Nothing []
-        pure True
-      DriverRun _ -> runBatchBackend options True state
-      DriverBuild _ -> runBatchBackend options False state
-      _ -> pure True
+    libraryState <- get
+    let libraryOK = tcErrorCount libraryState == 0
+          && compilationBlocked libraryState == Nothing
+    if not libraryOK
+      then pure False
+      else do
+        let sourceFile = case mode of
+              DriverCheck file -> file
+              DriverRun file -> file
+              DriverBuild file -> file
+              _ -> ""
+        when (driverBackend options == "native" && not (driverNoStdlib options)) $ do
+          state <- get
+          let nativeLoaded = Map.member "Backend.LLVM.Native"
+                (loadedModules (currentModuleEnv state))
+          unless nativeLoaded $ loadFileQuiet "lib/Backend/LLVM/Native.tl"
+        loadFileNew sourceFile
+        state <- get
+        let frontOK = tcErrorCount state == 0 && compilationBlocked state == Nothing
+        if not frontOK then pure False else case mode of
+          DriverCheck _ -> do
+            emitCompilerEvent Normal stageDriver EventSummary "check"
+              ("checked " ++ sourceFile ++ " successfully") Nothing []
+            pure True
+          DriverRun _ -> runBatchBackend options True state
+          DriverBuild _ -> runBatchBackend options False state
+          _ -> pure True
 
 runBatchBackend :: DriverOptions -> Bool -> InterpreterState -> IntState Bool
 runBatchBackend options execute state = case driverBackend options of
-    "bytecode" | execute -> do
-      result <- liftIO $ runBytecode (currentEnvironment state) state [driverEntry options]
-      case result of
-        BCRunOK value -> liftIO (putStrLn (T.unpack (valToString value))) >> pure True
-        BCCompileError problem -> backendFailure stageBytecode "TLC-BC-0001" "bytecode compilation failed" problem
-        BCRuntimeError problem -> backendFailure stageBytecodeRuntime "TLC-RUN-0001" "bytecode execution failed" problem
-        BCDiagnostic diagnostic -> emitDiagnosticNow diagnostic >> pure False
-        BCDisassembly _ -> pure True
-    "bytecode" -> backendFailure stageBytecode "TLC-BC-0001"
-      "bytecode artifact serialization is not implemented"
-      "Use `tulam run` for bytecode or `tulam build --backend native`."
     "native" -> do
       emitCompilerEvent Normal stageTargetPlanning EventTargetDecision
         "floating-point contraction"
@@ -1704,7 +1594,7 @@ runBatchBackend options execute state = case driverBackend options of
             , ncEntryPoint = Just (driverEntry options)
             , ncFPContract = driverFPContract options
             }
-      result <- liftIO $ compileNative (currentEnvironment state) state config [driverEntry options]
+      result <- compileNative (currentEnvironment state) state config [driverEntry options]
       case result of
         CompileError problem -> backendFailure stageLLVM "TLC-LLVM-0001" "native compilation failed" problem
         CompileDiagnostic diagnostic -> emitDiagnosticNow diagnostic >> pure False
@@ -1741,7 +1631,7 @@ parseDriverOptions :: [String] -> Either String DriverOptions
 parseDriverOptions args = do
     (options, positional) <- parseOptions defaultDriverOptions [] args
     mode <- case positional of
-      [] -> Right DriverRepl
+      [] -> Right DriverShell
       ["help"] -> Right DriverHelp
       ["check"] -> Right (DriverProject ProjectCheck Nothing)
       ["run"] -> Right (DriverProject ProjectRun Nothing)
@@ -1788,7 +1678,9 @@ parseDriverOptions args = do
           require "fp-contract" parseFPContractMode
             (drop (length ("--fp-contract=" :: String)) flag)
             (\x -> opts { driverFPContract = x, driverFPContractOverride = True }) positional rest
-    parseOptions opts positional ("--backend":value:rest) = parseOptions opts { driverBackend = value } positional rest
+    parseOptions opts positional ("--backend":value:rest) =
+      require "backend" parseBackend value
+        (\x -> opts { driverBackend = x }) positional rest
     parseOptions opts positional ("--entry":value:rest) = parseOptions opts { driverEntry = value } positional rest
     parseOptions opts positional ("--output":value:rest) = parseOptions opts { driverOutput = Just value } positional rest
     parseOptions opts positional ("--project":value:rest) = parseOptions opts { driverProjectPath = Just value } positional rest
@@ -1815,6 +1707,10 @@ parseDetail "normal" = Just DetailNormal
 parseDetail "detailed" = Just DetailDetailed
 parseDetail "explain" = Just DetailExplain
 parseDetail _ = Nothing
+
+parseBackend :: String -> Maybe String
+parseBackend "native" = Just "native"
+parseBackend _ = Nothing
 
 parseVerbosity :: String -> Maybe Verbosity
 parseVerbosity "silent" = Just Silent
@@ -1870,7 +1766,7 @@ printDriverHelp = putStrLn $ unlines
     , "  --max-errors N"
     , "  --project PATH  --product NAME  --profile NAME"
     , "  --locked  --offline"
-    , "  --backend bytecode|native  --entry NAME  --output PATH"
+    , "  --backend native  --entry NAME  --output PATH"
     , "  --fp-contract=off|fast  (default: off)"
     ]
 

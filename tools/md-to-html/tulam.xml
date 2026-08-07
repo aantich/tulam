@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE language SYSTEM "language.dtd">
+<language name="Tulam" version="1" kateversion="5.0" section="Sources"
+          extensions="*.tl" mimetype="text/x-tulam">
+  <highlighting>
+    <list name="keywords">
+      <item>abstract</item><item>action</item><item>algebra</item>
+      <item>as</item><item>bridge</item><item>class</item>
+      <item>default</item><item>derive</item><item>deriving</item>
+      <item>effect</item><item>else</item><item>exists</item>
+      <item>export</item><item>extends</item><item>extern</item>
+      <item>final</item><item>fn</item><item>forall</item>
+      <item>function</item><item>handle</item><item>handler</item>
+      <item>hiding</item><item>if</item><item>implements</item>
+      <item>import</item><item>in</item><item>infix</item>
+      <item>infixl</item><item>infixr</item><item>instance</item>
+      <item>intrinsic</item><item>invariant</item><item>law</item>
+      <item>let</item><item>match</item><item>module</item>
+      <item>morphism</item><item>opaque</item><item>open</item>
+      <item>override</item><item>primitive</item><item>private</item>
+      <item>repr</item><item>requires</item><item>sealed</item>
+      <item>static</item><item>structure</item><item>super</item>
+      <item>target</item><item>then</item><item>trait</item>
+      <item>type</item><item>unpack</item><item>value</item>
+      <item>where</item>
+    </list>
+    <contexts>
+      <context name="Normal" attribute="Normal" lineEndContext="#stay">
+        <Detect2Chars char="/" char1="/" attribute="Comment" context="LineComment"/>
+        <Detect2Chars char="/" char1="*" attribute="Comment" context="BlockComment" beginRegion="Comment"/>
+        <DetectChar char="&quot;" attribute="String" context="String"/>
+        <DetectChar char="'" attribute="Char" context="Char"/>
+        <keyword String="keywords" attribute="Keyword"/>
+        <RegExpr String="\b(Type[0-9]*|Eff|Self)\b" attribute="BuiltInType"/>
+        <RegExpr String="\b[A-Z][A-Za-z0-9_']*\b" attribute="Type"/>
+        <RegExpr String="\b[a-z_][A-Za-z0-9_']*(?=\s*\()" attribute="Function"/>
+        <RegExpr String="\b(0[xX][0-9A-Fa-f]+|[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?)\b" attribute="Number"/>
+        <RegExpr String="(===|==&gt;|-&gt;|&lt;-|::|==|!=|&lt;=|&gt;=|[+*/%=&lt;&gt;|&amp;!~^.-])" attribute="Operator"/>
+      </context>
+      <context name="LineComment" attribute="Comment" lineEndContext="#pop"/>
+      <context name="BlockComment" attribute="Comment" lineEndContext="#stay">
+        <Detect2Chars char="*" char1="/" attribute="Comment" context="#pop" endRegion="Comment"/>
+      </context>
+      <context name="String" attribute="String" lineEndContext="#pop">
+        <HlCStringChar attribute="Escape"/>
+        <DetectChar char="&quot;" attribute="String" context="#pop"/>
+      </context>
+      <context name="Char" attribute="Char" lineEndContext="#pop">
+        <HlCStringChar attribute="Escape"/>
+        <DetectChar char="'" attribute="Char" context="#pop"/>
+      </context>
+    </contexts>
+    <itemDatas>
+      <itemData name="Normal" defStyleNum="dsNormal"/>
+      <itemData name="Keyword" defStyleNum="dsKeyword" spellChecking="false"/>
+      <itemData name="BuiltInType" defStyleNum="dsBuiltIn" spellChecking="false"/>
+      <itemData name="Type" defStyleNum="dsDataType" spellChecking="false"/>
+      <itemData name="Function" defStyleNum="dsFunction" spellChecking="false"/>
+      <itemData name="Number" defStyleNum="dsDecVal" spellChecking="false"/>
+      <itemData name="String" defStyleNum="dsString"/>
+      <itemData name="Char" defStyleNum="dsChar"/>
+      <itemData name="Escape" defStyleNum="dsSpecialChar" spellChecking="false"/>
+      <itemData name="Operator" defStyleNum="dsOperator" spellChecking="false"/>
+      <itemData name="Comment" defStyleNum="dsComment"/>
+    </itemDatas>
+  </highlighting>
+  <general>
+    <comments>
+      <comment name="singleLine" start="//"/>
+      <comment name="multiLine" start="/*" end="*/" region="Comment"/>
+    </comments>
+    <keywords casesensitive="1"/>
+  </general>
+</language>
+

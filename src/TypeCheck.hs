@@ -1,7 +1,7 @@
 {-# LANGUAGE OverloadedStrings #-}
 
 -- | Type checker for tulam: bidirectional type checking with row polymorphism.
--- Inserted as Pass 3 in the compilation pipeline (between case optimization and CLM conversion).
+-- It produces checked elaboration/Stage-R before artifact construction.
 --
 -- Uses Expr from Surface.hs directly as the type representation.
 -- No separate Ty/Row types — types ARE expressions (unified architecture).
@@ -28,7 +28,8 @@ module TypeCheck
   , rowExtract  -- T2.9: exported for tests
   , freshLevelName, solveLevelConstraints, normalizeLevel
     -- * Type-level normalization
-  , normalizeTy, clmToExpr, isConcreteTy, lambdaToCLMLam, exprToCLMTC
+  , normalizeTy, clmToExpr, isConcreteTy
+  , lambdaToNormalizationCLM, typeTermToNormalizationCLM
   , bind
     -- * Zonking (Phase 4)
   , zonk
@@ -1777,13 +1778,11 @@ normalizeTyWHNF env = loop (128 :: Int)
     tryReduce name argTys
         | Prelude.any containsCoercion argTys = App (Id name) argTys
         | Prelude.all isConcreteTy argTys =
-            let argCLMs = Prelude.map (exprToCLMTC env) argTys
+            let argCLMs = Prelude.map (typeTermToNormalizationCLM env) argTys
                 isTransparent key = Map.lookup key (conversionTransparent env) == Just True
                 lookupFn n
                   | not (isTransparent n) = Nothing
-                  | otherwise = case lookupLambda n env of
-                      Just lam -> Just (lambdaToCLMLam env lam)
-                      Nothing  -> Map.lookup n (clmLambdas env)
+                  | otherwise = lambdaToNormalizationCLM env <$> lookupLambda n env
                 consLookup cn = lookupTypeOfConstructor cn env
                 lookupInstanceFn funcNm args =
                     let typeNames = [t | Just t <- Prelude.map (inferTypePure consLookup) args]
@@ -1792,14 +1791,12 @@ normalizeTyWHNF env = loop (128 :: Int)
                 tryInstance funcNm tns =
                     let base = mkInstanceKey funcNm tns Nothing
                         prefix = base ++ "\0"
-                        allKeys = Data.List.nub
-                          (Map.keys (clmInstances env) ++ Map.keys (instanceLambdas env))
+                        allKeys = Map.keys (instanceLambdas env)
                         candidates = base : Prelude.filter (Data.List.isPrefixOf prefix) allKeys
                         lookupKey key
                           | not (isTransparent key) = Nothing
-                          | otherwise = case Map.lookup key (clmInstances env) of
-                              Just clm -> Just clm
-                              Nothing -> lambdaToCLMLam env <$> Map.lookup key (instanceLambdas env)
+                          | otherwise = lambdaToNormalizationCLM env <$>
+                              Map.lookup key (instanceLambdas env)
                     in firstJust lookupKey candidates
                 tryInstanceLookup funcNm typeNames =
                     case tryInstance funcNm typeNames of
@@ -1824,63 +1821,78 @@ normalizeTyWHNF env = loop (128 :: Int)
       Just value -> Just value
       Nothing -> firstJust f xs
 
--- | Convert a Surface Lambda to CLMLam (pure, on-the-fly).
--- NOTE: This operates on raw Surface representation. Deep-strips any Typed
--- wrappers as defense-in-depth (primary protection is that normalizeTy
--- reads from raw topLambdas/instanceLambdas, not elaborated maps).
-lambdaToCLMLam :: Environment -> Lambda -> CLMLam
-lambdaToCLMLam env (Lambda _ ps Intrinsic _ _ _) = CLMLam [] CLMPRIMCALL
-lambdaToCLMLam env (Lambda _ ps Derive _ _ _) = CLMLam [] CLMPRIMCALL
-lambdaToCLMLam env lam =
+-- | Encode a checked type-level term for the private pure normalizer.
+--
+-- This is deliberately not artifact lowering: it is called only by
+-- 'normalizeTy', returns no program, is never stored in 'Environment', and
+-- cannot be consumed by a target provider. Runtime artifacts are built only
+-- from Stage-R by 'ElabToCLM'.
+lambdaToNormalizationCLM :: Environment -> Lambda -> CLMLam
+lambdaToNormalizationCLM env (Lambda _ _ Intrinsic _ _ _) = CLMLam [] CLMPRIMCALL
+lambdaToNormalizationCLM env (Lambda _ _ Derive _ _ _) = CLMLam [] CLMPRIMCALL
+lambdaToNormalizationCLM env lam =
     let lam' = stripAllTypedLambda lam
         bdy = body lam'
         ps = params lam'
     in case bdy of
-        PatternMatches exs -> CLMLamCases (varsToCLMVarsTC env ps) (Prelude.map (exprToCLMTC env) exs)
-        _ -> CLMLam (varsToCLMVarsTC env ps) (exprToCLMTC env bdy)
+        PatternMatches exs -> CLMLamCases (normalizationVars env ps)
+          (Prelude.map (typeTermToNormalizationCLM env) exs)
+        _ -> CLMLam (normalizationVars env ps)
+          (typeTermToNormalizationCLM env bdy)
 
--- | Minimal Expr → CLMExpr conversion for type-level normalization.
-exprToCLMTC :: Environment -> Expr -> CLMExpr
-exprToCLMTC _ UNDEFINED = CLMEMPTY
-exprToCLMTC env (Id name) =
+typeTermToNormalizationCLM :: Environment -> Expr -> CLMExpr
+typeTermToNormalizationCLM _ UNDEFINED = CLMEMPTY
+typeTermToNormalizationCLM env (Id name) =
     case lookupConstructor name env of
         Just (_, idx) -> CLMCON (ConsTag name idx) []
         Nothing -> CLMID name
-exprToCLMTC env (App f args) =
+typeTermToNormalizationCLM env (App f args) =
     let f' = stripTypedExpr f
         args' = Prelude.map stripTypedExpr args
     in case f' of
         Id name -> case lookupConstructor name env of
             Just (lam, idx) | Prelude.length args' == arity lam ->
-                CLMCON (ConsTag name idx) (Prelude.map (exprToCLMTC env) args')
-            _ -> CLMAPP (CLMID name) (Prelude.map (exprToCLMTC env) args')
-        _ -> CLMAPP (exprToCLMTC env f') (Prelude.map (exprToCLMTC env) args')
+                CLMCON (ConsTag name idx)
+                  (Prelude.map (typeTermToNormalizationCLM env) args')
+            _ -> CLMAPP (CLMID name)
+              (Prelude.map (typeTermToNormalizationCLM env) args')
+        _ -> CLMAPP (typeTermToNormalizationCLM env f')
+          (Prelude.map (typeTermToNormalizationCLM env) args')
   where
     stripTypedExpr (Typed e _) = stripTypedExpr e
     stripTypedExpr e = e
-exprToCLMTC env (ConTuple ct fields) = CLMCON ct (Prelude.map (exprToCLMTC env) fields)
-exprToCLMTC env (NTuple fields) = CLMTUPLE (Prelude.map (\(mn, ex) -> (mn, exprToCLMTC env ex)) fields)
-exprToCLMTC env (SubtypeCoerce e _ _) = exprToCLMTC env e
-exprToCLMTC env (LevelConstrained _ e) = exprToCLMTC env e
-exprToCLMTC env (Function lam) = CLMLAM (lambdaToCLMLam env lam)
-exprToCLMTC env (PatternMatches exs) = CLMAPP CLMEMPTY (Prelude.map (exprToCLMTC env) exs)
-exprToCLMTC env (ExpandedCase checks ex _) = CLMCASE (Prelude.map (pcToCLM env) checks) (exprToCLMTC env ex)
-exprToCLMTC _ (Lit l) = CLMLIT l
-exprToCLMTC _ (U l) = CLMU l
-exprToCLMTC env (RecFieldAccess ac e) = CLMFieldAccess ac (exprToCLMTC env e)
-exprToCLMTC _ Intrinsic = CLMPRIMCALL
-exprToCLMTC env (Typed e _) = exprToCLMTC env e  -- strip Typed wrapper
-exprToCLMTC _ (Pi _ _ _) = CLMEMPTY
-exprToCLMTC _ _ = CLMEMPTY
+typeTermToNormalizationCLM env (ConTuple ct fields) = CLMCON ct
+  (Prelude.map (typeTermToNormalizationCLM env) fields)
+typeTermToNormalizationCLM env (NTuple fields) = CLMTUPLE
+  (Prelude.map (\(mn, ex) -> (mn, typeTermToNormalizationCLM env ex)) fields)
+typeTermToNormalizationCLM env (SubtypeCoerce e _ _) = typeTermToNormalizationCLM env e
+typeTermToNormalizationCLM env (LevelConstrained _ e) = typeTermToNormalizationCLM env e
+typeTermToNormalizationCLM env (Function lam) = CLMLAM (lambdaToNormalizationCLM env lam)
+typeTermToNormalizationCLM env (PatternMatches exs) = CLMAPP CLMEMPTY
+  (Prelude.map (typeTermToNormalizationCLM env) exs)
+typeTermToNormalizationCLM env (ExpandedCase checks ex _) = CLMCASE
+  (Prelude.map (normalizationPatternCheck env) checks)
+  (typeTermToNormalizationCLM env ex)
+typeTermToNormalizationCLM _ (Lit l) = CLMLIT l
+typeTermToNormalizationCLM _ (U l) = CLMU l
+typeTermToNormalizationCLM env (RecFieldAccess ac e) = CLMFieldAccess ac
+  (typeTermToNormalizationCLM env e)
+typeTermToNormalizationCLM _ Intrinsic = CLMPRIMCALL
+typeTermToNormalizationCLM env (Typed e _) = typeTermToNormalizationCLM env e
+typeTermToNormalizationCLM _ (Pi _ _ _) = CLMEMPTY
+typeTermToNormalizationCLM _ _ = CLMEMPTY
 
-pcToCLM :: Environment -> Expr -> CLMPatternCheck
-pcToCLM env (Typed e _) = pcToCLM env e  -- strip Typed wrapper
-pcToCLM env (PatternGuard (PCheckTag ct) ex) = CLMCheckTag ct (exprToCLMTC env ex)
-pcToCLM env (PatternGuard (PCheckLit lit) ex) = CLMCheckLit lit (exprToCLMTC env ex)
-pcToCLM _ _ = CLMCheckTag (ConsTag "ERROR" (-1)) CLMEMPTY
+normalizationPatternCheck :: Environment -> Expr -> CLMPatternCheck
+normalizationPatternCheck env (Typed e _) = normalizationPatternCheck env e
+normalizationPatternCheck env (PatternGuard (PCheckTag ct) ex) =
+  CLMCheckTag ct (typeTermToNormalizationCLM env ex)
+normalizationPatternCheck env (PatternGuard (PCheckLit lit) ex) =
+  CLMCheckLit lit (typeTermToNormalizationCLM env ex)
+normalizationPatternCheck _ _ = CLMCheckTag (ConsTag "ERROR" (-1)) CLMEMPTY
 
-varsToCLMVarsTC :: Environment -> [Var] -> [(Name, CLMExpr)]
-varsToCLMVarsTC env = Prelude.map (\v -> (name v, exprToCLMTC env (val v)))
+normalizationVars :: Environment -> [Var] -> [(Name, CLMExpr)]
+normalizationVars env = Prelude.map
+  (\v -> (name v, typeTermToNormalizationCLM env (val v)))
 
 -- | Convert CLMExpr → Expr (for reading back evaluation results).
 clmToExpr :: CLMExpr -> Maybe Expr
@@ -4603,7 +4615,7 @@ checkTopLevelElab expr = checkTopLevel expr `tcBind` \_ -> tcPure []
 -- Pipeline Integration
 -- ============================================================================
 
--- | Type check pass — inserted between case optimization and CLM conversion.
+-- | Type check pass — the strict gate into checked elaboration and Stage-R.
 typeCheckPass :: IntState ()
 typeCheckPass = do
     st <- get
@@ -4647,8 +4659,15 @@ typeCheckPass = do
                         optimizedKey = fmap (\d -> reprConversionKey d userKey storageKey)
                             direction
                     in case optimizedKey >>= (\key -> Map.lookup key il) of
-                        Just optimized -> Function optimized
-                            { lamName = lamName conversion }
+                        Just optimized ->
+                          let sourceName = lamName conversion
+                              restoreSelf expression = case expression of
+                                Id name' | name' == lamName optimized -> Id sourceName
+                                other -> other
+                          in Function optimized
+                            { lamName = sourceName
+                            , body = traverseExpr restoreSelf (body optimized)
+                            }
                         Nothing -> Function conversion
                 optimizedMember other = other
             in (Repr userType storageType isDefault
@@ -4698,7 +4717,8 @@ typeCheckPass = do
         stageRLams = Maybe.mapMaybe (toStageRLambda envMid wmap) stageReadyLams
     modify (\s -> s { currentEnvironment = Prelude.foldl (\e (n, elam) -> storeElaboratedLambdaR n elam e) envMid stageRLams })
     -- Write elaborated lambdas into separate elab maps (not overwriting raw canonical maps).
-    -- normalizeTy and exprToCLMTC consume raw maps; Monomorphize/Specialize use elab maps.
+    -- Type normalization reads raw checked terms; artifact planning and
+    -- specialization consume elaborated/Stage-R maps.
     st2 <- get
     let env2 = currentEnvironment st2
         env3 = Prelude.foldl (\e (n, lam) ->
@@ -6502,13 +6522,14 @@ checkTopLevel (Instance structName _mTag targs impls _reqs) =
                         parentTargs = case parentExpr of
                           App _ pargs -> Prelude.map (\pa -> substParentArg typeVars targs pa) pargs
                           _ -> targs
+                        parentTargKeys = Prelude.map semanticTypeKey parentTargs
                         parentTargNames = Prelude.map showExprBrief parentTargs
                         -- Check if any method of the parent algebra has an instance for these types
                         hasParentInstance = case lookupType parentName cenv of
                           Just (Structure parentLam _) ->
                             let parentMethods = [lamName l | Function l <- case body parentLam of DeclBlock exs -> exs; _ -> []]
                             in Prelude.any (\mName ->
-                                 Prelude.any (\tn -> hasInstanceKey mName tn cenv) parentTargNames
+                                 Prelude.any (\typeKey -> hasInstanceKey mName typeKey cenv) parentTargKeys
                                ) parentMethods
                           _ -> True  -- can't check, assume ok
                     in if Prelude.null parentName || hasParentInstance
@@ -6540,13 +6561,14 @@ checkTopLevel (Instance structName _mTag targs impls _reqs) =
     substParentArg tvars targs' (App e as) = App (substParentArg tvars targs' e) (Prelude.map (substParentArg tvars targs') as)
     substParentArg _ _ e = e
 
-    -- Check if an instance key exists for funcName + typeName.
-    -- Strip type parameters: "Array(a)" → "Array" to match instance key format.
+    -- Check the exact structural provider key. Generic heads remain structural:
+    -- Array(a) must not collapse to Array or accidentally match Array(Int).
     hasInstanceKey :: Name -> Name -> Environment -> Bool
-    hasInstanceKey funcName typeName cenv =
-      let baseName = takeWhile (/= '(') typeName
-          key = funcName ++ "\0" ++ baseName
-      in Map.member key (instanceLambdas cenv)
+    hasInstanceKey funcName typeKey cenv =
+      let keyPrefix = mkInstanceKey funcName [typeKey] Nothing
+          matches key = key == keyPrefix
+            || (keyPrefix ++ "\0@") `isPrefixOf` key
+      in Prelude.any matches (Map.keys (instanceLambdas cenv))
 
     checkInstanceImpl cenv typeVars targs' sigFuncs impl = case impl of
       Function implLam ->
@@ -6835,7 +6857,7 @@ typeAnnotatePass = do
         keepUnchanged changed = Map.filterWithKey (\k _ -> not (Set.member k changed))
         -- Invalidate only representations whose raw Lambda actually changed.
         -- Clearing the whole environment erased Stage-R for previously compiled
-        -- modules whenever one new REPL file was loaded.
+        -- modules whenever one new shell file was loaded.
         envInvalidated = env
             { topLambdas = topLams'
             , instanceLambdas = instLams'

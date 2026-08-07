@@ -31,7 +31,7 @@ The project layer must:
 5. keep source imports explicit and reject phantom transitive dependencies;
 6. use exact dependency identity instead of a version-range solver;
 7. select abstract target profiles rather than CPU/GPU-specific switches;
-8. preserve single-file commands and the no-argument REPL;
+8. preserve single-file compiler commands;
 9. provide the same structured diagnostics and pass events as compilation; and
 10. leave arbitrary build scripting, registries, and publication outside this
     foundation.
@@ -63,11 +63,12 @@ network acquisition. `--output PATH` overrides the executable artifact path.
 
 Compatibility rules are intentional:
 
-- `tulam` with no command starts the REPL;
+- `tulam` with no command starts the front-end shell; interactive execution is
+  intentionally unavailable until rebuilt on the canonical artifact pipeline;
 - `tulam check file.tl`, `run file.tl`, and `build file.tl` preserve the
   single-file workflow;
-- project products use LLVM native as the current reference provider;
-- bytecode remains an explicitly requested single-file debugging backend.
+- project products and single-file execution use LLVM native as the current
+  reference provider.
 
 ## 4. Manifest Bootstrap Boundary
 

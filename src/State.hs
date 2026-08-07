@@ -9,7 +9,6 @@ import qualified Data.HashTable.IO as H
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict
 import Control.Monad.Trans.Class (lift)
-import Data.IORef
 
 import Data.Text as L
 
@@ -17,7 +16,6 @@ import Data.Sequence as S
 import qualified Data.Foldable as Foldable
 
 import Surface
-import CLM
 import qualified ElabMetadata as EM
 import ElabMetadata (BinderInfo, BinderInfo(..), isSemanticRole)
 import ElabCore (ElabLambda)
@@ -180,8 +178,6 @@ removeNames names env = env
     , constructors = Map.filterWithKey (\k _ -> not (Set.member k names)) (constructors env)
     , topLambdas = Map.filterWithKey (\k _ -> not (Set.member k names)) (topLambdas env)
     , topBindings = Map.filterWithKey (\k _ -> not (Set.member k names)) (topBindings env)
-    , clmLambdas = Map.filterWithKey (\k _ -> not (Set.member k names)) (clmLambdas env)
-    , clmBindings = Map.filterWithKey (\k _ -> not (Set.member k names)) (clmBindings env)
     , conversionTransparent = Map.filterWithKey
         (\k _ -> not (Set.member k names) && not (instanceKeyMatches k names))
         (conversionTransparent env)
@@ -206,11 +202,8 @@ sliceEnvironment keepNames env = env
     , constructors = Map.filterWithKey (\k _ -> Set.member k keepNames) (constructors env)
     , topLambdas = Map.filterWithKey (\k _ -> Set.member k keepNames) (topLambdas env)
     , topBindings = Map.filterWithKey (\k _ -> Set.member k keepNames) (topBindings env)
-    , clmLambdas = Map.filterWithKey (\k _ -> Set.member k keepNames) (clmLambdas env)
-    , clmBindings = Map.filterWithKey (\k _ -> Set.member k keepNames) (clmBindings env)
     -- Instance keys are "funcName\0type1\0..." — keep if function name part matches
     , instanceLambdas = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (instanceLambdas env)
-    , clmInstances = Map.filterWithKey (\k _ -> instanceKeyMatches k keepNames) (clmInstances env)
     , topLambdasElab = Map.filterWithKey
         (\k _ -> Set.member k keepNames) (topLambdasElab env)
     , instanceLambdasElab = Map.filterWithKey
@@ -236,11 +229,6 @@ sliceEnvironment keepNames env = env
     , effectOps = Map.filterWithKey (\k _ -> Set.member k keepNames) (effectOps env)
     , defaultHandlers = Map.filterWithKey (\k _ -> Set.member k keepNames) (defaultHandlers env)
     , classDecls = Map.filterWithKey (\k _ -> Set.member k keepNames) (classDecls env)
-    , outProgram = Map.filterWithKey (\k _ -> Set.member k keepNames) (outProgram env)
-    , rawCLMLambdas = Map.filterWithKey
-        (\k _ -> Set.member k keepNames) (rawCLMLambdas env)
-    , rawCLMInstances = Map.filterWithKey
-        (\k _ -> instanceKeyMatches k keepNames) (rawCLMInstances env)
     , fixityTable = Map.filterWithKey
         (\k _ -> Set.member k keepNames) (fixityTable env)
     -- Target maps and imports need declaration-aware ownership metadata, so
@@ -268,10 +256,7 @@ mergeEnvironment base overlay = Environment
     , constructors = Map.union (constructors overlay) (constructors base)
     , topLambdas = Map.union (topLambdas overlay) (topLambdas base)
     , topBindings = Map.union (topBindings overlay) (topBindings base)
-    , clmLambdas = Map.union (clmLambdas overlay) (clmLambdas base)
-    , clmBindings = Map.union (clmBindings overlay) (clmBindings base)
     , instanceLambdas = Map.union (instanceLambdas overlay) (instanceLambdas base)
-    , clmInstances = Map.union (clmInstances overlay) (clmInstances base)
     , topLambdasElab = Map.union (topLambdasElab overlay) (topLambdasElab base)
     , instanceLambdasElab = Map.union (instanceLambdasElab overlay) (instanceLambdasElab base)
     , topLambdasR = Map.union (topLambdasR overlay) (topLambdasR base)
@@ -291,9 +276,6 @@ mergeEnvironment base overlay = Environment
     , classDecls = Map.union (classDecls overlay) (classDecls base)
     , classTagCounter = max (classTagCounter overlay) (classTagCounter base)
     , targetImports = targetImports overlay ++ targetImports base
-    , outProgram = Map.union (outProgram overlay) (outProgram base)
-    , rawCLMLambdas = Map.union (rawCLMLambdas overlay) (rawCLMLambdas base)
-    , rawCLMInstances = Map.union (rawCLMInstances overlay) (rawCLMInstances base)
     , fixityTable = Map.union (fixityTable overlay) (fixityTable base)
     , targetInstances = Map.unionWith Map.union (targetInstances overlay) (targetInstances base)
     , targetHandlers = Map.unionWith Map.union (targetHandlers overlay) (targetHandlers base)
@@ -305,8 +287,8 @@ data ClassMeta = ClassMeta {
     cmParent        :: Maybe Name,             -- parent class name
     cmAllFields     :: [Var],                  -- ALL fields: inherited then own
     cmOwnFields     :: [Var],                  -- this class's new fields only
-    cmMethods       :: NameMap CLMLam,          -- ALL methods (inherited + overridden + new)
-    cmStaticMethods :: NameMap CLMLam,          -- static methods
+    cmMethods       :: NameMap Lambda,          -- ALL methods (inherited + overridden + new)
+    cmStaticMethods :: NameMap Lambda,          -- static methods
     cmFieldIndices  :: NameMap Int,             -- field name -> positional index
     cmModifier      :: ClassModifier,           -- Normal | Abstract | Sealed
     cmChildren      :: [Name],                  -- direct subclass names (for sealed checking)
@@ -343,16 +325,13 @@ data Environment = Environment {
     -- constructors are stored with their number inside the sum type
     topLambdas   :: NameMap Lambda,
     topBindings  :: NameMap Var,
-    clmLambdas   :: NameMap CLMLam,
-    clmBindings  :: NameMap CLMVar,
     -- instance-specialized functions: key is "funcName\0typeName"
     instanceLambdas :: NameMap Lambda,
-    clmInstances    :: NameMap CLMLam,
     -- Elaborated views of topLambdas/instanceLambdas.
     -- Invariant: same logical lambdas as raw maps, but body/params/ret may contain
     -- Typed wrappers from TC elaboration and type elaboration passes.
     -- Consumers that want type evidence (Monomorphize, Specialize) use these;
-    -- consumers that need raw Surface syntax (normalizeTy, exprToCLMTC) use raw maps.
+    -- syntax-preserving front-end work and private type normalization use raw maps.
     topLambdasElab      :: NameMap Lambda,
     instanceLambdasElab :: NameMap Lambda,
     -- Stage-R elaborated semantic lambdas (uniform across universes; transitional alongside Surface elaboration)
@@ -388,10 +367,6 @@ data Environment = Environment {
     classTagCounter :: !Int,
     -- Target imports for extern class metadata resolution (codegen-time)
     targetImports :: [(ModulePath, Name)],
-    outProgram   :: NameMap String,
-    -- Pre-optimization CLM snapshots (for :clm-raw comparison)
-    rawCLMLambdas  :: NameMap CLMLam,
-    rawCLMInstances :: NameMap CLMLam,
     -- Operator fixity table: op name -> (assoc, precedence)
     fixityTable :: NameMap OperatorFixity,
     -- Target-qualified instance lambdas: target name -> (instance key -> Lambda)
@@ -446,10 +421,7 @@ instance Binary Environment where
         putHashMap (constructors env)
         putHashMap (topLambdas env)
         putHashMap (topBindings env)
-        putHashMap (clmLambdas env)
-        putHashMap (clmBindings env)
         putHashMap (instanceLambdas env)
-        putHashMap (clmInstances env)
         putHashMap (topLambdasElab env)
         putHashMap (instanceLambdasElab env)
         putHashMap (topLambdasR env)
@@ -468,32 +440,24 @@ instance Binary Environment where
         putHashMap (classDecls env)
         Bin.put (classTagCounter env)
         Bin.put (targetImports env)
-        putHashMap (outProgram env)
-        putHashMap (rawCLMLambdas env)
-        putHashMap (rawCLMInstances env)
         putHashMap (fixityTable env)
         putNestedHashMap (targetInstances env)
         putNestedHashMap (targetHandlers env)
         putNestedHashMap (targetExterns env)
     get = Environment <$> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
-                      <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
-                      <*> getHashMap <*> getHashMap  -- effectOps, defaultHandlers
-                      <*> getHashMap <*> Bin.get <*> Bin.get <*> getHashMap
-                      <*> getHashMap <*> getHashMap <*> getHashMap
+                      <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
+                      <*> Bin.get <*> Bin.get <*> getHashMap
                       <*> getNestedHashMap <*> getNestedHashMap <*> getNestedHashMap
 
 initialEnvironment = Environment {
     types       = Map.empty,
     constructors = Map.empty,
     topLambdas  = Map.empty,
-    clmLambdas = Map.empty,
     topBindings = Map.empty,
-    clmBindings = Map.empty,
     instanceLambdas = Map.empty,
-    clmInstances = Map.empty,
     topLambdasElab = Map.empty,
     instanceLambdasElab = Map.empty,
     topLambdasR = Map.empty,
@@ -512,9 +476,6 @@ initialEnvironment = Environment {
     classDecls = Map.empty,
     classTagCounter = 1000,
     targetImports = [],
-    outProgram   = Map.empty,
-    rawCLMLambdas = Map.empty,
-    rawCLMInstances = Map.empty,
     fixityTable = defaultFixities,
     targetInstances = Map.empty,
     targetHandlers = Map.empty,
@@ -554,7 +515,7 @@ type IntState = StateT InterpreterState LambdaLoggerMonad
 -- function to run IntState monad on top of Logger state monad
 runIntState act s = fmap fst (runIntStateResult act s)
 
--- | Run an interpreter/compiler action and retain its final state. Batch
+-- | Run a compiler/shell action and retain its final state. Batch
 -- drivers use this to derive a process exit status independently of rendering.
 runIntStateResult act s = evalStateT (runStateT act s) initLogState
 --type HashTable k v = H.BasicHashTable k v
@@ -573,18 +534,6 @@ data InterpreterState = InterpreterState {
     loadedSources :: HashMap FilePath Text,
     -- | Source hashes per module, for dependency hash tracking in cache
     moduleSourceHashes :: HashMap String Int,
-    -- Managed mutability: IORef-backed mutable references
-    refTable       :: HashMap Int (IORef CLMExpr),
-    nextRefId      :: !Int,
-    -- Managed mutability: mutable arrays (IORef-wrapped list for simplicity)
-    mutArrayTable  :: HashMap Int (IORef [CLMExpr]),
-    nextMutArrayId :: !Int,
-    -- Effect handler stack: [(effectName, opName → implementation)]
-    -- Head of list = innermost handler (checked first)
-    handlerStack   :: [(Name, HashMap Name CLMExpr)],
-    -- Number of default handlers installed at the bottom of the handler stack.
-    -- Used by dispatchEffectSequencing to know if explicit handlers are active.
-    defaultHandlerCount :: !Int,
     -- Type checker error count (per-module, reset before each typecheck pass)
     tcErrorCount   :: !Int,
     -- Two-phase compilation: per-module saved state after Phase 1
@@ -604,9 +553,6 @@ data InterpreterState = InterpreterState {
 instance Show InterpreterState where
     show st = "InterpreterState { currentFlags = " ++ show (currentFlags st)
         ++ ", parsedModule = " ++ show (Prelude.length (parsedModule st)) ++ " items"
-        ++ ", refs = " ++ show (nextRefId st) ++ " allocated"
-        ++ ", mutArrays = " ++ show (nextMutArrayId st) ++ " allocated"
-        ++ ", handlers = " ++ show (Prelude.length (handlerStack st)) ++ " active"
         ++ " }"
 
 emptyIntState = InterpreterState {
@@ -619,12 +565,6 @@ emptyIntState = InterpreterState {
     libSearchPaths = ["lib/"],
     loadedSources = Map.empty,
     moduleSourceHashes = Map.empty,
-    refTable = Map.empty,
-    nextRefId = 0,
-    mutArrayTable = Map.empty,
-    nextMutArrayId = 0,
-    handlerStack = [],
-    defaultHandlerCount = 0,
     tcErrorCount = 0,
     moduleParsedExprs = Map.empty,
     deferredTCModules = [],
@@ -686,7 +626,7 @@ defaultFlags = CurrentFlags
     -- inference bug. Escape hatch: `:s allow-unresolved-metas on`.
     , allowUnresolvedMetas = False
     , monomorphLevel = MonoFull  -- full monomorphization by default (all instance dispatch resolved)
-    , specLevel = SpecFull      -- full specialization by default (for bytecode/native)
+    , specLevel = SpecFull      -- full specialization by default for compiled targets
     , debugTrace = False
     , diagnosticDetail = DetailNormal
     , messageFormat = FormatHuman
@@ -704,14 +644,12 @@ data Verbosity = Silent    -- ^ No output (for tests)
                | Warnings  -- ^ Errors + warnings
                | Normal    -- ^ Errors + warnings + progress (default)
                | Verbose   -- ^ All above + per-pass timing
-               | Trace     -- ^ Structured pass/event trace and debug details
+               | Trace     -- ^ Structured pass/event trace (bounded compiler telemetry)
                deriving (Show, Eq, Ord)
 
 -- | How a safety-pass failure (positivity, termination, coverage, purity) is
 -- reported. Default for the structural passes is 'PolicyError' so unsound
--- programs don't compile silently. Older boolean flags
--- (checkPositivity etc.) are kept as compatibility shims and mapped to
--- PolicyError/PolicyOff on REPL toggle.
+-- programs don't compile silently.
 data SafetyPolicy
     = PolicyError  -- ^ failure halts compilation
     | PolicyWarn   -- ^ failure logged as warning, compilation proceeds
@@ -720,9 +658,9 @@ data SafetyPolicy
 
 -- | How aggressively to monomorphize instance dispatch.
 data MonomorphLevel
-    = MonoNone        -- ^ No monomorphization (interpreter, dynamic dispatch backends)
+    = MonoNone        -- ^ Reserved for a future dynamic-dispatch provider
     | MonoTargetOnly  -- ^ Only resolve target instances (e.g. target "native" externs)
-    | MonoFull        -- ^ Also resolve instanceLambdas (for native/bytecode backends)
+    | MonoFull        -- ^ Also resolve instanceLambdas (required by native)
     deriving (Show, Eq)
 
 -- | How aggressively to specialize generic instance functions.
@@ -752,8 +690,8 @@ data CurrentFlags = CurrentFlags {
   , safeOrphan        :: SafetyPolicy -- T2.10: orphan instance check (module must declare structure or head type)
   , failOnResidualDispatch :: Bool -- fail pipeline if monomorphization leaves unresolved dispatch
   , allowUnresolvedMetas   :: Bool -- allow Meta n to escape type checker (default False)
-  , monomorphLevel :: MonomorphLevel -- how aggressively to monomorphize (MonoNone for interpreter)
-  , specLevel :: SpecLevel -- how aggressively to specialize generic instances (SpecFull for native/bytecode)
+  , monomorphLevel :: MonomorphLevel -- how aggressively to monomorphize
+  , specLevel :: SpecLevel -- how aggressively to specialize generic instances
   , debugTrace :: Bool -- emit debug trace output (monomorphizer, instance resolution, etc.)
   , diagnosticDetail :: DiagnosticDetail -- independent diagnostic expansion
   , messageFormat :: MessageFormat -- human, short, JSON Lines, or SARIF result stream
@@ -783,12 +721,6 @@ initializeInterpreter = return $ InterpreterState {
     libSearchPaths = ["lib/"],
     loadedSources = Map.empty,
     moduleSourceHashes = Map.empty,
-    refTable = Map.empty,
-    nextRefId = 0,
-    mutArrayTable = Map.empty,
-    nextMutArrayId = 0,
-    handlerStack = [],
-    defaultHandlerCount = 0,
     tcErrorCount = 0,
     moduleParsedExprs = Map.empty,
     deferredTCModules = [],
@@ -796,16 +728,7 @@ initializeInterpreter = return $ InterpreterState {
     diagnosticBuffer = []
 }
 
--- | Look up a handler op by name in the handler stack (innermost first)
-lookupHandlerOp :: Name -> [(Name, HashMap Name CLMExpr)] -> Maybe CLMExpr
-lookupHandlerOp _ [] = Nothing
-lookupHandlerOp opName ((_, ops):rest) =
-    case Map.lookup opName ops of
-        Just impl -> Just impl
-        Nothing   -> lookupHandlerOp opName rest
-
 -- | Apply a pure lambda transformation to both topLambdas and instanceLambdas.
--- Common pattern used by multiple passes (record desugaring, CLM conversion, etc.)
 transformLambdaMaps :: (Lambda -> Lambda) -> Environment -> Environment
 transformLambdaMaps f env = env
     { topLambdas = Map.map f (topLambdas env)
@@ -1114,9 +1037,6 @@ lookupType n env = Map.lookup n (types env)
 addLambda :: Name -> Lambda -> Environment -> Environment
 addLambda n l env = env { topLambdas = Map.insert n l (topLambdas env) }
 
-addCLMLambda :: Name -> CLMLam -> Environment -> Environment
-addCLMLambda n l env = env { clmLambdas = Map.insert n l (clmLambdas env) }
-
 addNamedSumType :: Expr -> Environment -> Environment
 addNamedSumType tp@(SumType lam) env = env { types = Map.insert (lamName lam) tp (types env) } 
 addNamedSumType e env = env
@@ -1164,16 +1084,6 @@ isSubclassOf className targetName env
             Just parent -> isSubclassOf parent targetName env
             Nothing -> False
         Nothing -> False
-
-lookupParentMethod :: Name -> Name -> Environment -> Maybe CLMLam
-lookupParentMethod className methodName env =
-    case lookupClass className env of
-        Just cm -> case cmParent cm of
-            Just parentName -> case lookupClass parentName env of
-                Just parentMeta -> Map.lookup methodName (cmMethods parentMeta)
-                Nothing -> Nothing
-            Nothing -> Nothing
-        Nothing -> Nothing
 
 isSealedClass :: Name -> Environment -> Bool
 isSealedClass nm env = case lookupClass nm env of
@@ -1307,13 +1217,6 @@ isDirectInstanceLam funcNm lam = case body lam of
     App (Id n) _ | n == funcNm -> False  -- re-dispatches same function
     _ -> True
 
-addCLMInstance :: Name -> [Name] -> Maybe Name -> CLMLam -> Environment -> Environment
-addCLMInstance funcNm typeNms mTag clm env =
-    env { clmInstances = Map.insert (mkInstanceKey funcNm typeNms mTag) clm (clmInstances env) }
-
-lookupCLMInstance :: Name -> [Name] -> Maybe Name -> Environment -> Maybe CLMLam
-lookupCLMInstance funcNm typeNms mTag env = Map.lookup (mkInstanceKey funcNm typeNms mTag) (clmInstances env)
-
 -- Reverse lookup: given a constructor name, find which type it belongs to
 lookupTypeOfConstructor :: Name -> Environment -> Maybe Name
 lookupTypeOfConstructor consName env =
@@ -1323,68 +1226,6 @@ lookupTypeOfConstructor consName env =
             App (Id nm) _ -> Just nm  -- parameterized types like List(a)
             _     -> Nothing
         Nothing -> Nothing
-
--- Tagged fallback CLM instance lookup: when untagged lookup fails, find any tagged instance.
--- Searches for keys matching funcName\0type1\0...\0typeN\0@* pattern.
--- When multiple tagged instances exist, prefers alphabetically first tag (e.g., Additive < Multiplicative).
-lookupCLMInstanceAnyTag :: Name -> [Name] -> Environment -> Maybe CLMLam
-lookupCLMInstanceAnyTag funcNm typeNms env =
-    let baseKey = mkInstanceKey funcNm typeNms Nothing  -- e.g. "combine\0Nat"
-        tagPrefix = baseKey ++ "\0@"
-        matches = Data.List.sortOn fst $ Map.toList $ Map.filterWithKey
-                    (\k _ -> Prelude.take (Prelude.length tagPrefix) k == tagPrefix) (clmInstances env)
-    in case matches of
-        ((_, v):_) -> Just v
-        [] -> Nothing
-
--- Prefix-based CLM instance lookup: find instances where key starts with funcName\0type1\0type2...
--- Used for morphism dispatch where we know arg types but not return type.
--- When multiple matches exist, prefer non-composed instances (those whose body
--- does NOT re-dispatch via CLMIAP) to avoid infinite recursion from composed
--- instances that call the same function.
-lookupCLMInstancePrefix :: Name -> [Name] -> Maybe Name -> Environment -> Maybe CLMLam
-lookupCLMInstancePrefix funcNm typeNms mTag env =
-    let prefix = mkInstanceKey funcNm typeNms mTag ++ "\0"
-        -- try exact match first, then prefix
-        exact = Map.lookup (mkInstanceKey funcNm typeNms mTag) (clmInstances env)
-    in case exact of
-        Just _ -> exact
-        Nothing ->
-            let matches = Map.toList $ Map.filterWithKey
-                    (\k _ -> Prelude.take (Prelude.length prefix) k == prefix) (clmInstances env)
-                -- Partition: direct instances (no CLMIAP in body) vs composed
-                (direct, composed) = Data.List.partition (isDirect . snd) matches
-            in case direct of
-                ((_, v):_) -> Just v
-                [] -> case composed of
-                    ((_, v):_) -> Just v
-                    [] -> Nothing
-  where
-    isDirect (CLMLam _ (CLMIAP _ _)) = False
-    isDirect (CLMLam _ (CLMAPP _ _)) = False
-    isDirect (CLMLamCases _ bodies) = not (Prelude.any isRedispatch bodies)
-    isDirect _ = True
-    isRedispatch (CLMIAP _ _) = True
-    isRedispatch (CLMAPP (CLMIAP _ _) _) = True
-    isRedispatch _ = False
-
--- Find any CLM instance for a given function name (for nullary dispatch)
-findAnyInstance :: Name -> Environment -> Maybe CLMLam
-findAnyInstance funcNm env =
-    let prefix = funcNm ++ "\0"
-        matches = Map.filterWithKey (\k _ -> Prelude.take (Prelude.length prefix) k == prefix) (clmInstances env)
-    in case Map.elems matches of
-        (x:_) -> Just x
-        []    -> Nothing
-
--- Find any CLM instance and return its type name (for nullary intrinsic dispatch)
-findAnyInstanceWithType :: Name -> Environment -> Maybe (Name, CLMLam)
-findAnyInstanceWithType funcNm env =
-    let prefix = funcNm ++ "\0"
-        matches = Map.filterWithKey (\k _ -> Prelude.take (Prelude.length prefix) k == prefix) (clmInstances env)
-    in case Map.toList matches of
-        ((k, v):_) -> Just (Prelude.drop (Prelude.length prefix) k, v)
-        []         -> Nothing
 
 -- Find all instances of a morphism's function: given function name prefix "funcName\0",
 -- return all (type1, type2) pairs for 2-param morphisms
@@ -1651,7 +1492,7 @@ addManyLambdas ls env = env { topLambdas = Prelude.foldl (\acc (n1,l1) -> Map.in
 trace :: String -> IntState ()
 trace msg = do
     tr <- currentFlags <$> get >>= pure . tracing
-    if tr then emitCompilerEvent Trace stageInternal EventProgress "interpreter" msg Nothing [] else pure ()
+    if tr then emitCompilerEvent Trace stageInternal EventProgress "compiler" msg Nothing [] else pure ()
 
 -- outputs a message only if verbosity >= Verbose
 verboseLog :: String -> IntState ()
@@ -1663,7 +1504,10 @@ verboseLog msg = do
 -- Pure variant for use outside IntState (e.g. in monomorphizer).
 debugLogPure :: CurrentFlags -> String -> IO ()
 debugLogPure flags msg =
-    when (debugTrace flags || verbosity flags >= Trace) $ hPutStrLn stderr $
+    -- Trace verbosity is reserved for bounded, structured pass telemetry.
+    -- Potentially large IR dumps require the explicit debug switch so that a
+    -- diagnostic run cannot retain/render an entire artifact by accident.
+    when (debugTrace flags) $ hPutStrLn stderr $
       renderDiagnostic (diagnosticRenderOptions flags) Nothing $
         mkDiagnostic "TLC-DEBUG-0001" stageInternal SeverityDebug InternalDiagnostic
           SourceInteractive "compiler debug trace" msg

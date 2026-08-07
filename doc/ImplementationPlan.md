@@ -36,12 +36,13 @@ authority order defined by `DesignIndex.md`.
 
 ## 2. Verified Baseline
 
-Snapshot taken on 2026-08-06 from the current worktree.
+Snapshot refreshed on 2026-08-07 from the current worktree.
 
 ### 2.1 Working foundations
 
-- Haskell compiler, interpreter, REPL, module loader, bytecode VM, and LLVM
-  native pipeline all exist.
+- The Haskell compiler, module loader, canonical RuntimeCore pipeline, and LLVM
+  native provider exist. The old interpreter/bytecode/JavaScript compiler paths
+  have been removed; interactive execution will be rebuilt on RuntimeCore.
 - The parser covers the established ADT, product, record, Pi/Sigma, class,
   structure, effect, repr, module, and target-block baseline.
 - Strict type checking is the default. The standard library reaches zero strict
@@ -49,11 +50,19 @@ Snapshot taken on 2026-08-06 from the current worktree.
 - Bidirectional checking, row unification, cumulative universes, positivity,
   termination, coverage, GADT refinement, nominal class subtyping, structure
   constraints, and type elaboration have useful implementations.
-- Surface monomorphization and target-specific instance/handler maps support the
-  existing libraries.
-- Compiled functions lower directly from closed typed Stage-R to CLM. Stable
-  call/evidence identities, explicit call intent, coercions, and n-ary
-  telescope layouts remain authoritative through the lowering boundary.
+- Compiled specialization and evidence closure operate from typed Stage-R;
+  Surface fallback is excluded from compiled artifacts. Target-specific
+  instance/handler maps support the existing libraries.
+- Compiled functions lower directly from closed typed Stage-R into an immutable
+  artifact-local `RuntimeCoreProgram`. Stable call/evidence identities,
+  explicit call intent, coercions, n-ary telescope layouts, checked runtime
+  signatures, entries, and origins remain authoritative through the boundary.
+- The shared executable-core pipeline is fixed as effect lowering, verify,
+  optimize, verify. Its optimizer is a pure transform over the exact closed
+  artifact rather than mutable compiler state. Native then crosses an explicit
+  environment-free provider boundary into LIR, LLVM emission, and the host
+  toolchain; every production pass is registered and invoked through the pass
+  registry.
 - Instances are coherent typed evidence declarations. `requires`, named
   evidence, first-class dictionaries/closures, law validation, and repr
   selection all have explicit compiler representations and native tests.
@@ -65,14 +74,19 @@ Snapshot taken on 2026-08-06 from the current worktree.
   Float64, floating contraction is selected artifact-wide with
   `--fp-contract=off|fast`, and pure intrinsic values participate in typed
   target-provider planning.
-- Bytecode supports closures, mutable values, effects, and class operations at a
-  useful baseline.
-- LLVM has a working CLM -> LIR -> LLVM pipeline, arithmetic, constructors,
+- LLVM has a working verified RuntimeCore -> LIR -> LLVM pipeline, arithmetic, constructors,
   pattern matching, mutation intrinsics, closures in selected paths, and class
   construction/field access.
 
 ### 2.2 Known semantic gaps
 
+- Compiler-owned target-refinement declarations are evidence/coherence checked,
+  selected during artifact planning, and forced through Stage-R before
+  RuntimeCore. Full generic extern-ABI signature checking for those provider
+  declarations remains incomplete (notably generic mutation/exception handlers
+  and Float32 literals); this is provider validation work, not an alternate
+  compiler pipeline. User declarations and canonical runtime signatures remain
+  strictly checked.
 - Target-refined evidence and repr selection use the current canonical provider
   foundation, but profile-specific planning and fallback cannot be completed
   until the abstract target graph is implemented in Phase 9.
@@ -93,24 +107,23 @@ Snapshot taken on 2026-08-06 from the current worktree.
 
 ### 2.3 Test status
 
-LLVM native is the sole reference implementation. Routine positive execution,
-correctness, AWFY, and performance gates run native only; front-end rows remain
-authoritative for syntax, typing, elaboration, diagnostics, and rejection. The
-bytecode VM is legacy/debugging code and is not a release gate, performance
-baseline, or feature-completeness criterion unless explicitly reinstated.
+LLVM native is the sole reference implementation and current execution backend.
+Routine positive execution, correctness, AWFY, and performance gates run native
+only; front-end rows remain authoritative for syntax, typing, elaboration,
+diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
 | `tests/run_conformance.sh` | 125 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 141 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 678/678 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, existential/GADT checking, LLVM UTF-8 emission, backend boundaries, and diagnostics |
-| `tests/run_diagnostics.sh` | 24 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
+| `stack test` | 665/665 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, strict native-provider boundaries, declarative first-class extern lowering, LLVM UTF-8 emission, backend boundaries, and diagnostics; legacy backend-only tests were deleted with their implementation |
+| `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
 | `tests/run_phase_programs.sh` | passing | all 23 focused Phase 0-6 Tulam programs pass; 145/145 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
-| `tests/run_awfy.sh` | passing | all nine workloads verify and produce positive native timings; the current full cross-language run is 1.32x C++ by geometric mean |
-| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; the coarse current sample measured 1 ms direct and 9 ms handled, so handler overhead remains a Phase 7 optimization target |
+| `tests/run_awfy.sh` | passing | all nine workloads verify; representative post-pipeline timings are 21 us Sieve, 15 us Queens, 15 us Bounce, 24 us Permute, 38 us Storage, 59 us Towers, 14 us List, 31.6 ms Mandelbrot, and 13.7 ms NBody |
+| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results and measured 1 ms after startup subtraction; static-handler/direct ratio is 1.00x in this coarse sample |
 
 The executable suite contract is recorded in `tests/manifest.json`. The
 surface-language gate is non-fail-fast and records every observation in
@@ -205,8 +218,9 @@ second placement abstraction. Compiler-generated lock and artifact metadata are
 machine data and are not executed as Tulam.
 
 External registries, publication, binary artifacts, semantic interface hashes,
-and content-addressed stores remain Phase 14 work. Single-file compiler use and
-the no-argument REPL remain supported.
+and content-addressed stores remain Phase 14 work. Single-file compiler use is
+supported; the no-argument shell is front-end-only until interactive execution
+is rebuilt on the canonical artifact pipeline.
 
 ## 4. Roadmap Summary
 
@@ -274,7 +288,8 @@ Stage-R invariant violations and zero residual metavariables. Semantic dispatch
 inside class methods follows the same resolved call path as top-level code.
 `P40_Phase1_ClosedElaboration.tl` and
 `P40B_Phase1_ClassMethodDispatch.tl` pass LLVM native. Phase 4 subsequently
-completed direct Stage-R -> CLM lowering without reopening the Phase 1 contract.
+completed direct Stage-R -> artifact-local RuntimeCore lowering without
+reopening the Phase 1 contract.
 
 ### Goals
 
@@ -323,7 +338,7 @@ handles equality, directed bounds, successor inversion, canonical maxima,
 self-maximum equations, contradictions, and positive successor cycles. The
 conversion audit and negative subtype/conversion regressions satisfy the core
 gate. Runtime-reachable first-class type constructors preserve their type-level
-argument while erasing it exactly once at the Surface -> CLM boundary.
+argument while erasing it exactly once at the Stage-R -> RuntimeCore boundary.
 `P41_Phase2_PiUniverses.tl`,
 `P41B_Phase2_FirstClassTypeConstructor.tl`, and
 `P42_Phase2_EqualitySubtyping.tl` pass LLVM native.
@@ -434,7 +449,7 @@ Instances have canonical declaration identities, exact multi-parameter heads,
 deterministic specificity and ambiguity rules, explicit named alternatives,
 and target overlays that cannot change the selected semantic head. Stage-R
 specialization retries concrete obligations without reconstructing dispatch
-from untyped syntax, and direct Stage-R -> CLM lowering preserves evidence,
+from untyped syntax, and direct Stage-R -> RuntimeCore lowering preserves evidence,
 class, repr, and telescope intent.
 
 Laws are checked propositions with validation tracked independently for each
@@ -566,7 +581,7 @@ value source gate pass on the LLVM native reference path.
 - make a directory of Tulam modules directly checkable, runnable, and buildable;
 - use typed Tulam data without creating a second configuration language;
 - establish deterministic graph, dependency, profile, and lockfile contracts;
-- preserve single-file commands and the no-argument REPL.
+- preserve single-file compiler commands.
 
 ### Delivered
 
@@ -866,7 +881,7 @@ These run through all phases and do not get deferred to a cleanup phase.
   shared source, pass, diagnostic, event, and rendering contracts. Current and
   future passes are inventoried with implemented/foundation/planned status.
 - Batch `check`, `run`, `build`, `explain`, and `stages` commands and matching
-  REPL feedback controls use independent detail, verbosity, remark, format,
+  shell feedback controls use independent detail, verbosity, remark, format,
   color, and error-limit settings. Diagnostics/events use stderr and program
   results use stdout.
 - Human, short, JSON Lines, and aggregated SARIF rendering are implemented.
@@ -889,9 +904,8 @@ These run through all phases and do not get deferred to a cleanup phase.
 - the active compiler has zero legacy diagnostic producer sites. Continue to
   enrich inferred/expected types, evidence candidates, effect rows, coercions,
   target requirements, and fallback decisions as those stages mature;
-- bytecode artifacts carry declaration provenance and runtime failures recover
-  source and stack context. Exact bytecode ranges, LLVM debug metadata/native
-  stack mapping, and warning allow/warn/deny policy remain open foundation work;
+- LLVM debug metadata/native stack mapping and warning allow/warn/deny policy
+  remain open foundation work;
 - test important diagnostics as stable user-facing behavior. Registry,
   renderer, color, stream-routing, batch-exit, and legacy-count checks are
   continuous gates. See `DiagnosticDesign.md`.

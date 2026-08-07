@@ -18,12 +18,12 @@ split in [DependencyDesign.md](DependencyDesign.md).
 4. Support transparent dependent reduction without exposing opaque bodies.
 5. Preserve evidence, effects, classes, repr, laws, and target requirements.
 6. Permit deterministic parallel builds.
-7. Use the same artifacts in batch compilation, REPL loading, editors, and
+7. Use the same artifacts in batch compilation, the future interactive shell, editors, and
    remote/container target compilation.
 
 ## 3. Non-Goals
 
-- Serializing the entire mutable interpreter `Environment` as a public ABI.
+- Serializing the entire mutable compiler `Environment` as a public ABI.
 - Treating source timestamps as semantic identity.
 - Hiding target ABI changes behind an unchanged artifact key.
 - Allowing warning-invalid declarations into an interface.
@@ -76,9 +76,9 @@ fallbacks, and ABI requirements. It references canonical semantic IDs.
 
 ### 4.4 Target artifact (`.tlb`, object, assembly, bundle, or provider format)
 
-Executable code/data for a target profile and ABI. Bytecode modules, LLVM object
-files, managed assemblies, script modules, accelerator kernels, and container
-payloads are peers at this layer.
+Executable code/data for a target profile and ABI. LLVM object files, managed
+assemblies, script modules, accelerator kernels, and container payloads are
+peers at this layer.
 
 ## 5. Identity and Hashing
 
@@ -248,7 +248,7 @@ Examples:
 
 The module import graph is a DAG after cycle validation. Modules whose dependency
 interfaces are available can be checked in parallel because elaboration uses an
-immutable `CompileEnv` snapshot, not shared mutation of the global interpreter
+immutable `CompileEnv` snapshot, not shared mutation of global compiler
 state.
 
 Within a module, target artifacts may compile in parallel after one canonical
@@ -280,9 +280,11 @@ Cross-target deployments link a graph of artifacts plus transfer protocols, not
 one flat binary. The deployment manifest records region placement, allowed
 profiles, artifact hashes, security policy, and fallback boundaries.
 
-## 12. REPL and Editor Integration
+## 12. Interactive Shell and Editor Integration
 
-The REPL maintains an immutable chain of typed interface/implementation deltas.
+The future interactive shell maintains an immutable chain of typed
+interface/implementation deltas and invokes the same artifact builder as batch
+compilation; it has no evaluator-specific compiler path.
 Redefinition creates new semantic IDs for changed declarations; older compiled
 closures retain references to their original IDs until unreachable.
 
@@ -321,7 +323,7 @@ phases in `ImplementationPlan.md`:
 3. make import checking consume `TypedInterface` instead of merged mutable
    environments;
 4. store closed typed implementations separately;
-5. route bytecode and LLVM builds through target artifact keys;
+5. route every target provider through target artifact keys;
 6. remove legacy whole-Environment public cache serialization;
 7. add declaration-level invalidation and parallel builds.
 

@@ -362,7 +362,7 @@ low-level capability/effect API.
 
 The semantic design supports phased runtime strategies:
 
-1. deterministic single-thread scheduler for testing/interpreter;
+1. deterministic single-thread reference scheduler for testing;
 2. OS-thread tasks and blocking synchronization;
 3. work-stealing task pool for CPU-like targets;
 4. suspension-aware scheduler/segmented continuations;
@@ -422,4 +422,4 @@ possible.
 9. Actor ordering/supervision and target proxy behavior.
 10. Thread-safe lazy success/failure/black-hole behavior.
 11. Deterministic schedule replay.
-12. Bytecode/native/runtime target parity.
+12. Cross-provider/runtime target parity.

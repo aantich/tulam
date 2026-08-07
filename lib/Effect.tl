@@ -16,9 +16,8 @@ effect Sequence = {
 };
 
 /// Default strict sequencing handler.
-/// Used by the interpreter when no other handler is active.
-/// StrictSequence is NOT marked as default because effectBind/effectSeq
-/// dispatch is handled specially by the interpreter (supports Monad instances).
+/// StrictSequence is NOT marked as default because effectBind/effectSeq are
+/// closed by the compiler's effect/evidence pipeline (including Monad evidence).
 /// Only use as explicit handler when overriding sequencing behavior.
 handler StrictSequence : Sequence = {
     function effectSeq(a, f) = f(a);

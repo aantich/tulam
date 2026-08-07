@@ -212,9 +212,7 @@ elaborateExpr env elabEnv mExpected expr = case expr of
                 in wrapTyped (ConTuple ct args') resolvedType
             Nothing -> ConTuple ct args'
 
-    -- Pattern matching: elaborate each case but do NOT wrap with Typed.
-    -- PatternMatches must remain unwrapped because lambdaToCLMLambda' pattern-matches
-    -- on Lambda{body = PatternMatches cases} directly. Wrapping breaks this.
+    -- Pattern matching: keep the case body shape explicit for Stage-R closure.
     PatternMatches cases ->
         PatternMatches (map (elaborateExpr env elabEnv mExpected) cases)
 

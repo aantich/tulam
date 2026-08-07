@@ -13,7 +13,7 @@ module Compiler.Stage
   , stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar
   , stageEnvironment, stageSafety, stageTypeCheck, stageElaboration
   , stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization
-  , stageTargetPlanning, stageBytecode, stageBytecodeRuntime
+  , stageTargetPlanning
   , stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal
   ) where
 
@@ -54,7 +54,7 @@ data PassDescriptor = PassDescriptor
 stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar :: StageId
 stageEnvironment, stageSafety, stageTypeCheck, stageElaboration :: StageId
 stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization :: StageId
-stageTargetPlanning, stageBytecode, stageBytecodeRuntime :: StageId
+stageTargetPlanning :: StageId
 stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal :: StageId
 stageDriver = StageId "driver"
 stageProject = StageId "project"
@@ -72,8 +72,6 @@ stageCLM = StageId "clm"
 stageEffects = StageId "effects"
 stageOptimization = StageId "optimization"
 stageTargetPlanning = StageId "target-planning"
-stageBytecode = StageId "bytecode"
-stageBytecodeRuntime = StageId "bytecode-runtime"
 stageLIR = StageId "lir"
 stageLLVM = StageId "llvm"
 stageToolchain = StageId "toolchain"
@@ -94,12 +92,10 @@ allStages =
   , s stageElaboration "typed elaboration" 80 "TypeElaborate/ElabCore" StageImplemented
   , s stageMonomorphization "monomorphization" 90 "Monomorphize" StageImplemented
   , s stageSpecialization "specialization" 100 "Specialize" StageImplemented
-  , s stageCLM "CLM conversion" 110 "Pipeline/CLM" StageImplemented
+  , s stageTargetPlanning "target and artifact planning" 105 "CompileDriver" StageFoundation
+  , s stageCLM "Stage-R to runtime-core conversion" 110 "ElabToCLM/CLM" StageImplemented
   , s stageEffects "effect elaboration" 115 "EffectLowering" StageImplemented
-  , s stageOptimization "CLM optimization" 120 "CLMOptimize" StageImplemented
-  , s stageTargetPlanning "target and placement planning" 130 "CompileDriver" StageFoundation
-  , s stageBytecode "bytecode lowering" 140 "Backends.Bytecode" StageImplemented
-  , s stageBytecodeRuntime "bytecode execution" 150 "Backends.Bytecode.VM" StageImplemented
+  , s stageOptimization "artifact-local runtime-core optimization" 120 "CLMOptimize" StageImplemented
   , s stageLIR "low-level IR lowering" 160 "Backends.LLVM.CLMToLIR" StageImplemented
   , s stageLLVM "LLVM emission" 170 "Backends.LLVM.LIRToLLVM" StageImplemented
   , s stageToolchain "external toolchain and linking" 180 "Backends.LLVM.NativeCompile" StageImplemented
@@ -136,20 +132,18 @@ allCompilerPasses =
   , p "stage-r.close" "closed Stage-R construction" stageElaboration TransformPass StageImplemented "ElabCore"
   , p "dispatch.monomorphize" "semantic dispatch resolution" stageMonomorphization TransformPass StageImplemented "Monomorphize"
   , p "dispatch.specialize" "generic specialization" stageSpecialization TransformPass StageImplemented "Specialize"
-  , p "clm.lower" "surface to CLM lowering" stageCLM LoweringPass StageImplemented "Pipeline"
-  , p "clm.optimize" "CLM optimization pipeline" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
+  , p "clm.lower" "Stage-R to runtime-core lowering" stageCLM LoweringPass StageImplemented "ElabToCLM"
+  , p "clm.verify" "closed runtime-core verification" stageCLM AnalysisPass StageImplemented "Compiler.RuntimeCore"
+  , p "clm.optimize" "artifact-local runtime-core optimization" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "clm.eta-reduce" "eta reduction" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "clm.constant-fold" "constant folding" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "clm.known-constructor" "known constructor reduction" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "clm.dead-code-elim" "dead code elimination" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "clm.inline-small" "small-function inlining" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
-  , p "target.plan" "target compatibility and fallback planning" stageTargetPlanning AnalysisPass StageFoundation "CompileDriver"
-  , p "bytecode.lower" "CLM to bytecode lowering" stageBytecode LoweringPass StageImplemented "Backends.Bytecode.Compile"
-  , p "bytecode.execute" "bytecode VM execution" stageBytecodeRuntime RuntimePass StageImplemented "Backends.Bytecode.VM"
-  , p "lir.lower" "CLM to LIR lowering" stageLIR LoweringPass StageImplemented "Backends.LLVM.CLMToLIR"
+  , p "target.plan" "artifact-local target and provider planning" stageTargetPlanning AnalysisPass StageImplemented "Backends.LLVM.NativeArtifact"
+  , p "lir.lower" "verified runtime core to native LIR" stageLIR LoweringPass StageImplemented "Backends.LLVM.NativeProvider"
   , p "llvm.emit" "LIR to LLVM emission" stageLLVM CodegenPass StageImplemented "Backends.LLVM.LIRToLLVM"
   , p "toolchain.clang" "clang compilation and linking" stageToolchain CodegenPass StageImplemented "Backends.LLVM.NativeCompile"
-  , p "debug.bytecode-map" "bytecode source map emission" stageBytecode CodegenPass StageFoundation "Backends.Bytecode"
   , p "debug.llvm-map" "LLVM debug metadata emission" stageLLVM CodegenPass StagePlanned "Backends.LLVM"
   , p "effects.elaborate" "request and deep-handler elaboration" stageEffects LoweringPass StageImplemented "EffectLowering"
   , p "laziness.demand" "demand and thunk lowering" (StageId "laziness") TransformPass StagePlanned "future provider"

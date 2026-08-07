@@ -1,0 +1,1444 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="generator" content="tulam md-to-html">
+  <title>tulam Language Reference | tulam documentation</title>
+  <link rel="icon" href="logo.svg" type="image/svg+xml">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&amp;family=JetBrains+Mono:wght@400;500;600;700&amp;display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+  <link rel="stylesheet" href="document.css">
+  <style>html { -webkit-text-size-adjust: 100%; }
+pre > code.sourceCode { white-space: pre; position: relative; }
+pre > code.sourceCode > span { display: inline-block; line-height: 1.25; }
+pre > code.sourceCode > span:empty { height: 1.2em; }
+.sourceCode { overflow: visible; }
+code.sourceCode > span { color: inherit; text-decoration: inherit; }
+div.sourceCode { margin: 1em 0; }
+pre.sourceCode { margin: 0; }
+@media screen {
+div.sourceCode { overflow: auto; }
+}
+@media print {
+pre > code.sourceCode { white-space: pre-wrap; }
+pre > code.sourceCode > span { text-indent: -5em; padding-left: 5em; }
+}
+pre.numberSource code
+  { counter-reset: source-line 0; }
+pre.numberSource code > span
+  { position: relative; left: -4em; counter-increment: source-line; }
+pre.numberSource code > span > a:first-child::before
+  { content: counter(source-line);
+    position: relative; left: -1em; text-align: right; vertical-align: baseline;
+    border: none; display: inline-block;
+    -webkit-touch-callout: none; -webkit-user-select: none;
+    -khtml-user-select: none; -moz-user-select: none;
+    -ms-user-select: none; user-select: none;
+    padding: 0 4px; width: 4em;
+    background-color: #232629;
+    color: #7a7c7d;
+  }
+pre.numberSource { margin-left: 3em; border-left: 1px solid #7a7c7d;  padding-left: 4px; }
+div.sourceCode
+  { color: #cfcfc2; background-color: #232629; }
+@media screen {
+pre > code.sourceCode > span > a:first-child::before { text-decoration: underline; }
+}
+code span { color: #cfcfc2; } /* Normal */
+code span.al { color: #95da4c; background-color: #4d1f24; font-weight: bold; } /* Alert */
+code span.an { color: #3f8058; } /* Annotation */
+code span.at { color: #2980b9; } /* Attribute */
+code span.bn { color: #f67400; } /* BaseN */
+code span.bu { color: #7f8c8d; } /* BuiltIn */
+code span.cf { color: #fdbc4b; font-weight: bold; } /* ControlFlow */
+code span.ch { color: #3daee9; } /* Char */
+code span.cn { color: #27aeae; font-weight: bold; } /* Constant */
+code span.co { color: #7a7c7d; } /* Comment */
+code span.cv { color: #7f8c8d; } /* CommentVar */
+code span.do { color: #a43340; } /* Documentation */
+code span.dt { color: #2980b9; } /* DataType */
+code span.dv { color: #f67400; } /* DecVal */
+code span.er { color: #da4453; text-decoration: underline; } /* Error */
+code span.ex { color: #0099ff; font-weight: bold; } /* Extension */
+code span.fl { color: #f67400; } /* Float */
+code span.fu { color: #8e44ad; } /* Function */
+code span.im { color: #27ae60; } /* Import */
+code span.in { color: #c45b00; } /* Information */
+code span.kw { color: #cfcfc2; font-weight: bold; } /* Keyword */
+code span.op { color: #cfcfc2; } /* Operator */
+code span.ot { color: #27ae60; } /* Other */
+code span.pp { color: #27ae60; } /* Preprocessor */
+code span.re { color: #2980b9; background-color: #153042; } /* RegionMarker */
+code span.sc { color: #3daee9; } /* SpecialChar */
+code span.ss { color: #da4453; } /* SpecialString */
+code span.st { color: #f44f4f; } /* String */
+code span.va { color: #27aeae; } /* Variable */
+code span.vs { color: #da4453; } /* VerbatimString */
+code span.wa { color: #da4453; } /* Warning */</style>
+</head>
+<body class="docs-page">
+<nav class="docs-nav">
+  <div class="inner">
+    <a href="index.html" class="logo"><span>(</span>tulam<span>)</span></a>
+    <div class="links">
+      <a href="index.html">Home</a>
+      <a href="language-reference.html">Language Reference</a>
+      <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md">Markdown source</a>
+    </div>
+  </div>
+</nav>
+
+<button class="docs-toc-toggle" type="button" aria-expanded="false" aria-controls="docs-sidebar">Contents</button>
+<div class="docs-shell">
+  <aside class="docs-sidebar" id="docs-sidebar">
+    <div class="docs-sidebar-title">On this page</div>
+<ul>
+<li><a href="#tulam-language-reference" id="toc-tulam-language-reference">tulam Language Reference</a>
+<ul>
+<li><a href="#contents" id="toc-contents">Contents</a></li>
+<li><a href="#1-status-and-authority" id="toc-1-status-and-authority">1. Status and Authority</a>
+<ul>
+<li><a href="#11-change-control-rule" id="toc-11-change-control-rule">1.1 Change-Control Rule</a></li>
+<li><a href="#12-scope-and-reading-this-reference" id="toc-12-scope-and-reading-this-reference">1.2 Scope and Reading This Reference</a></li>
+</ul></li>
+<li><a href="#2-source-files-and-modules" id="toc-2-source-files-and-modules">2. Source Files and Modules</a></li>
+<li><a href="#3-lexical-structure" id="toc-3-lexical-structure">3. Lexical Structure</a>
+<ul>
+<li><a href="#31-comments" id="toc-31-comments">3.1 Comments</a></li>
+<li><a href="#32-identifiers" id="toc-32-identifiers">3.2 Identifiers</a></li>
+<li><a href="#33-keywords" id="toc-33-keywords">3.3 Keywords</a></li>
+<li><a href="#34-separators" id="toc-34-separators">3.4 Separators</a></li>
+<li><a href="#35-literals" id="toc-35-literals">3.5 Literals</a></li>
+</ul></li>
+<li><a href="#4-universes-and-type-expressions" id="toc-4-universes-and-type-expressions">4. Universes and Type Expressions</a>
+<ul>
+<li><a href="#41-universes" id="toc-41-universes">4.1 Universes</a></li>
+<li><a href="#42-type-application" id="toc-42-type-application">4.2 Type application</a></li>
+<li><a href="#43-pi-types" id="toc-43-pi-types">4.3 Pi types</a></li>
+<li><a href="#44-sigma-types" id="toc-44-sigma-types">4.4 Sigma types</a></li>
+<li><a href="#45-sum-and-product-type-operators" id="toc-45-sum-and-product-type-operators">4.5 Sum and product type operators</a></li>
+<li><a href="#46-structural-record-types" id="toc-46-structural-record-types">4.6 Structural record types</a></li>
+<li><a href="#47-effect-types" id="toc-47-effect-types">4.7 Effect types</a></li>
+<li><a href="#48-type-precedence" id="toc-48-type-precedence">4.8 Type precedence</a></li>
+</ul></li>
+<li><a href="#5-data-type-declarations" id="toc-5-data-type-declarations">5. Data Type Declarations</a>
+<ul>
+<li><a href="#51-empty-and-enumeration-types" id="toc-51-empty-and-enumeration-types">5.1 Empty and enumeration types</a></li>
+<li><a href="#52-sum-types-with-fields" id="toc-52-sum-types-with-fields">5.2 Sum types with fields</a></li>
+<li><a href="#53-implicit-constructor-types" id="toc-53-implicit-constructor-types">5.3 Implicit-constructor types</a></li>
+<li><a href="#54-field-spread" id="toc-54-field-spread">5.4 Field spread</a></li>
+<li><a href="#55-dependent-fields" id="toc-55-dependent-fields">5.5 Dependent fields</a></li>
+<li><a href="#56-gadts" id="toc-56-gadts">5.6 GADTs</a></li>
+<li><a href="#57-deriving" id="toc-57-deriving">5.7 Deriving</a></li>
+<li><a href="#58-construction" id="toc-58-construction">5.8 Construction</a></li>
+<li><a href="#59-tuple-and-record-values" id="toc-59-tuple-and-record-values">5.9 Tuple and record values</a></li>
+<li><a href="#510-record-update-and-projection" id="toc-510-record-update-and-projection">5.10 Record update and projection</a></li>
+</ul></li>
+<li><a href="#6-existential-values" id="toc-6-existential-values">6. Existential Values</a>
+<ul>
+<li><a href="#61-introduction" id="toc-61-introduction">6.1 Introduction</a></li>
+<li><a href="#62-elimination" id="toc-62-elimination">6.2 Elimination</a></li>
+</ul></li>
+<li><a href="#7-functions-and-values" id="toc-7-functions-and-values">7. Functions and Values</a>
+<ul>
+<li><a href="#71-named-functions" id="toc-71-named-functions">7.1 Named functions</a></li>
+<li><a href="#72-implicit-parameters" id="toc-72-implicit-parameters">7.2 Implicit parameters</a></li>
+<li><a href="#73-constraints" id="toc-73-constraints">7.3 Constraints</a></li>
+<li><a href="#74-placement-clause" id="toc-74-placement-clause">7.4 Placement clause</a></li>
+<li><a href="#75-anonymous-functions" id="toc-75-anonymous-functions">7.5 Anonymous functions</a></li>
+<li><a href="#76-values" id="toc-76-values">7.6 Values</a></li>
+<li><a href="#77-application-and-operators" id="toc-77-application-and-operators">7.7 Application and operators</a></li>
+</ul></li>
+<li><a href="#8-local-bindings-and-control-flow" id="toc-8-local-bindings-and-control-flow">8. Local Bindings and Control Flow</a>
+<ul>
+<li><a href="#81-let-expressions" id="toc-81-let-expressions">8.1 Let expressions</a></li>
+<li><a href="#82-conditionals" id="toc-82-conditionals">8.2 Conditionals</a></li>
+<li><a href="#83-pattern-matching" id="toc-83-pattern-matching">8.3 Pattern matching</a></li>
+<li><a href="#84-expression-annotation" id="toc-84-expression-annotation">8.4 Expression annotation</a></li>
+</ul></li>
+<li><a href="#9-structures-algebras-and-morphisms" id="toc-9-structures-algebras-and-morphisms">9. Structures, Algebras, and Morphisms</a>
+<ul>
+<li><a href="#91-general-structure" id="toc-91-general-structure">9.1 General structure</a></li>
+<li><a href="#92-algebra-and-trait" id="toc-92-algebra-and-trait">9.2 Algebra and trait</a></li>
+<li><a href="#93-morphism-and-bridge" id="toc-93-morphism-and-bridge">9.3 Morphism and bridge</a></li>
+<li><a href="#94-extends-and-requires" id="toc-94-extends-and-requires">9.4 Extends and requires</a></li>
+<li><a href="#95-instances" id="toc-95-instances">9.5 Instances</a></li>
+<li><a href="#96-derive-blocks" id="toc-96-derive-blocks">9.6 Derive blocks</a></li>
+</ul></li>
+<li><a href="#10-laws" id="toc-10-laws">10. Laws</a>
+<ul>
+<li><a href="#101-syntax" id="toc-101-syntax">10.1 Syntax</a></li>
+<li><a href="#102-semantics" id="toc-102-semantics">10.2 Semantics</a></li>
+</ul></li>
+<li><a href="#11-primitive-types-intrinsics-and-representations" id="toc-11-primitive-types-intrinsics-and-representations">11. Primitive Types, Intrinsics, and Representations</a>
+<ul>
+<li><a href="#111-primitive-declarations" id="toc-111-primitive-declarations">11.1 Primitive declarations</a></li>
+<li><a href="#112-intrinsics" id="toc-112-intrinsics">11.2 Intrinsics</a></li>
+<li><a href="#113-representation-declarations" id="toc-113-representation-declarations">11.3 Representation declarations</a></li>
+<li><a href="#114-repr-cast" id="toc-114-repr-cast">11.4 Repr cast</a></li>
+<li><a href="#115-floating-multiply-add-contraction-policy" id="toc-115-floating-multiply-add-contraction-policy">11.5 Floating multiply-add contraction policy</a></li>
+<li><a href="#116-primitive-floating-division" id="toc-116-primitive-floating-division">11.6 Primitive floating division</a></li>
+</ul></li>
+<li><a href="#12-classes-and-objects" id="toc-12-classes-and-objects">12. Classes and Objects</a>
+<ul>
+<li><a href="#121-class-declaration" id="toc-121-class-declaration">12.1 Class declaration</a></li>
+<li><a href="#122-construction-fields-and-calls" id="toc-122-construction-fields-and-calls">12.2 Construction, fields, and calls</a></li>
+<li><a href="#123-inheritance" id="toc-123-inheritance">12.3 Inheritance</a></li>
+<li><a href="#124-abstract-and-sealed-classes" id="toc-124-abstract-and-sealed-classes">12.4 Abstract and sealed classes</a></li>
+<li><a href="#125-algebra-implementation" id="toc-125-algebra-implementation">12.5 Algebra implementation</a></li>
+<li><a href="#126-subtyping-and-casts" id="toc-126-subtyping-and-casts">12.6 Subtyping and casts</a></li>
+</ul></li>
+<li><a href="#13-effects-and-handlers" id="toc-13-effects-and-handlers">13. Effects and Handlers</a>
+<ul>
+<li><a href="#131-effect-declarations" id="toc-131-effect-declarations">13.1 Effect declarations</a></li>
+<li><a href="#132-effectful-functions" id="toc-132-effectful-functions">13.2 Effectful functions</a></li>
+<li><a href="#133-handlers" id="toc-133-handlers">13.3 Handlers</a></li>
+<li><a href="#134-resumption" id="toc-134-resumption">13.4 Resumption</a></li>
+<li><a href="#135-default-handlers" id="toc-135-default-handlers">13.5 Default handlers</a></li>
+</ul></li>
+<li><a href="#14-actions" id="toc-14-actions">14. Actions</a></li>
+<li><a href="#15-explicit-laziness" id="toc-15-explicit-laziness">15. Explicit Laziness</a>
+<ul>
+<li><a href="#151-lazy-type" id="toc-151-lazy-type">15.1 Lazy type</a></li>
+<li><a href="#152-expression-sugar" id="toc-152-expression-sugar">15.2 Expression sugar</a></li>
+<li><a href="#153-lazy-fields-and-binders" id="toc-153-lazy-fields-and-binders">15.3 Lazy fields and binders</a></li>
+</ul></li>
+<li><a href="#16-targets-and-placement" id="toc-16-targets-and-placement">16. Targets and Placement</a>
+<ul>
+<li><a href="#161-policy-values" id="toc-161-policy-values">16.1 Policy values</a></li>
+<li><a href="#162-declaration-placement" id="toc-162-declaration-placement">16.2 Declaration placement</a></li>
+<li><a href="#163-target-blocks" id="toc-163-target-blocks">16.3 Target blocks</a></li>
+<li><a href="#164-foreign-declarations" id="toc-164-foreign-declarations">16.4 Foreign declarations</a></li>
+<li><a href="#165-no-call-site-target-syntax" id="toc-165-no-call-site-target-syntax">16.5 No call-site target syntax</a></li>
+</ul></li>
+<li><a href="#17-concurrency-and-mutation" id="toc-17-concurrency-and-mutation">17. Concurrency and Mutation</a></li>
+<li><a href="#18-interop" id="toc-18-interop">18. Interop</a></li>
+<li><a href="#19-static-semantics" id="toc-19-static-semantics">19. Static Semantics</a>
+<ul>
+<li><a href="#191-strict-validity" id="toc-191-strict-validity">19.1 Strict validity</a></li>
+<li><a href="#192-bidirectional-checking" id="toc-192-bidirectional-checking">19.2 Bidirectional checking</a></li>
+<li><a href="#193-definitional-equality" id="toc-193-definitional-equality">19.3 Definitional equality</a></li>
+<li><a href="#194-subtyping" id="toc-194-subtyping">19.4 Subtyping</a></li>
+<li><a href="#195-coverage" id="toc-195-coverage">19.5 Coverage</a></li>
+</ul></li>
+<li><a href="#20-desugaring-summary" id="toc-20-desugaring-summary">20. Desugaring Summary</a></li>
+<li><a href="#21-canonical-grammar" id="toc-21-canonical-grammar">21. Canonical Grammar</a>
+<ul>
+<li><a href="#211-files-and-declarations" id="toc-211-files-and-declarations">21.1 Files and declarations</a></li>
+<li><a href="#212-effects-classes-and-targets" id="toc-212-effects-classes-and-targets">21.2 Effects, classes, and targets</a></li>
+<li><a href="#213-types" id="toc-213-types">21.3 Types</a></li>
+<li><a href="#214-expressions-and-patterns" id="toc-214-expressions-and-patterns">21.4 Expressions and patterns</a></li>
+</ul></li>
+<li><a href="#22-quick-reference" id="toc-22-quick-reference">22. Quick Reference</a></li>
+</ul></li>
+</ul>
+  </aside>
+  <main class="docs-main" id="main-content">
+    <div class="docs-source-note">Authoritative source: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md">tulam Language Reference</a></div>
+<h1 id="tulam-language-reference">tulam Language Reference</h1>
+<h2 id="contents">Contents</h2>
+<ol type="1">
+<li><a href="#1-status-and-authority">Status and Authority</a></li>
+<li><a href="#2-source-files-and-modules">Source Files and Modules</a></li>
+<li><a href="#3-lexical-structure">Lexical Structure</a></li>
+<li><a href="#4-universes-and-type-expressions">Universes and Type Expressions</a></li>
+<li><a href="#5-data-type-declarations">Data Type Declarations</a></li>
+<li><a href="#6-existential-values">Existential Values</a></li>
+<li><a href="#7-functions-and-values">Functions and Values</a></li>
+<li><a href="#8-local-bindings-and-control-flow">Local Bindings and Control Flow</a></li>
+<li><a href="#9-structures-algebras-and-morphisms">Structures, Algebras, and Morphisms</a></li>
+<li><a href="#10-laws">Laws</a></li>
+<li><a href="#11-primitive-types-intrinsics-and-representations">Primitive Types, Intrinsics, and Representations</a></li>
+<li><a href="#12-classes-and-objects">Classes and Objects</a></li>
+<li><a href="#13-effects-and-handlers">Effects and Handlers</a></li>
+<li><a href="#14-actions">Actions</a></li>
+<li><a href="#15-explicit-laziness">Explicit Laziness</a></li>
+<li><a href="#16-targets-and-placement">Targets and Placement</a></li>
+<li><a href="#17-concurrency-and-mutation">Concurrency and Mutation</a></li>
+<li><a href="#18-interop">Interop</a></li>
+<li><a href="#19-static-semantics">Static Semantics</a></li>
+<li><a href="#20-desugaring-summary">Desugaring Summary</a></li>
+<li><a href="#21-canonical-grammar">Canonical Grammar</a></li>
+<li><a href="#22-quick-reference">Quick Reference</a></li>
+</ol>
+<h2 id="1-status-and-authority">1. Status and Authority</h2>
+<p>This is the normative specification of tulam’s surface language. Parser, formatter, diagnostics, examples, tests, and documentation must follow it.</p>
+<p>The document specifies the intended language, including features not yet fully implemented. Implementation status belongs only in <a href="https://github.com/aantich/tulam/blob/main/doc/ImplementationPlan.md">ImplementationPlan.md</a>. An implementation quirk does not change this specification.</p>
+<p>Core semantics are defined in <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageDesign.md">LanguageDesign.md</a>. Abstract target semantics are defined in <a href="https://github.com/aantich/tulam/blob/main/doc/TargetDesign.md">TargetDesign.md</a>. If a focused design document proposes different syntax, this reference wins.</p>
+<h3 id="11-change-control-rule">1.1 Change-Control Rule</h3>
+<p>Changing this surface contract requires the user’s explicit approval of the specific programmer-visible change before any normative text, grammar, implementation, example, syntax-highlighting rule, or conformance expectation is updated to adopt it. A general request to continue implementation or proceed with a phase is not approval for an unlisted language change, and silence is not approval.</p>
+<p>This requirement applies to lexical syntax, grammar, operators and precedence, desugaring, declaration and expression forms, accepted/rejected-program rules, typing, effects, evidence, coherence, inference and resolution defaults, and all other programmer-visible semantics. Implementing an existing rule in this reference is not a surface-language change. If an existing rule is ambiguous, incomplete, contradictory, or cannot be implemented as written, work on that decision must stop until the user explicitly approves a clarified contract.</p>
+<h3 id="12-scope-and-reading-this-reference">1.2 Scope and Reading This Reference</h3>
+<p>Sections 2 through 19 define the programmer-visible language. Section 20 lists required desugarings, Section 21 collects the canonical grammar, and Section 22 is a non-exhaustive lookup table. The prose and examples remain normative when the compact grammar omits a semantic restriction such as coherence, exhaustiveness, or relevance.</p>
+<p>Parser acceptance alone does not define tulam. A compatibility or transitional form that is not described by this reference is not available to portable programs and must not be emitted by formatters, documentation, or new source. Known implementation gaps are inventoried in <a href="https://github.com/aantich/tulam/blob/main/tests/conformance/catalog.json"><code>tests/conformance/catalog.json</code></a> and their delivery phases are owned by <a href="https://github.com/aantich/tulam/blob/main/doc/ImplementationPlan.md">ImplementationPlan.md</a>. The LLVM native provider is the current reference execution target; front-end acceptance and rejection remain authoritative for non-execution rules.</p>
+<h2 id="2-source-files-and-modules">2. Source Files and Modules</h2>
+<p>tulam source files use the <code>.tl</code> extension. A file contains an optional module header, imports, an optional export list and default target, followed by declarations.</p>
+<div class="sourceCode" id="cb1"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb1-1"><a href="#cb1-1" aria-hidden="true" tabindex="-1"></a><span class="kw">module</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Matrix</span>;</span>
+<span id="cb1-2"><a href="#cb1-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-3"><a href="#cb1-3" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Core</span>;</span>
+<span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Math</span><span class="op">.</span><span class="dt">Algebra</span> (<span class="dt">Field</span>, zero);</span>
+<span id="cb1-5"><a href="#cb1-5" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">Backend</span><span class="op">.</span><span class="dt">API</span> <span class="kw">hiding</span> (unsafeCall);</span>
+<span id="cb1-6"><a href="#cb1-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-7"><a href="#cb1-7" aria-hidden="true" tabindex="-1"></a><span class="kw">export</span> (<span class="dt">Matrix</span>, multiply, identity);</span>
+<span id="cb1-8"><a href="#cb1-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-9"><a href="#cb1-9" aria-hidden="true" tabindex="-1"></a><span class="kw">default</span> <span class="kw">target</span> compute;</span>
+<span id="cb1-10"><a href="#cb1-10" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb1-11"><a href="#cb1-11" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Matrix</span>(a:<span class="bu">Type</span>, rows:<span class="dt">Nat</span>, cols:<span class="dt">Nat</span>) <span class="op">=</span> <span class="op">...</span>;</span>
+<span id="cb1-12"><a href="#cb1-12" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">multiply</span>(<span class="op">...</span>) : <span class="op">...</span> <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p>Module names are dot-separated uppercase identifiers. Imports are explicit; transitive dependencies do not enter lexical scope automatically.</p>
+<pre class="ebnf"><code>module_decl  = &quot;module&quot;, module_name, &quot;;&quot; ;
+import_decl  = &quot;import&quot;, module_name, import_filter?, target_qualifier?, &quot;;&quot; ;
+import_filter = &quot;(&quot;, name, { &quot;,&quot;, name }, &quot;)&quot;
+              | &quot;hiding&quot;, &quot;(&quot;, name, { &quot;,&quot;, name }, &quot;)&quot; ;
+target_qualifier = &quot;target&quot;, target_ref ;
+export_decl  = &quot;export&quot;, &quot;(&quot;, name, { &quot;,&quot;, name }, &quot;)&quot;, &quot;;&quot; ;</code></pre>
+<p><code>open Module.Name;</code> imports all exported names unqualified. Prefer explicit imports in public libraries.</p>
+<p><code>private</code> prevents a declaration from being exported. <code>opaque type</code> exports a type identity while hiding its constructors.</p>
+<h2 id="3-lexical-structure">3. Lexical Structure</h2>
+<h3 id="31-comments">3.1 Comments</h3>
+<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="co">// line comment</span></span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a><span class="co">/* block comment */</span></span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb3-5"><a href="#cb3-5" aria-hidden="true" tabindex="-1"></a><span class="co">/// documentation comment for the following declaration</span></span></code></pre></div>
+<p>Block comments do not nest.</p>
+<h3 id="32-identifiers">3.2 Identifiers</h3>
+<ul>
+<li>Type, constructor, class, and module components begin with an uppercase letter: <code>Nat</code>, <code>Just</code>, <code>Text.Buffer</code>.</li>
+<li>Functions, values, fields, variables, instances tags, and policies begin with a lowercase letter or underscore: <code>map</code>, <code>x</code>, <code>compute</code>.</li>
+<li>Identifiers may contain letters, digits, underscores, apostrophes, and a trailing <code>#</code> where a legacy/compiler binding requires it.</li>
+<li>Symbolic operators are declared as parenthesized function names: <code>function (+)(x,y) = ...</code>.</li>
+</ul>
+<p><code>Self</code> is a conventional compiler-recognized type name inside a class. <code>on</code> is a contextual word recognized only in declaration headers, and <code>with</code> is a contextual word after a <code>handle</code> expression. <code>resume</code> is a handler-scoped binding, not a globally reserved word. <code>return</code> and <code>finally</code> are contextual handler-clause names; they remain ordinary identifiers everywhere else.</p>
+<h3 id="33-keywords">3.3 Keywords</h3>
+<p>The following ASCII words are reserved:</p>
+<pre class="text"><code>abstract action algebra as bridge class default derive deriving effect else
+exists export extends extern final fn forall function handle handler hiding if
+implements import in infix infixl infixr instance intrinsic invariant law let
+match module morphism opaque open override primitive private repr requires
+sealed static structure super target then trait type unpack value where</code></pre>
+<p>The Unicode spellings for universal and existential quantification are also reserved. <code>record</code>, <code>realm</code>, <code>runOn</code>, <code>runAt</code>, <code>marshal</code>, <code>portable</code>, <code>policy</code>, <code>lazy</code>, and <code>force</code> are not keywords.</p>
+<h3 id="34-separators">3.4 Separators</h3>
+<p>The separator rule is uniform:</p>
+<ul>
+<li>Semicolons separate declarations or sequential statements.</li>
+<li>Commas separate data: arguments, tuple components, fields, constraints, and pattern components.</li>
+<li>A trailing semicolon is allowed in a declaration block.</li>
+</ul>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">algebra</span> <span class="dt">PairLike</span>(p:<span class="bu">Type1</span>) <span class="op">=</span> {</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">first</span>(x:<span class="fu">p</span>(a,b)) : a;</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">second</span>(x:<span class="fu">p</span>(a,b)) : b;</span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> { x <span class="op">=</span> <span class="dv">1</span>; y <span class="op">=</span> <span class="dv">2</span>; z <span class="op">=</span> x <span class="op">+</span> y } <span class="kw">in</span> z</span></code></pre></div>
+<h3 id="35-literals">3.5 Literals</h3>
+<p>The language has integer, floating-point, character, string, list, tuple, and vector literals:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="dv">42</span></span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a><span class="dv">3.14159</span></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="ch">&#39;x&#39;</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a><span class="st">&quot;hello</span><span class="sc">\n</span><span class="st">&quot;</span></span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>[<span class="dv">1</span>, <span class="dv">2</span>, <span class="dv">3</span>]</span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>{<span class="dv">1</span>, <span class="dt">True</span>, <span class="st">&quot;three&quot;</span>}</span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>{x <span class="op">=</span> <span class="dv">1</span>, y <span class="op">=</span> <span class="dv">2</span>}</span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a><span class="op">&lt;</span><span class="dv">1.0</span>, <span class="dv">2.0</span>, <span class="dv">3.0</span>, <span class="dv">4.0</span><span class="op">&gt;</span></span></code></pre></div>
+<p>Numeric and string literals are elaborated through expected type and standard literal algebras. <code>Int</code>, <code>Float64</code>, and the standard string type are defaults only when context does not determine a more specific type.</p>
+<h2 id="4-universes-and-type-expressions">4. Universes and Type Expressions</h2>
+<h3 id="41-universes">4.1 Universes</h3>
+<div class="sourceCode" id="cb7"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="bu">Type</span></span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a><span class="bu">Type1</span></span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a><span class="bu">Type2</span></span></code></pre></div>
+<p><code>Type</code> is <code>U(0)</code>, <code>Type1</code> is <code>U(1)</code>, and so on. Universes are cumulative. Level-polymorphic binders may be inferred; explicit level syntax is reserved for a later revision and is not currently part of the surface grammar.</p>
+<h3 id="42-type-application">4.2 Type application</h3>
+<p>Type constructors use ordinary application syntax:</p>
+<div class="sourceCode" id="cb8"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Maybe</span>(<span class="dt">Int</span>)</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a><span class="dt">Either</span>(<span class="dt">String</span>, <span class="dt">Int</span>)</span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a><span class="dt">Matrix</span>(<span class="dt">Float32</span>, rows, cols)</span></code></pre></div>
+<p>Types and terms share the same expression language, subject to universe and phase checking.</p>
+<h3 id="43-pi-types">4.3 Pi types</h3>
+<div class="sourceCode" id="cb9"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Int</span> <span class="op">-&gt;</span> <span class="dt">Bool</span></span>
+<span id="cb9-2"><a href="#cb9-2" aria-hidden="true" tabindex="-1"></a><span class="dt">Int</span> <span class="op">-&gt;</span> <span class="dt">Int</span> <span class="op">-&gt;</span> <span class="dt">Int</span></span>
+<span id="cb9-3"><a href="#cb9-3" aria-hidden="true" tabindex="-1"></a>(n:<span class="dt">Nat</span>) <span class="op">-&gt;</span> <span class="dt">Vec</span>(a,n)</span>
+<span id="cb9-4"><a href="#cb9-4" aria-hidden="true" tabindex="-1"></a>(n:<span class="dt">Nat</span>) <span class="op">-&gt;</span> (m:<span class="dt">Nat</span>) <span class="op">-&gt;</span> <span class="dt">Matrix</span>(a,n,m)</span></code></pre></div>
+<p><code>-&gt;</code> associates to the right. <code>(x:A) -&gt; B(x)</code> binds the term <code>x</code> in the codomain. Application substitutes the actual argument term into the codomain.</p>
+<p>Universal syntax introduces implicit Pi binders:</p>
+<div class="sourceCode" id="cb10"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb10-1"><a href="#cb10-1" aria-hidden="true" tabindex="-1"></a><span class="kw">forall</span> a<span class="op">.</span> a <span class="op">-&gt;</span> a</span>
+<span id="cb10-2"><a href="#cb10-2" aria-hidden="true" tabindex="-1"></a><span class="kw">forall</span> (a:<span class="bu">Type</span>)(n:<span class="dt">Nat</span>)<span class="op">.</span> <span class="dt">Vec</span>(a,n) <span class="op">-&gt;</span> <span class="dt">Nat</span></span></code></pre></div>
+<p>The Unicode universal-quantifier spelling is equivalent.</p>
+<h3 id="44-sigma-types">4.4 Sigma types</h3>
+<div class="sourceCode" id="cb11"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Int</span> <span class="op">*</span> <span class="dt">Bool</span></span>
+<span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a>(n:<span class="dt">Nat</span>) <span class="op">*</span> <span class="dt">Vec</span>(a,n)</span>
+<span id="cb11-3"><a href="#cb11-3" aria-hidden="true" tabindex="-1"></a>(t:<span class="bu">Type</span>) <span class="op">*</span> <span class="dt">TargetHandle</span>(t)</span></code></pre></div>
+<p><code>(x:A) * B(x)</code> binds <code>x</code> in the second component. Every product chain is one canonical n-ary telescope in the typed language and at runtime. The compiler does not encode <code>A * B * C</code> as <code>A * (B * C)</code> or <code>(A * B) * C</code>.</p>
+<p>Parentheses and tuple values can request actual nesting. Thus <code>{a,b,c}</code> is one three-field tuple while <code>{a,{b,c}}</code> is a two-field tuple whose second field is a two-field tuple. This distinction is preserved by checking, optimization, layout, reflection, and debugging.</p>
+<p>Existential syntax hides Sigma witnesses:</p>
+<div class="sourceCode" id="cb12"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="kw">exists</span> (a:<span class="bu">Type</span>)<span class="op">.</span> { <span class="kw">value</span>:a, show:a <span class="op">-&gt;</span> <span class="dt">String</span> }</span></code></pre></div>
+<p>The Unicode existential-quantifier spelling is equivalent.</p>
+<h3 id="45-sum-and-product-type-operators">4.5 Sum and product type operators</h3>
+<p>In type expressions, <code>+</code> forms a sum and <code>*</code> forms a product. In a <code>type</code> declaration body, the same tokens separate constructors and fields as described in Section 5.</p>
+<h3 id="46-structural-record-types">4.6 Structural record types</h3>
+<div class="sourceCode" id="cb13"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb13-1"><a href="#cb13-1" aria-hidden="true" tabindex="-1"></a>{ name:<span class="dt">String</span>, age:<span class="dt">Int</span> }</span>
+<span id="cb13-2"><a href="#cb13-2" aria-hidden="true" tabindex="-1"></a>{ name:<span class="dt">String</span>, <span class="op">..</span>r }</span></code></pre></div>
+<p>Named record types are structurally typed and support open row tails. Nominal record-like data is declared with <code>type</code>.</p>
+<h3 id="47-effect-types">4.7 Effect types</h3>
+<div class="sourceCode" id="cb14"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb14-1"><a href="#cb14-1" aria-hidden="true" tabindex="-1"></a><span class="bu">Eff</span> {} <span class="dt">Int</span></span>
+<span id="cb14-2"><a href="#cb14-2" aria-hidden="true" tabindex="-1"></a><span class="bu">Eff</span> { console:<span class="dt">Console</span> } <span class="dt">Unit</span></span>
+<span id="cb14-3"><a href="#cb14-3" aria-hidden="true" tabindex="-1"></a><span class="bu">Eff</span> { state:<span class="dt">State</span>(s), console:<span class="dt">Console</span> <span class="op">|</span> e } a</span></code></pre></div>
+<p><code>Eff {} a</code> is observationally pure and can be written as <code>a</code> where no explicit effect-polymorphic form is required.</p>
+<h3 id="48-type-precedence">4.8 Type precedence</h3>
+<p>From loosest to tightest:</p>
+<ol type="1">
+<li><code>forall</code> and <code>exists</code>;</li>
+<li><code>-&gt;</code> (right associative);</li>
+<li><code>+</code>;</li>
+<li><code>*</code>;</li>
+<li>type application, projection, and parentheses.</li>
+</ol>
+<h2 id="5-data-type-declarations">5. Data Type Declarations</h2>
+<h3 id="51-empty-and-enumeration-types">5.1 Empty and enumeration types</h3>
+<div class="sourceCode" id="cb15"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb15-1"><a href="#cb15-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Void</span>;</span>
+<span id="cb15-2"><a href="#cb15-2" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Bool</span> <span class="op">=</span> <span class="dt">True</span> <span class="op">+</span> <span class="dt">False</span>;</span>
+<span id="cb15-3"><a href="#cb15-3" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Ordering</span> <span class="op">=</span> <span class="dt">Less</span> <span class="op">+</span> <span class="dt">Equal</span> <span class="op">+</span> <span class="dt">Greater</span>;</span></code></pre></div>
+<p><code>Void</code> has no constructors. Nullary constructors have no payload.</p>
+<h3 id="52-sum-types-with-fields">5.2 Sum types with fields</h3>
+<div class="sourceCode" id="cb16"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb16-1"><a href="#cb16-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Maybe</span>(a:<span class="bu">Type</span>) <span class="op">=</span></span>
+<span id="cb16-2"><a href="#cb16-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">Nothing</span></span>
+<span id="cb16-3"><a href="#cb16-3" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">Just</span> <span class="op">*</span> <span class="kw">value</span>:a;</span>
+<span id="cb16-4"><a href="#cb16-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb16-5"><a href="#cb16-5" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Either</span>(a:<span class="bu">Type</span>,b:<span class="bu">Type</span>) <span class="op">=</span></span>
+<span id="cb16-6"><a href="#cb16-6" aria-hidden="true" tabindex="-1"></a>    <span class="dt">Left</span> <span class="op">*</span> <span class="kw">value</span>:a</span>
+<span id="cb16-7"><a href="#cb16-7" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">Right</span> <span class="op">*</span> <span class="kw">value</span>:b;</span></code></pre></div>
+<p><code>+</code> separates constructors. <code>*</code> introduces fields belonging to the preceding constructor. Fields are comma-free because <code>*</code> is part of the type declaration grammar; function and tuple data still use commas.</p>
+<h3 id="53-implicit-constructor-types">5.3 Implicit-constructor types</h3>
+<p>When a type body begins with a lowercase field, the compiler creates one constructor with the same name as the type:</p>
+<div class="sourceCode" id="cb17"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb17-1"><a href="#cb17-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Point</span> <span class="op">=</span> x:<span class="dt">Float64</span> <span class="op">*</span> y:<span class="dt">Float64</span>;</span>
+<span id="cb17-2"><a href="#cb17-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb17-3"><a href="#cb17-3" aria-hidden="true" tabindex="-1"></a><span class="co">// Constructor: Point(x:Float64, y:Float64)</span></span></code></pre></div>
+<p>The <code>record</code> keyword is not part of tulam.</p>
+<h3 id="54-field-spread">5.4 Field spread</h3>
+<div class="sourceCode" id="cb18"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb18-1"><a href="#cb18-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Point3D</span> <span class="op">=</span> <span class="op">..</span><span class="dt">Point</span> <span class="op">*</span> z:<span class="dt">Float64</span>;</span></code></pre></div>
+<p>Spread copies the visible fields of the named nominal data type in declaration order. Field collisions are errors. Spread is layout composition, not class inheritance or structural row extension.</p>
+<h3 id="55-dependent-fields">5.5 Dependent fields</h3>
+<p>Later fields may depend on earlier fields:</p>
+<div class="sourceCode" id="cb19"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb19-1"><a href="#cb19-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">SizedVector</span>(a:<span class="bu">Type</span>) <span class="op">=</span></span>
+<span id="cb19-2"><a href="#cb19-2" aria-hidden="true" tabindex="-1"></a>    size:<span class="dt">Nat</span> <span class="op">*</span> values:<span class="dt">Vec</span>(a,size);</span></code></pre></div>
+<p>Construction checks the telescope from left to right. Projection substitutes preceding field values into later field types.</p>
+<h3 id="56-gadts">5.6 GADTs</h3>
+<p>A constructor may specify its result type:</p>
+<div class="sourceCode" id="cb20"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb20-1"><a href="#cb20-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Vec</span>(a:<span class="bu">Type</span>,n:<span class="dt">Nat</span>) <span class="op">=</span></span>
+<span id="cb20-2"><a href="#cb20-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">VNil</span> : <span class="dt">Vec</span>(a,<span class="dt">Z</span>)</span>
+<span id="cb20-3"><a href="#cb20-3" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">VCons</span> <span class="op">*</span> head:a <span class="op">*</span> tail:<span class="dt">Vec</span>(a,n) : <span class="dt">Vec</span>(a,<span class="dt">Succ</span>(n));</span></code></pre></div>
+<p>Pattern matching refines indices according to the selected constructor.</p>
+<h3 id="57-deriving">5.7 Deriving</h3>
+<div class="sourceCode" id="cb21"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb21-1"><a href="#cb21-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Color</span> <span class="op">=</span> <span class="dt">Red</span> <span class="op">+</span> <span class="dt">Green</span> <span class="op">+</span> <span class="dt">Blue</span> <span class="kw">deriving</span> <span class="dt">Eq</span>, <span class="dt">Show</span>;</span></code></pre></div>
+<p>Each listed algebra must supply a valid <code>derive</code> definition. Derivation creates ordinary checked instances and does not bypass laws or coherence.</p>
+<h3 id="58-construction">5.8 Construction</h3>
+<p>Constructors use positional application or named fields:</p>
+<div class="sourceCode" id="cb22"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb22-1"><a href="#cb22-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Just</span>(<span class="dv">42</span>)</span>
+<span id="cb22-2"><a href="#cb22-2" aria-hidden="true" tabindex="-1"></a><span class="dt">Point</span>(<span class="dv">1.0</span>, <span class="dv">2.0</span>)</span>
+<span id="cb22-3"><a href="#cb22-3" aria-hidden="true" tabindex="-1"></a><span class="dt">Point</span> { x <span class="op">=</span> <span class="dv">1.0</span>, y <span class="op">=</span> <span class="dv">2.0</span> }</span></code></pre></div>
+<p>Named construction checks every required field exactly once and is insensitive to source field order. A missing, duplicate, or unknown field is a static error.</p>
+<h3 id="59-tuple-and-record-values">5.9 Tuple and record values</h3>
+<div class="sourceCode" id="cb23"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb23-1"><a href="#cb23-1" aria-hidden="true" tabindex="-1"></a>{<span class="dv">1</span>, <span class="dt">True</span>}</span>
+<span id="cb23-2"><a href="#cb23-2" aria-hidden="true" tabindex="-1"></a>{name <span class="op">=</span> <span class="st">&quot;Ada&quot;</span>, age <span class="op">=</span> <span class="dv">36</span>}</span></code></pre></div>
+<p>Positional braces produce tuple/telescope values. Named braces produce structural record values. Both are canonical n-ary telescopes and use flat runtime layout. Field names affect projection and structural compatibility, not whether a value is represented as a tuple.</p>
+<h3 id="510-record-update-and-projection">5.10 Record update and projection</h3>
+<div class="sourceCode" id="cb24"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb24-1"><a href="#cb24-1" aria-hidden="true" tabindex="-1"></a>point<span class="op">.</span>x</span>
+<span id="cb24-2"><a href="#cb24-2" aria-hidden="true" tabindex="-1"></a>point { x <span class="op">=</span> point<span class="op">.</span>x <span class="op">+</span> <span class="dv">1.0</span> }</span>
+<span id="cb24-3"><a href="#cb24-3" aria-hidden="true" tabindex="-1"></a>triple<span class="op">.</span><span class="dv">0</span></span></code></pre></div>
+<p>Update produces a new value unless the type and effect explicitly describe mutation. A labelled telescope field is projected by its label. An anonymous tuple field is projected by its zero-based numeric position. Projection never changes or recursively reassociates tuple structure.</p>
+<h2 id="6-existential-values">6. Existential Values</h2>
+<h3 id="61-introduction">6.1 Introduction</h3>
+<p>No <code>pack</code> keyword is needed. An expected existential type guides witness inference:</p>
+<div class="sourceCode" id="cb25"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb25-1"><a href="#cb25-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Showable</span> <span class="op">=</span> <span class="kw">exists</span> (a:<span class="bu">Type</span>)<span class="op">.</span></span>
+<span id="cb25-2"><a href="#cb25-2" aria-hidden="true" tabindex="-1"></a>    { <span class="kw">value</span>:a, display:a <span class="op">-&gt;</span> <span class="dt">String</span> };</span>
+<span id="cb25-3"><a href="#cb25-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb25-4"><a href="#cb25-4" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> item : <span class="dt">Showable</span> <span class="op">=</span></span>
+<span id="cb25-5"><a href="#cb25-5" aria-hidden="true" tabindex="-1"></a>    { <span class="kw">value</span> <span class="op">=</span> <span class="dv">42</span>, display <span class="op">=</span> showInt };</span></code></pre></div>
+<p>If the witness cannot be inferred uniquely, the programmer supplies a more specific type annotation on the value or a component. Existential construction never relies on an unchecked dynamic cast.</p>
+<h3 id="62-elimination">6.2 Elimination</h3>
+<div class="sourceCode" id="cb26"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb26-1"><a href="#cb26-1" aria-hidden="true" tabindex="-1"></a><span class="kw">unpack</span> item <span class="kw">as</span> (a, x) <span class="kw">in</span> x<span class="op">.</span><span class="fu">display</span>(x<span class="op">.</span><span class="kw">value</span>)</span></code></pre></div>
+<p><code>a</code> is a fresh rigid type within the body and <code>x</code> is the payload at that witness. The result type must not mention <code>a</code>, and values whose types mention <code>a</code> cannot escape their scope.</p>
+<p>Field access may implicitly open an existential only when the complete expression can be checked with the same skolem/escape rule. <code>unpack</code> is the canonical explicit form.</p>
+<h2 id="7-functions-and-values">7. Functions and Values</h2>
+<h3 id="71-named-functions">7.1 Named functions</h3>
+<div class="sourceCode" id="cb27"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">add</span>(x:<span class="dt">Int</span>, y:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">+</span> y;</span>
+<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">replicate</span>(n:<span class="dt">Nat</span>, x:a) : <span class="dt">Vec</span>(a,n) <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p>Parameter annotations and the return annotation may be inferred when the result remains unambiguous and does not weaken a public interface.</p>
+<h3 id="72-implicit-parameters">7.2 Implicit parameters</h3>
+<p>Square brackets introduce implicit parameters:</p>
+<div class="sourceCode" id="cb28"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> id[a:<span class="bu">Type</span>](x:a) : a <span class="op">=</span> x;</span></code></pre></div>
+<p>Implicit arguments are supplied by elaboration or explicitly through the corresponding advanced application form. Type-only implicit arguments are normally erased.</p>
+<h3 id="73-constraints">7.3 Constraints</h3>
+<div class="sourceCode" id="cb29"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb29-1"><a href="#cb29-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">maximum</span>(xs:<span class="fu">c</span>(a)) : <span class="dt">Maybe</span>(a)</span>
+<span id="cb29-2"><a href="#cb29-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">requires</span> <span class="dt">Foldable</span>(c), <span class="dt">Ord</span>(a) <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p><code>requires</code> requests coherent implicit structure evidence. Constraints are checked at the call site after type/value substitution. Missing or ambiguous evidence is a compile error.</p>
+<h3 id="74-placement-clause">7.4 Placement clause</h3>
+<div class="sourceCode" id="cb30"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb30-1"><a href="#cb30-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">multiply</span>(a:<span class="dt">Matrix</span>(f,m,k), b:<span class="dt">Matrix</span>(f,k,n)) : <span class="dt">Matrix</span>(f,m,n)</span>
+<span id="cb30-2"><a href="#cb30-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">requires</span> <span class="dt">Field</span>(f)</span>
+<span id="cb30-3"><a href="#cb30-3" aria-hidden="true" tabindex="-1"></a>    on compute <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p>The canonical clause order is return type, <code>requires</code>, then <code>on</code>. <code>on</code> accepts a pure closed <code>TargetPolicy</code> expression and is declaration metadata, not part of the Pi type. See Section 16.</p>
+<h3 id="75-anonymous-functions">7.5 Anonymous functions</h3>
+<div class="sourceCode" id="cb31"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb31-1"><a href="#cb31-1" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span>(x) <span class="op">=</span> x <span class="op">+</span> <span class="dv">1</span></span>
+<span id="cb31-2"><a href="#cb31-2" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span>(x:<span class="dt">Int</span>, y:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">+</span> y</span>
+<span id="cb31-3"><a href="#cb31-3" aria-hidden="true" tabindex="-1"></a><span class="kw">fn</span>(x) <span class="op">=</span> <span class="kw">match</span> <span class="op">|</span> <span class="dt">Nothing</span> <span class="op">-&gt;</span> <span class="dv">0</span> <span class="op">|</span> <span class="dt">Just</span> <span class="op">*</span> <span class="kw">value</span> <span class="op">-&gt;</span> <span class="kw">value</span></span></code></pre></div>
+<p><code>fn</code> mirrors named function parameter and return syntax. Anonymous functions do not carry placement clauses; their containing declaration is planned as a unit unless the compiler proves a legal split.</p>
+<h3 id="76-values">7.6 Values</h3>
+<div class="sourceCode" id="cb32"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb32-1"><a href="#cb32-1" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> answer : <span class="dt">Int</span> <span class="op">=</span> <span class="dv">42</span>;</span>
+<span id="cb32-2"><a href="#cb32-2" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> inferred <span class="op">=</span> <span class="dv">40</span>;</span>
+<span id="cb32-3"><a href="#cb32-3" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> computed : <span class="dt">Int</span> <span class="op">=</span> inferred <span class="op">+</span> <span class="dv">2</span>;</span>
+<span id="cb32-4"><a href="#cb32-4" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> increment : <span class="dt">Int</span> <span class="op">-&gt;</span> <span class="dt">Int</span> <span class="op">=</span> <span class="kw">fn</span>(x:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> x <span class="op">+</span> <span class="dv">1</span>;</span></code></pre></div>
+<p>Inside structures and instances, <code>value</code> declares a required or supplied constant. At top level it declares an immutable binding. An ordinary top-level value may infer its type from its initializer. A reference uses the bound value directly (<code>computed</code>, not <code>computed()</code>), including from another top-level value or through a higher-order function. Implementations may normalize, inline, share, or emit storage for the binding only when that preserves these value semantics.</p>
+<p>An intrinsic constant uses the same declaration form:</p>
+<div class="sourceCode" id="cb33"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb33-1"><a href="#cb33-1" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> machineEpsilon : <span class="dt">Float64</span> <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb33-2"><a href="#cb33-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb33-3"><a href="#cb33-3" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Floating</span>(<span class="dt">Float64</span>) <span class="op">=</span> {</span>
+<span id="cb33-4"><a href="#cb33-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">value</span> pi <span class="op">=</span> <span class="kw">intrinsic</span></span>
+<span id="cb33-5"><a href="#cb33-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>A top-level intrinsic value must state its type. An intrinsic value supplied by an instance may omit the annotation when its type is inherited unambiguously from the matching structure member. Intrinsic values are pure constants: an <code>Eff</code> type is rejected. Target-dependent or effectful retrieval is expressed by an intrinsic <code>function</code> or <code>action</code>, not by a value.</p>
+<h3 id="77-application-and-operators">7.7 Application and operators</h3>
+<div class="sourceCode" id="cb34"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb34-1"><a href="#cb34-1" aria-hidden="true" tabindex="-1"></a><span class="fu">f</span>(x, y)</span>
+<span id="cb34-2"><a href="#cb34-2" aria-hidden="true" tabindex="-1"></a>(<span class="op">+</span>)(x, y)</span>
+<span id="cb34-3"><a href="#cb34-3" aria-hidden="true" tabindex="-1"></a>x <span class="op">+</span> y</span></code></pre></div>
+<p>Application binds more tightly than infix operators. User-defined operator fixity is declared with:</p>
+<div class="sourceCode" id="cb35"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb35-1"><a href="#cb35-1" aria-hidden="true" tabindex="-1"></a><span class="kw">infixl</span> <span class="dv">6</span> (<span class="op">+</span>);</span>
+<span id="cb35-2"><a href="#cb35-2" aria-hidden="true" tabindex="-1"></a><span class="kw">infixr</span> <span class="dv">5</span> (<span class="op">++</span>);</span>
+<span id="cb35-3"><a href="#cb35-3" aria-hidden="true" tabindex="-1"></a><span class="kw">infix</span> <span class="dv">4</span> (<span class="op">==</span>);</span></code></pre></div>
+<p>Precedence is <code>0</code> through <code>9</code>. Unknown operators default to left-associative precedence <code>9</code> only in interactive recovery; published modules should declare non-standard fixity.</p>
+<h2 id="8-local-bindings-and-control-flow">8. Local Bindings and Control Flow</h2>
+<h3 id="81-let-expressions">8.1 Let expressions</h3>
+<div class="sourceCode" id="cb36"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb36-1"><a href="#cb36-1" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> x <span class="op">=</span> expression <span class="kw">in</span> body</span>
+<span id="cb36-2"><a href="#cb36-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb36-3"><a href="#cb36-3" aria-hidden="true" tabindex="-1"></a><span class="kw">let</span> {</span>
+<span id="cb36-4"><a href="#cb36-4" aria-hidden="true" tabindex="-1"></a>    x <span class="op">=</span> <span class="dv">1</span>;</span>
+<span id="cb36-5"><a href="#cb36-5" aria-hidden="true" tabindex="-1"></a>    <span class="fu">double</span>(n:<span class="dt">Int</span>) : <span class="dt">Int</span> <span class="op">=</span> n <span class="op">*</span> <span class="dv">2</span>;</span>
+<span id="cb36-6"><a href="#cb36-6" aria-hidden="true" tabindex="-1"></a>    y <span class="op">=</span> <span class="fu">double</span>(x)</span>
+<span id="cb36-7"><a href="#cb36-7" aria-hidden="true" tabindex="-1"></a>} <span class="kw">in</span> x <span class="op">+</span> y</span></code></pre></div>
+<p>Block bindings are sequential: a later binding sees all earlier bindings. A local function may optionally repeat the <code>function</code> keyword.</p>
+<h3 id="82-conditionals">8.2 Conditionals</h3>
+<div class="sourceCode" id="cb37"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb37-1"><a href="#cb37-1" aria-hidden="true" tabindex="-1"></a><span class="kw">if</span> condition <span class="kw">then</span> whenTrue <span class="kw">else</span> whenFalse</span></code></pre></div>
+<p>The condition has type <code>Bool</code>; both branches check against one result type. Conditionals desugar to pattern matching on <code>Bool</code>.</p>
+<h3 id="83-pattern-matching">8.3 Pattern matching</h3>
+<div class="sourceCode" id="cb38"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb38-1"><a href="#cb38-1" aria-hidden="true" tabindex="-1"></a><span class="kw">match</span> <span class="kw">value</span></span>
+<span id="cb38-2"><a href="#cb38-2" aria-hidden="true" tabindex="-1"></a><span class="op">|</span> <span class="dt">Nothing</span> <span class="op">-&gt;</span> fallback</span>
+<span id="cb38-3"><a href="#cb38-3" aria-hidden="true" tabindex="-1"></a><span class="op">|</span> <span class="dt">Just</span> <span class="op">*</span> x <span class="op">-&gt;</span> <span class="fu">use</span>(x)</span></code></pre></div>
+<p>Function-body form:</p>
+<div class="sourceCode" id="cb39"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb39-1"><a href="#cb39-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">length</span>(xs:<span class="dt">List</span>(a)) : <span class="dt">Nat</span> <span class="op">=</span> <span class="kw">match</span></span>
+<span id="cb39-2"><a href="#cb39-2" aria-hidden="true" tabindex="-1"></a><span class="op">|</span> <span class="dt">Nil</span> <span class="op">-&gt;</span> <span class="dt">Z</span></span>
+<span id="cb39-3"><a href="#cb39-3" aria-hidden="true" tabindex="-1"></a><span class="op">|</span> <span class="dt">Cons</span> <span class="op">*</span> head <span class="op">*</span> tail <span class="op">-&gt;</span> <span class="dt">Succ</span>(<span class="fu">length</span>(tail));</span></code></pre></div>
+<p>Patterns include literals, variables, wildcards, constructors, tuples, and named fields. Constructor field syntax mirrors declarations:</p>
+<div class="sourceCode" id="cb40"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb40-1"><a href="#cb40-1" aria-hidden="true" tabindex="-1"></a><span class="dt">Point</span> { x <span class="op">=</span> px, y <span class="op">=</span> py }</span></code></pre></div>
+<p>Matches must be exhaustive unless the result type/effect explicitly represents failure. Redundant cases are diagnosed. Sealed class hierarchies participate in exhaustiveness; open class hierarchies require a fallback.</p>
+<h3 id="84-expression-annotation">8.4 Expression annotation</h3>
+<div class="sourceCode" id="cb41"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb41-1"><a href="#cb41-1" aria-hidden="true" tabindex="-1"></a>expression : <span class="bu">Type</span></span></code></pre></div>
+<p>Annotations guide checking and existential witness inference. They do not cast.</p>
+<h2 id="9-structures-algebras-and-morphisms">9. Structures, Algebras, and Morphisms</h2>
+<h3 id="91-general-structure">9.1 General structure</h3>
+<div class="sourceCode" id="cb42"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb42-1"><a href="#cb42-1" aria-hidden="true" tabindex="-1"></a><span class="kw">structure</span> <span class="dt">Hashes</span>(hash:<span class="bu">Type</span>, <span class="kw">value</span>:<span class="bu">Type</span>) <span class="op">=</span> {</span>
+<span id="cb42-2"><a href="#cb42-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">hash</span>(x:<span class="kw">value</span>) : hash</span>
+<span id="cb42-3"><a href="#cb42-3" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p><code>structure</code> is the general evidence contract and may have any number of type or value parameters.</p>
+<h3 id="92-algebra-and-trait">9.2 Algebra and trait</h3>
+<div class="sourceCode" id="cb43"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb43-1"><a href="#cb43-1" aria-hidden="true" tabindex="-1"></a><span class="kw">algebra</span> <span class="dt">Monoid</span>(a:<span class="bu">Type</span>) <span class="kw">extends</span> <span class="dt">Semigroup</span>(a) <span class="op">=</span> {</span>
+<span id="cb43-2"><a href="#cb43-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">value</span> empty : a;</span>
+<span id="cb43-3"><a href="#cb43-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">law</span> <span class="fu">leftIdentity</span>(x:a) <span class="op">=</span> <span class="fu">combine</span>(empty, x) <span class="op">===</span> x;</span>
+<span id="cb43-4"><a href="#cb43-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">law</span> <span class="fu">rightIdentity</span>(x:a) <span class="op">=</span> <span class="fu">combine</span>(x, empty) <span class="op">===</span> x</span>
+<span id="cb43-5"><a href="#cb43-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p><code>trait</code> is an exact surface alias for <code>algebra</code>. An algebra is a structure centered on one carrier; the compiler validates that use.</p>
+<h3 id="93-morphism-and-bridge">9.3 Morphism and bridge</h3>
+<div class="sourceCode" id="cb44"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb44-1"><a href="#cb44-1" aria-hidden="true" tabindex="-1"></a><span class="kw">bridge</span> <span class="dt">Iso</span>(a:<span class="bu">Type</span>,b:<span class="bu">Type</span>) <span class="op">=</span> {</span>
+<span id="cb44-2"><a href="#cb44-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">convert</span>(x:a) : b;</span>
+<span id="cb44-3"><a href="#cb44-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">unconvert</span>(x:b) : a;</span>
+<span id="cb44-4"><a href="#cb44-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">law</span> <span class="fu">roundTripA</span>(x:a) <span class="op">=</span> <span class="fu">unconvert</span>(<span class="fu">convert</span>(x)) <span class="op">===</span> x;</span>
+<span id="cb44-5"><a href="#cb44-5" aria-hidden="true" tabindex="-1"></a>    <span class="kw">law</span> <span class="fu">roundTripB</span>(x:b) <span class="op">=</span> <span class="fu">convert</span>(<span class="fu">unconvert</span>(x)) <span class="op">===</span> x</span>
+<span id="cb44-6"><a href="#cb44-6" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p><code>morphism</code> and <code>bridge</code> are exact aliases. They identify directional relationships and do not imply automatic global composition.</p>
+<h3 id="94-extends-and-requires">9.4 Extends and requires</h3>
+<div class="sourceCode" id="cb45"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb45-1"><a href="#cb45-1" aria-hidden="true" tabindex="-1"></a><span class="kw">algebra</span> <span class="dt">Group</span>(a:<span class="bu">Type</span>) <span class="kw">extends</span> <span class="dt">Monoid</span>(a) <span class="op">=</span> { <span class="op">...</span> };</span>
+<span id="cb45-2"><a href="#cb45-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb45-3"><a href="#cb45-3" aria-hidden="true" tabindex="-1"></a><span class="kw">structure</span> <span class="dt">OrderedCollection</span>(c:<span class="bu">Type1</span>,a:<span class="bu">Type</span>)</span>
+<span id="cb45-4"><a href="#cb45-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">requires</span> <span class="dt">Ord</span>(a) <span class="op">=</span> { <span class="op">...</span> };</span></code></pre></div>
+<p><code>extends</code> inherits members and laws. Multiple parents are allowed for structures when member resolution is coherent. <code>requires</code> adds evidence needed to construct an instance.</p>
+<h3 id="95-instances">9.5 Instances</h3>
+<div class="sourceCode" id="cb46"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb46-1"><a href="#cb46-1" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Monoid</span>(<span class="dt">List</span>(a)) <span class="kw">requires</span> <span class="dt">Monoid</span>(a) <span class="op">=</span> {</span>
+<span id="cb46-2"><a href="#cb46-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">value</span> empty <span class="op">=</span> <span class="dt">Nil</span>;</span>
+<span id="cb46-3"><a href="#cb46-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">combine</span>(xs, ys) <span class="op">=</span> <span class="fu">append</span>(xs, ys)</span>
+<span id="cb46-4"><a href="#cb46-4" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb46-5"><a href="#cb46-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb46-6"><a href="#cb46-6" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Additive</span>(<span class="dt">Int</span>) <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb46-7"><a href="#cb46-7" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Show</span>(<span class="dt">MyData</span>) <span class="op">=</span> <span class="kw">derive</span>;</span>
+<span id="cb46-8"><a href="#cb46-8" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Format</span>(<span class="dt">Date</span>) <span class="kw">as</span> iso8601 <span class="op">=</span> { <span class="op">...</span> };</span></code></pre></div>
+<p>Named instance tags disambiguate intentional alternatives. Unnamed implicit resolution must be coherent in lexical and target context.</p>
+<h3 id="96-derive-blocks">9.6 Derive blocks</h3>
+<p>An algebra can define checked derivation logic:</p>
+<div class="sourceCode" id="cb47"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb47-1"><a href="#cb47-1" aria-hidden="true" tabindex="-1"></a><span class="kw">algebra</span> <span class="dt">Show</span>(a:<span class="bu">Type</span>) <span class="op">=</span> {</span>
+<span id="cb47-2"><a href="#cb47-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">show</span>(x:a) : <span class="dt">String</span>;</span>
+<span id="cb47-3"><a href="#cb47-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">derive</span> {</span>
+<span id="cb47-4"><a href="#cb47-4" aria-hidden="true" tabindex="-1"></a>        <span class="kw">function</span> <span class="fu">show</span>(x:a) <span class="op">=</span> <span class="op">...</span></span>
+<span id="cb47-5"><a href="#cb47-5" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb47-6"><a href="#cb47-6" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Reflection used by derivation is compile-time and type checked.</p>
+<h2 id="10-laws">10. Laws</h2>
+<h3 id="101-syntax">10.1 Syntax</h3>
+<div class="sourceCode" id="cb48"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb48-1"><a href="#cb48-1" aria-hidden="true" tabindex="-1"></a><span class="kw">law</span> <span class="fu">associativity</span>(x:a, y:a, z:a) <span class="op">=</span></span>
+<span id="cb48-2"><a href="#cb48-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">combine</span>(<span class="fu">combine</span>(x,y),z) <span class="op">===</span> <span class="fu">combine</span>(x,<span class="fu">combine</span>(y,z));</span>
+<span id="cb48-3"><a href="#cb48-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb48-4"><a href="#cb48-4" aria-hidden="true" tabindex="-1"></a><span class="kw">law</span> <span class="fu">transitivity</span>(x:a, y:a, z:a) <span class="op">=</span></span>
+<span id="cb48-5"><a href="#cb48-5" aria-hidden="true" tabindex="-1"></a>    (x <span class="op">&lt;=</span> y) <span class="op">===</span> <span class="dt">True</span> <span class="op">==&gt;</span></span>
+<span id="cb48-6"><a href="#cb48-6" aria-hidden="true" tabindex="-1"></a>    (y <span class="op">&lt;=</span> z) <span class="op">===</span> <span class="dt">True</span> <span class="op">==&gt;</span></span>
+<span id="cb48-7"><a href="#cb48-7" aria-hidden="true" tabindex="-1"></a>    (x <span class="op">&lt;=</span> z) <span class="op">===</span> <span class="dt">True</span>;</span></code></pre></div>
+<p><code>===</code> forms propositional equality in a law expression. <code>==&gt;</code> forms implication and associates to the right.</p>
+<h3 id="102-semantics">10.2 Semantics</h3>
+<p>A law declaration must be well typed. It is recorded as a named proposition and is inherited with the structure. It does not automatically construct <code>Refl</code> and does not become an optimizer rewrite merely because it was declared.</p>
+<p>The test runner may generate property tests when suitable generator evidence is available. Proof/trust status and optimizer eligibility follow <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageDesign.md">LanguageDesign.md</a>; there is no additional surface modifier in this language revision.</p>
+<h2 id="11-primitive-types-intrinsics-and-representations">11. Primitive Types, Intrinsics, and Representations</h2>
+<h3 id="111-primitive-declarations">11.1 Primitive declarations</h3>
+<div class="sourceCode" id="cb49"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb49-1"><a href="#cb49-1" aria-hidden="true" tabindex="-1"></a><span class="kw">primitive</span> <span class="dt">Int</span>;</span>
+<span id="cb49-2"><a href="#cb49-2" aria-hidden="true" tabindex="-1"></a><span class="kw">primitive</span> <span class="dt">Float64</span>;</span>
+<span id="cb49-3"><a href="#cb49-3" aria-hidden="true" tabindex="-1"></a><span class="kw">primitive</span> <span class="dt">Array</span>(a:<span class="bu">Type</span>);</span></code></pre></div>
+<p>A primitive has compiler/runtime storage but no implicit operations. Operations come from ordinary algebras, functions, effects, and target implementations.</p>
+<h3 id="112-intrinsics">11.2 Intrinsics</h3>
+<div class="sourceCode" id="cb50"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb50-1"><a href="#cb50-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">clockNanos</span>() : <span class="dt">Int</span> <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb50-2"><a href="#cb50-2" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> machineEpsilon : <span class="dt">Float64</span> <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb50-3"><a href="#cb50-3" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Additive</span>(<span class="dt">Int</span>) <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb50-4"><a href="#cb50-4" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Floating</span>(<span class="dt">Float64</span>) <span class="op">=</span> {</span>
+<span id="cb50-5"><a href="#cb50-5" aria-hidden="true" tabindex="-1"></a>    <span class="kw">value</span> pi <span class="op">=</span> <span class="kw">intrinsic</span></span>
+<span id="cb50-6"><a href="#cb50-6" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p><code>intrinsic</code> promises a compiler/provider implementation matching the canonical declaration. It may supply a function body, a complete instance, or a pure value body. A top-level intrinsic value requires an explicit type; an instance value may inherit its type from its structure declaration. An intrinsic value whose type is <code>Eff</code> is invalid. Unsupported intrinsics are target-planning errors.</p>
+<h3 id="113-representation-declarations">11.3 Representation declarations</h3>
+<div class="sourceCode" id="cb51"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb51-1"><a href="#cb51-1" aria-hidden="true" tabindex="-1"></a><span class="kw">repr</span> <span class="dt">Nat</span> <span class="kw">as</span> <span class="dt">Int</span> <span class="kw">default</span> <span class="kw">where</span> {</span>
+<span id="cb51-2"><a href="#cb51-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">toRepr</span>(n:<span class="dt">Nat</span>) : <span class="dt">Int</span> <span class="op">=</span> <span class="op">...</span>;</span>
+<span id="cb51-3"><a href="#cb51-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">fromRepr</span>(i:<span class="dt">Int</span>) : <span class="dt">Nat</span> <span class="op">=</span> <span class="op">...</span></span>
+<span id="cb51-4"><a href="#cb51-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Parameterized form:</p>
+<div class="sourceCode" id="cb52"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb52-1"><a href="#cb52-1" aria-hidden="true" tabindex="-1"></a><span class="kw">repr</span> <span class="dt">Vec</span>(a,n) <span class="kw">as</span> <span class="dt">PackedVector</span>(a,n) <span class="kw">where</span> { <span class="op">...</span> };</span></code></pre></div>
+<p>A total representation is an <code>Iso</code>-like round trip. A restricted representation must declare and check its validity domain:</p>
+<div class="sourceCode" id="cb53"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb53-1"><a href="#cb53-1" aria-hidden="true" tabindex="-1"></a><span class="kw">repr</span> <span class="dt">Natural</span> <span class="kw">as</span> <span class="dt">Int32</span> <span class="kw">where</span> {</span>
+<span id="cb53-2"><a href="#cb53-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">toRepr</span>(n:<span class="dt">Natural</span>) : <span class="dt">Int32</span> <span class="op">=</span> <span class="op">...</span>;</span>
+<span id="cb53-3"><a href="#cb53-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">fromRepr</span>(i:<span class="dt">Int32</span>) : <span class="dt">Natural</span> <span class="op">=</span> <span class="op">...</span>;</span>
+<span id="cb53-4"><a href="#cb53-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">invariant</span>(i:<span class="dt">Int32</span>) <span class="op">=</span> i <span class="op">&gt;=</span> <span class="dv">0</span></span>
+<span id="cb53-5"><a href="#cb53-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>The compiler treats this as an embedding over the valid domain, not an unconditional isomorphism.</p>
+<h3 id="114-repr-cast">11.4 Repr cast</h3>
+<div class="sourceCode" id="cb54"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb54-1"><a href="#cb54-1" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> encoded <span class="op">=</span> natural <span class="kw">as</span> <span class="dt">Int32</span>;</span></code></pre></div>
+<p><code>as</code> selects a declared representation direction. It is not an OOP downcast, numeric coercion, or arbitrary conversion.</p>
+<h3 id="115-floating-multiply-add-contraction-policy">11.5 Floating multiply-add contraction policy</h3>
+<p>Floating-point expressions use the same surface operators in every mode. The compiler build option selects whether a target may contract an adjacent floating multiplication and addition:</p>
+<pre class="text"><code>--fp-contract=off
+--fp-contract=fast</code></pre>
+<p><code>off</code> is the default. It requires the multiplication and addition in an expression such as <code>a * b + c</code> to remain separate operations, including the rounding boundary between them. A target that cannot provide this guarantee must reject the build.</p>
+<p><code>fast</code> permits, but does not require, the target to contract that pair into a fused multiply-add with one rounding. Programs compiled in this mode must not depend on whether a particular target or optimizer performs the contraction.</p>
+<p>This option permits only implicit multiply-add contraction. It does not permit general reassociation, reciprocal approximation, algebraic rewriting under exact <code>Field</code> laws, assumptions that NaN or infinity cannot occur, or other unsafe floating-point transformations. It introduces no source annotation and does not change operator spelling, typing, evidence resolution, or placement. Each compilation target maps the policy to its own conforming toolchain or runtime controls.</p>
+<h3 id="116-primitive-floating-division">11.6 Primitive floating division</h3>
+<p>The standard <code>Field(a)</code> algebra retains its generic definition:</p>
+<div class="sourceCode" id="cb56"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb56-1"><a href="#cb56-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> (<span class="op">/</span>)(x:a, y:a) : a <span class="op">=</span> x <span class="op">*</span> <span class="fu">recip</span>(y);</span></code></pre></div>
+<p>Primitive <code>Float32</code> and <code>Float64</code> instances override that default. For those types, <code>x / y</code> has the observable semantics of one IEEE floating division with one rounding, and <code>recip(y)</code> has the semantics of one direct <code>1 / y</code> division. A provider may use any instruction sequence that preserves those results and exceptional cases.</p>
+<p>Primitive floating division must not be implemented observably as <code>x * recip(y)</code>: the intermediate reciprocal introduces a second rounding and can overflow or underflow even when the direct quotient is finite. The <code>--fp-contract</code> policy does not alter division and never permits reciprocal replacement or approximation. A future relaxed numerical policy would require a separate language decision.</p>
+<h2 id="12-classes-and-objects">12. Classes and Objects</h2>
+<h3 id="121-class-declaration">12.1 Class declaration</h3>
+<div class="sourceCode" id="cb57"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb57-1"><a href="#cb57-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> <span class="dt">Animal</span>(name:<span class="dt">String</span>, age:<span class="dt">Int</span>) <span class="op">=</span> {</span>
+<span id="cb57-2"><a href="#cb57-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">describe</span>(self:<span class="bu">Self</span>) : <span class="dt">String</span> <span class="op">=</span> self<span class="op">.</span>name</span>
+<span id="cb57-3"><a href="#cb57-3" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Fields are constructor parameters. Methods take an explicit <code>self</code> parameter; <code>Self</code> is preferred for methods intended to participate in inheritance.</p>
+<h3 id="122-construction-fields-and-calls">12.2 Construction, fields, and calls</h3>
+<div class="sourceCode" id="cb58"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb58-1"><a href="#cb58-1" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> animal <span class="op">=</span> <span class="dt">Animal</span><span class="op">.</span><span class="fu">new</span>(<span class="st">&quot;Milo&quot;</span>, <span class="dv">4</span>);</span>
+<span id="cb58-2"><a href="#cb58-2" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> name <span class="op">=</span> animal<span class="op">.</span>name;</span>
+<span id="cb58-3"><a href="#cb58-3" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> text <span class="op">=</span> animal<span class="op">.</span><span class="fu">describe</span>();</span></code></pre></div>
+<p>Method syntax inserts the receiver as <code>self</code>. Field access remains ordinary dot projection.</p>
+<h3 id="123-inheritance">12.3 Inheritance</h3>
+<div class="sourceCode" id="cb59"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb59-1"><a href="#cb59-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> <span class="dt">Dog</span>(breed:<span class="dt">String</span>) <span class="kw">extends</span> <span class="dt">Animal</span>(<span class="st">&quot;unknown&quot;</span>, <span class="dv">0</span>) <span class="op">=</span> {</span>
+<span id="cb59-2"><a href="#cb59-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">override</span> <span class="kw">function</span> <span class="fu">describe</span>(self:<span class="bu">Self</span>) : <span class="dt">String</span> <span class="op">=</span> self<span class="op">.</span>breed;</span>
+<span id="cb59-3"><a href="#cb59-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">final</span> <span class="kw">function</span> <span class="fu">species</span>(self:<span class="bu">Self</span>) : <span class="dt">String</span> <span class="op">=</span> <span class="st">&quot;Canis familiaris&quot;</span>;</span>
+<span id="cb59-4"><a href="#cb59-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">static</span> <span class="kw">function</span> <span class="fu">family</span>() : <span class="dt">String</span> <span class="op">=</span> <span class="st">&quot;Canidae&quot;</span></span>
+<span id="cb59-5"><a href="#cb59-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>A class has at most one implementation parent in this language revision. Inherited fields are laid out parent-first. <code>override</code> is required when replacing an inherited virtual method. <code>final</code> prevents further override. <code>static</code> has no receiver. <code>super.method(args)</code> invokes the parent implementation.</p>
+<h3 id="124-abstract-and-sealed-classes">12.4 Abstract and sealed classes</h3>
+<div class="sourceCode" id="cb60"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb60-1"><a href="#cb60-1" aria-hidden="true" tabindex="-1"></a><span class="kw">abstract</span> <span class="kw">class</span> <span class="dt">Shape</span> <span class="op">=</span> {</span>
+<span id="cb60-2"><a href="#cb60-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">area</span>(self:<span class="bu">Self</span>) : <span class="dt">Float64</span></span>
+<span id="cb60-3"><a href="#cb60-3" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb60-4"><a href="#cb60-4" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb60-5"><a href="#cb60-5" aria-hidden="true" tabindex="-1"></a><span class="kw">sealed</span> <span class="kw">class</span> <span class="dt">Result</span>(a:<span class="bu">Type</span>) <span class="op">=</span> { <span class="op">...</span> };</span></code></pre></div>
+<p>Abstract classes cannot be directly constructed. A sealed class can only be subclassed in its defining module, enabling exhaustive matching over known children.</p>
+<h3 id="125-algebra-implementation">12.5 Algebra implementation</h3>
+<div class="sourceCode" id="cb61"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb61-1"><a href="#cb61-1" aria-hidden="true" tabindex="-1"></a><span class="kw">class</span> <span class="dt">User</span>(name:<span class="dt">String</span>) <span class="kw">implements</span> <span class="dt">Show</span>(<span class="dt">User</span>), <span class="dt">Eq</span>(<span class="dt">User</span>) <span class="op">=</span> { <span class="op">...</span> };</span></code></pre></div>
+<p><code>implements</code> constructs ordinary algebra evidence from matching methods or the algebra’s derive block. Class and algebra hierarchies remain distinct.</p>
+<h3 id="126-subtyping-and-casts">12.6 Subtyping and casts</h3>
+<p>If <code>Dog extends Animal</code>, then <code>Dog &lt;: Animal</code>. Upcasts are inserted as explicit core coercions and preserve normal dependent Pi substitution.</p>
+<p>Downcasts use ordinary checked APIs such as:</p>
+<div class="sourceCode" id="cb62"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb62-1"><a href="#cb62-1" aria-hidden="true" tabindex="-1"></a><span class="fu">downcast</span>(<span class="dt">Dog</span>, animal) : <span class="dt">Maybe</span>(<span class="dt">Dog</span>)</span></code></pre></div>
+<p><code>as</code> is never used for class downcasting.</p>
+<h2 id="13-effects-and-handlers">13. Effects and Handlers</h2>
+<h3 id="131-effect-declarations">13.1 Effect declarations</h3>
+<div class="sourceCode" id="cb63"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb63-1"><a href="#cb63-1" aria-hidden="true" tabindex="-1"></a><span class="kw">effect</span> <span class="dt">Console</span> <span class="op">=</span> {</span>
+<span id="cb63-2"><a href="#cb63-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">readLine</span>() : <span class="dt">String</span>;</span>
+<span id="cb63-3"><a href="#cb63-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">putStrLn</span>(text:<span class="dt">String</span>) : <span class="dt">Unit</span></span>
+<span id="cb63-4"><a href="#cb63-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Effects may be parameterized. Their type variables follow ordinary declaration scope and universe rules.</p>
+<p>The default resumption upper bound is affine (zero or one resume). An effect requiring multi-shot continuations declares ordinary evidence:</p>
+<div class="sourceCode" id="cb64"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb64-1"><a href="#cb64-1" aria-hidden="true" tabindex="-1"></a><span class="kw">effect</span> <span class="dt">Choice</span> <span class="kw">requires</span> <span class="dt">Resumption</span>(<span class="dt">Many</span>) <span class="op">=</span> {</span>
+<span id="cb64-2"><a href="#cb64-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> choose[a:<span class="bu">Type</span>](options:<span class="dt">List</span>(a)) : a</span>
+<span id="cb64-3"><a href="#cb64-3" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>No new resumption keyword is introduced.</p>
+<h3 id="132-effectful-functions">13.2 Effectful functions</h3>
+<div class="sourceCode" id="cb65"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb65-1"><a href="#cb65-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">greet</span>() : <span class="bu">Eff</span> { console:<span class="dt">Console</span> } <span class="dt">Unit</span> <span class="op">=</span> <span class="kw">action</span> {</span>
+<span id="cb65-2"><a href="#cb65-2" aria-hidden="true" tabindex="-1"></a>    name <span class="op">&lt;-</span> <span class="fu">readLine</span>();</span>
+<span id="cb65-3"><a href="#cb65-3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(<span class="st">&quot;Hello &quot;</span> <span class="op">++</span> name)</span>
+<span id="cb65-4"><a href="#cb65-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Effects are inferred when omitted, but exported declarations should normally state effect contracts. Open rows make higher-order functions effect polymorphic:</p>
+<div class="sourceCode" id="cb66"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb66-1"><a href="#cb66-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">twice</span>(f:a <span class="op">-&gt;</span> <span class="bu">Eff</span> { <span class="op">|</span> e } a, x:a) : <span class="bu">Eff</span> { <span class="op">|</span> e } a <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p>An effect row label names one installation requirement, not a runtime string. An unqualified operation call is accepted when its operation identity is unique in context. If two row entries expose the same operation name, qualify the request with the row label:</p>
+<div class="sourceCode" id="cb67"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb67-1"><a href="#cb67-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">compare</span>()</span>
+<span id="cb67-2"><a href="#cb67-2" aria-hidden="true" tabindex="-1"></a>    : <span class="bu">Eff</span> { left:<span class="dt">LocalState</span>, right:<span class="dt">RemoteState</span> } <span class="dt">Bool</span> <span class="op">=</span> <span class="kw">action</span> {</span>
+<span id="cb67-3"><a href="#cb67-3" aria-hidden="true" tabindex="-1"></a>    a <span class="op">&lt;-</span> left<span class="op">.</span><span class="fu">read</span>();</span>
+<span id="cb67-4"><a href="#cb67-4" aria-hidden="true" tabindex="-1"></a>    b <span class="op">&lt;-</span> right<span class="op">.</span><span class="fu">read</span>();</span>
+<span id="cb67-5"><a href="#cb67-5" aria-hidden="true" tabindex="-1"></a>    a <span class="op">==</span> b</span>
+<span id="cb67-6"><a href="#cb67-6" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p><code>label.operation(args)</code> is resolved statically to the label, effect contract, and operation declaration. If the left name resolves to an ordinary lexical value, ordinary field or method resolution takes precedence. An unqualified or qualified request whose identity is still ambiguous is rejected; operation dispatch never uses dynamic name lookup.</p>
+<h3 id="133-handlers">13.3 Handlers</h3>
+<div class="sourceCode" id="cb68"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb68-1"><a href="#cb68-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">SilentConsole</span> : <span class="dt">Console</span> <span class="op">=</span> {</span>
+<span id="cb68-2"><a href="#cb68-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">readLine</span>() <span class="op">=</span> <span class="st">&quot;&quot;</span>;</span>
+<span id="cb68-3"><a href="#cb68-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">putStrLn</span>(text) <span class="op">=</span> <span class="dt">Unit</span></span>
+<span id="cb68-4"><a href="#cb68-4" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb68-5"><a href="#cb68-5" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb68-6"><a href="#cb68-6" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">RefState</span>(initial:s) : <span class="dt">State</span>(s) <span class="op">=</span> {</span>
+<span id="cb68-7"><a href="#cb68-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> cell <span class="op">=</span> <span class="fu">newRef</span>(initial);</span>
+<span id="cb68-8"><a href="#cb68-8" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">get</span>() <span class="op">=</span> <span class="fu">readRef</span>(cell);</span>
+<span id="cb68-9"><a href="#cb68-9" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">put</span>(<span class="kw">value</span>) <span class="op">=</span> <span class="fu">writeRef</span>(cell, <span class="kw">value</span>)</span>
+<span id="cb68-10"><a href="#cb68-10" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb68-11"><a href="#cb68-11" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb68-12"><a href="#cb68-12" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">RaiseToEither</span> : <span class="dt">Raise</span>(<span class="dt">Error</span>) <span class="op">=</span> {</span>
+<span id="cb68-13"><a href="#cb68-13" aria-hidden="true" tabindex="-1"></a>    <span class="fu">return</span>(item) <span class="op">=</span> <span class="dt">Right</span>(item);</span>
+<span id="cb68-14"><a href="#cb68-14" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">raise</span>(error) <span class="op">=</span> <span class="dt">Left</span>(error)</span>
+<span id="cb68-15"><a href="#cb68-15" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Install a handler with:</p>
+<div class="sourceCode" id="cb69"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb69-1"><a href="#cb69-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> computation with <span class="dt">SilentConsole</span></span>
+<span id="cb69-2"><a href="#cb69-2" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> computation with <span class="dt">RefState</span>(<span class="dv">0</span>)</span></code></pre></div>
+<p>Handling removes exactly the handled effect label and adds effects used by the handler implementation. A handler implements every required operation exactly once. Operation parameter and result types are inherited from the effect after substituting the handler’s effect arguments.</p>
+<p>The optional contextual clause <code>return(item) = expression</code> handles normal completion. It may transform the computation result from <code>a</code> to the handler result <code>b</code>. If omitted, it is the identity transformation, so <code>a</code> and <code>b</code> are the same. There may be at most one <code>return</code> clause. Writing <code>function return</code> still implements an effect operation literally named <code>return</code>.</p>
+<p>The optional contextual clause <code>finally() = expression</code> registers deep finalization for the dynamic handler installation. Its expression must produce <code>Unit</code>, may use the handler’s parameters and initialized local bindings, and cannot use <code>resume</code>. There may be at most one <code>finally</code> clause. Its effects are part of the handler’s resulting effect row. Writing <code>function finally</code> still implements an effect operation literally named <code>finally</code>.</p>
+<p>Deep finalization runs exactly once when that dynamic installation exits by a language-observable path: normal completion, an abortive operation, an exception effect, cancellation, or recoverable target failure. On normal completion the <code>return</code> transformation runs before the installation exits. Finalization is also required if that transformation or an operation clause then exits nonlocally. The guarantee cannot cover termination that no Tulam runtime can observe, such as forced process/container destruction, hardware loss, or <code>SIGKILL</code>.</p>
+<p>A continuation that encloses a resource-bearing finalized scope is affine unless the resource contract supplies explicit duplication evidence. A <code>Many</code> handler may not duplicate or repeatedly finalize a non-duplicable resource.</p>
+<h3 id="134-resumption">13.4 Resumption</h3>
+<p>Inside a resumable operation implementation, <code>resume</code> is a scoped function provided by handler elaboration:</p>
+<div class="sourceCode" id="cb70"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb70-1"><a href="#cb70-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">FirstChoice</span> : <span class="dt">Choice</span> <span class="op">=</span> {</span>
+<span id="cb70-2"><a href="#cb70-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> choose[a:<span class="bu">Type</span>](options:<span class="dt">List</span>(a)) <span class="op">=</span> <span class="fu">resume</span>(<span class="fu">head</span>(options))</span>
+<span id="cb70-3"><a href="#cb70-3" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>The compiler infers whether the continuation is abortive, linear, or affine and checks it against the effect’s upper bound. Calling <code>resume</code> multiple times requires <code>Resumption(Many)</code> and target/runtime support.</p>
+<p>Handlers are deep: resumed computation remains under the same handler unless an explicit library combinator defines another scope.</p>
+<h3 id="135-default-handlers">13.5 Default handlers</h3>
+<div class="sourceCode" id="cb71"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb71-1"><a href="#cb71-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">StdConsole</span> : <span class="dt">Console</span> <span class="op">=</span> <span class="kw">default</span> { <span class="op">...</span> };</span></code></pre></div>
+<p>A default handler is a deployment convenience, not removal of the effect from the function type. Defaults must be coherent per target/deployment context.</p>
+<h2 id="14-actions">14. Actions</h2>
+<p>Actions are sequencing syntax over typed effectful computations:</p>
+<div class="sourceCode" id="cb72"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb72-1"><a href="#cb72-1" aria-hidden="true" tabindex="-1"></a><span class="kw">action</span> <span class="fu">main</span>() : <span class="bu">Eff</span> { console:<span class="dt">Console</span>, file:<span class="dt">FileIO</span> } <span class="dt">Unit</span> <span class="op">=</span> {</span>
+<span id="cb72-2"><a href="#cb72-2" aria-hidden="true" tabindex="-1"></a>    path <span class="op">=</span> <span class="st">&quot;input.txt&quot;</span>;</span>
+<span id="cb72-3"><a href="#cb72-3" aria-hidden="true" tabindex="-1"></a>    text <span class="op">&lt;-</span> <span class="fu">readFile</span>(path);</span>
+<span id="cb72-4"><a href="#cb72-4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(text)</span>
+<span id="cb72-5"><a href="#cb72-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Statements are:</p>
+<table>
+<thead>
+<tr>
+<th>Form</th>
+<th>Meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>x &lt;- effectful;</code></td>
+<td>bind the produced value</td>
+</tr>
+<tr>
+<td><code>x = pure;</code></td>
+<td>local pure binding</td>
+</tr>
+<tr>
+<td><code>effectful;</code></td>
+<td>sequence and discard <code>Unit</code>/result</td>
+</tr>
+<tr>
+<td>final expression</td>
+<td>action result</td>
+</tr>
+</tbody>
+</table>
+<p>Actions desugar into typed sequencing/bind operations while preserving effect rows and handler scope. An action may carry <code>requires</code> and <code>on</code> clauses in the same canonical order as a function.</p>
+<h2 id="15-explicit-laziness">15. Explicit Laziness</h2>
+<h3 id="151-lazy-type">15.1 Lazy type</h3>
+<div class="sourceCode" id="cb73"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb73-1"><a href="#cb73-1" aria-hidden="true" tabindex="-1"></a><span class="kw">primitive</span> <span class="dt">Lazy</span>(a:<span class="bu">Type</span>);</span>
+<span id="cb73-2"><a href="#cb73-2" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">delay</span>(body:<span class="dt">Unit</span> <span class="op">-&gt;</span> a) : <span class="dt">Lazy</span>(a) <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb73-3"><a href="#cb73-3" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">force</span>(<span class="kw">value</span>:<span class="dt">Lazy</span>(a)) : a <span class="op">=</span> <span class="kw">intrinsic</span>;</span></code></pre></div>
+<p><code>Lazy(a)</code> is memoized call-by-need. It is distinct from <code>a</code>; no implicit auto-force occurs.</p>
+<h3 id="152-expression-sugar">15.2 Expression sugar</h3>
+<div class="sourceCode" id="cb74"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb74-1"><a href="#cb74-1" aria-hidden="true" tabindex="-1"></a><span class="op">~</span>expression</span></code></pre></div>
+<p>desugars to:</p>
+<div class="sourceCode" id="cb75"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb75-1"><a href="#cb75-1" aria-hidden="true" tabindex="-1"></a><span class="fu">delay</span>(<span class="kw">fn</span>() <span class="op">=</span> expression)</span></code></pre></div>
+<h3 id="153-lazy-fields-and-binders">15.3 Lazy fields and binders</h3>
+<div class="sourceCode" id="cb76"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb76-1"><a href="#cb76-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Stream</span>(a:<span class="bu">Type</span>) <span class="op">=</span></span>
+<span id="cb76-2"><a href="#cb76-2" aria-hidden="true" tabindex="-1"></a>    <span class="dt">Empty</span></span>
+<span id="cb76-3"><a href="#cb76-3" aria-hidden="true" tabindex="-1"></a>  <span class="op">+</span> <span class="dt">More</span> <span class="op">*</span> head:a <span class="op">*</span> <span class="op">~</span>tail:<span class="dt">Stream</span>(a);</span></code></pre></div>
+<p><code>~field:T</code> desugars to <code>field:Lazy(T)</code>. The same notation may be used on a parameter when the grammar expects a binder. The bound variable has type <code>Lazy(T)</code> and must be forced explicitly.</p>
+<div class="sourceCode" id="cb77"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb77-1"><a href="#cb77-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">streamHead</span>(<span class="op">~</span>xs:<span class="dt">Stream</span>(a)) : <span class="dt">Maybe</span>(a) <span class="op">=</span></span>
+<span id="cb77-2"><a href="#cb77-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">match</span> <span class="fu">force</span>(xs) <span class="op">|</span> <span class="dt">Empty</span> <span class="op">-&gt;</span> <span class="dt">Nothing</span> <span class="op">|</span> <span class="dt">More</span> <span class="op">*</span> x <span class="op">*</span> tail <span class="op">-&gt;</span> <span class="dt">Just</span>(x);</span></code></pre></div>
+<p>Effectful suspension uses an effect-indexed library type and is not silently stored in pure <code>Lazy</code>.</p>
+<h2 id="16-targets-and-placement">16. Targets and Placement</h2>
+<h3 id="161-policy-values">16.1 Policy values</h3>
+<p>Policies are ordinary values:</p>
+<div class="sourceCode" id="cb78"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb78-1"><a href="#cb78-1" aria-hidden="true" tabindex="-1"></a><span class="kw">value</span> compute : <span class="dt">TargetPolicy</span> <span class="op">=</span></span>
+<span id="cb78-2"><a href="#cb78-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">prefer</span>(<span class="fu">capability</span>(<span class="dt">ParallelCompute</span>), current);</span></code></pre></div>
+<p>There is no policy declaration or target-specific processor keyword.</p>
+<h3 id="162-declaration-placement">16.2 Declaration placement</h3>
+<div class="sourceCode" id="cb79"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb79-1"><a href="#cb79-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">matrixMultiply</span>(a:<span class="dt">Matrix</span>(f,m,k), b:<span class="dt">Matrix</span>(f,k,n))</span>
+<span id="cb79-2"><a href="#cb79-2" aria-hidden="true" tabindex="-1"></a>    : <span class="dt">Matrix</span>(f,m,n) on compute <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
+<p>Callers use ordinary calls. A module default avoids repetition:</p>
+<div class="sourceCode" id="cb80"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb80-1"><a href="#cb80-1" aria-hidden="true" tabindex="-1"></a><span class="kw">default</span> <span class="kw">target</span> compute;</span></code></pre></div>
+<h3 id="163-target-blocks">16.3 Target blocks</h3>
+<div class="sourceCode" id="cb81"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb81-1"><a href="#cb81-1" aria-hidden="true" tabindex="-1"></a><span class="kw">target</span> <span class="dt">FastAccelerator</span> {</span>
+<span id="cb81-2"><a href="#cb81-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">matrixMultiply</span>(a,b) <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb81-3"><a href="#cb81-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">instance</span> <span class="dt">Lane</span>(<span class="dt">Float32</span>) <span class="op">=</span> <span class="kw">intrinsic</span>;</span>
+<span id="cb81-4"><a href="#cb81-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">handler</span> <span class="dt">DeviceClock</span> : <span class="dt">Clock</span> <span class="op">=</span> {</span>
+<span id="cb81-5"><a href="#cb81-5" aria-hidden="true" tabindex="-1"></a>        <span class="kw">function</span> <span class="fu">clockNanos</span>() <span class="op">=</span> <span class="kw">intrinsic</span></span>
+<span id="cb81-6"><a href="#cb81-6" aria-hidden="true" tabindex="-1"></a>    };</span>
+<span id="cb81-7"><a href="#cb81-7" aria-hidden="true" tabindex="-1"></a>    <span class="kw">repr</span> <span class="dt">Matrix</span>(f,m,n) <span class="kw">as</span> <span class="dt">DeviceMatrix</span>(f,m,n) <span class="kw">where</span> { <span class="op">...</span> };</span>
+<span id="cb81-8"><a href="#cb81-8" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>A target block supplies implementations for canonical declarations. It does not perform expression-level conditional compilation and cannot introduce a public API available on only one target.</p>
+<h3 id="164-foreign-declarations">16.4 Foreign declarations</h3>
+<div class="sourceCode" id="cb82"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb82-1"><a href="#cb82-1" aria-hidden="true" tabindex="-1"></a><span class="kw">target</span> dotnet {</span>
+<span id="cb82-2"><a href="#cb82-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">extern</span> <span class="kw">function</span> <span class="fu">writeLine</span>(text:<span class="dt">String</span>) : <span class="dt">Unit</span>;</span>
+<span id="cb82-3"><a href="#cb82-3" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Foreign declarations are checked against target metadata where available and carry inferred or declared effects. Target imports provide metadata:</p>
+<div class="sourceCode" id="cb83"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb83-1"><a href="#cb83-1" aria-hidden="true" tabindex="-1"></a><span class="kw">import</span> <span class="dt">System</span><span class="op">.</span><span class="dt">Console</span> <span class="kw">target</span> dotnet;</span></code></pre></div>
+<h3 id="165-no-call-site-target-syntax">16.5 No call-site target syntax</h3>
+<p>The following are not language forms: <code>execute</code>, <code>runOn</code>, <code>runAt</code>, <code>@device</code>, call-site <code>on</code>, expression target switches, or implicit <code>marshal</code>. Explicit expert scheduling and transfer use ordinary typed libraries and target handles.</p>
+<h2 id="17-concurrency-and-mutation">17. Concurrency and Mutation</h2>
+<p>The core surface needs no special concurrency grammar. Standard libraries expose effectful, scope-indexed operations:</p>
+<div class="sourceCode" id="cb84"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb84-1"><a href="#cb84-1" aria-hidden="true" tabindex="-1"></a><span class="fu">withScope</span>(<span class="kw">fn</span>(scope) <span class="op">=</span> <span class="op">...</span>)</span>
+<span id="cb84-2"><a href="#cb84-2" aria-hidden="true" tabindex="-1"></a><span class="fu">spawn</span>(scope, <span class="kw">fn</span>() <span class="op">=</span> <span class="fu">work</span>())</span>
+<span id="cb84-3"><a href="#cb84-3" aria-hidden="true" tabindex="-1"></a><span class="fu">await</span>(task)</span>
+<span id="cb84-4"><a href="#cb84-4" aria-hidden="true" tabindex="-1"></a><span class="fu">atomically</span>(<span class="kw">fn</span>(tx) <span class="op">=</span> <span class="op">...</span>)</span>
+<span id="cb84-5"><a href="#cb84-5" aria-hidden="true" tabindex="-1"></a><span class="fu">readTVar</span>(tx, cell)</span>
+<span id="cb84-6"><a href="#cb84-6" aria-hidden="true" tabindex="-1"></a><span class="fu">writeTVar</span>(tx, cell, <span class="kw">value</span>)</span></code></pre></div>
+<p>These names are library APIs, not keywords. Their types enforce lifetime, cancellation, effect, and ownership rules. Future ergonomic sugar may be added only after the underlying types are stable and this reference is updated.</p>
+<h2 id="18-interop">18. Interop</h2>
+<p>Interop composes existing features:</p>
+<ol type="1">
+<li>a portable algebra/class/effect defines the semantic contract;</li>
+<li>a target import provides foreign metadata;</li>
+<li>a target block supplies extern functions, instances, handlers, methods, or representations;</li>
+<li><code>repr</code> handles explicit storage conversion;</li>
+<li><code>Transfer</code> handles cross-target movement;</li>
+<li>target planning selects a conforming implementation.</li>
+</ol>
+<p>Foreign null, exceptions, mutation, async behavior, and ownership must appear in types/effects or be discharged by a checked boundary. They are not silently treated as pure tulam behavior.</p>
+<h2 id="19-static-semantics">19. Static Semantics</h2>
+<h3 id="191-strict-validity">19.1 Strict validity</h3>
+<p>The batch compiler rejects lexical, parse, name, kind, type, universe, positivity, required-termination, coverage, coherence, effect, representation, class, target-refinement, and backend-reachability errors.</p>
+<p>A future interactive shell may continue after selected diagnostics in an explicit recovery mode, but it must use the canonical artifact pipeline and cannot emit a valid artifact until strict checks pass.</p>
+<h3 id="192-bidirectional-checking">19.2 Bidirectional checking</h3>
+<p>Expressions synthesize types where possible and check against expected types where context is available. Expected types guide literals, constructors, existential witnesses, higher-order calls, and instance resolution.</p>
+<h3 id="193-definitional-equality">19.3 Definitional equality</h3>
+<p>Types are compared modulo capture-avoiding substitution and terminating normalization. Type checking never evaluates effects or unrestricted recursion.</p>
+<h3 id="194-subtyping">19.4 Subtyping</h3>
+<p>Nominal class subtyping and universe cumulativity are directed relations. Structural record compatibility is row-based. Algebra satisfaction is evidence, not subtyping. Implicit subtype conversion is elaborated into explicit core coercions.</p>
+<h3 id="195-coverage">19.5 Coverage</h3>
+<p>Sum types and sealed class families support exhaustiveness checking. Open rows, open class families, and abstract foreign inputs require a catch-all unless a refinement proves completeness.</p>
+<h2 id="20-desugaring-summary">20. Desugaring Summary</h2>
+<table>
+<thead>
+<tr>
+<th>Surface form</th>
+<th>Core-oriented meaning</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><code>A -&gt; B</code></td>
+<td>anonymous Pi</td>
+</tr>
+<tr>
+<td><code>(x:A) -&gt; B(x)</code></td>
+<td>dependent Pi</td>
+</tr>
+<tr>
+<td><code>forall x. T</code></td>
+<td>implicit/erased Pi</td>
+</tr>
+<tr>
+<td><code>(x:A) * B(x)</code></td>
+<td>dependent Sigma</td>
+</tr>
+<tr>
+<td><code>exists (x:A). T</code></td>
+<td>Sigma with hidden witness</td>
+</tr>
+<tr>
+<td><code>if c then a else b</code></td>
+<td>match on <code>Bool</code></td>
+</tr>
+<tr>
+<td><code>let x = a in b</code></td>
+<td>lambda application</td>
+</tr>
+<tr>
+<td>block <code>let</code></td>
+<td>nested sequential lets</td>
+</tr>
+<tr>
+<td><code>fn(x) = body</code></td>
+<td>anonymous lambda</td>
+</tr>
+<tr>
+<td><code>action</code></td>
+<td>typed sequencing/bind chain</td>
+</tr>
+<tr>
+<td><code>~expr</code></td>
+<td><code>delay(fn() = expr)</code></td>
+</tr>
+<tr>
+<td><code>~field:T</code></td>
+<td><code>field:Lazy(T)</code></td>
+</tr>
+<tr>
+<td><code>obj.method(args)</code></td>
+<td>method call with receiver</td>
+</tr>
+<tr>
+<td>class upcast</td>
+<td>explicit core coercion</td>
+</tr>
+<tr>
+<td><code>expr as T</code></td>
+<td>declared repr conversion</td>
+</tr>
+<tr>
+<td><code>requires C</code></td>
+<td>implicit evidence Pi/obligation</td>
+</tr>
+<tr>
+<td><code>on policy</code></td>
+<td>non-semantic placement metadata</td>
+</tr>
+<tr>
+<td>target function</td>
+<td>checked variant of canonical function</td>
+</tr>
+</tbody>
+</table>
+<h2 id="21-canonical-grammar">21. Canonical Grammar</h2>
+<p>This EBNF collects the canonical forms defined by the preceding sections. It is complete at the level of surface constructs, but leaves character escapes, Unicode categories, operator tokenization, and semantic restrictions to the corresponding prose. <code>{ x }</code> means repetition and <code>[ x ]</code> means optional syntax in this grammar; literal braces and brackets are quoted.</p>
+<h3 id="211-files-and-declarations">21.1 Files and declarations</h3>
+<pre class="ebnf"><code>program            = [ module_decl ],
+                     { import_decl | open_decl },
+                     [ export_decl ], [ default_target ],
+                     { declaration, &quot;;&quot; } ;
+
+module_decl        = &quot;module&quot;, module_name, &quot;;&quot; ;
+module_name        = upper_name, { &quot;.&quot;, upper_name } ;
+import_decl        = &quot;import&quot;, module_name, [ import_filter ],
+                     [ target_qualifier ], &quot;;&quot; ;
+import_filter      = &quot;(&quot;, name, { &quot;,&quot;, name }, &quot;)&quot;
+                   | &quot;hiding&quot;, &quot;(&quot;, name, { &quot;,&quot;, name }, &quot;)&quot; ;
+target_qualifier   = &quot;target&quot;, target_ref ;
+open_decl          = &quot;open&quot;, module_name, &quot;;&quot; ;
+export_decl        = &quot;export&quot;, &quot;(&quot;, name, { &quot;,&quot;, name }, &quot;)&quot;, &quot;;&quot; ;
+default_target     = &quot;default&quot;, &quot;target&quot;, policy_expr, &quot;;&quot; ;
+
+declaration        = type_decl | opaque_type_decl | primitive_decl
+                   | function_decl | action_decl | value_decl
+                   | structure_decl | instance_decl | repr_decl
+                   | effect_decl | handler_decl | class_decl
+                   | target_block | fixity_decl | private_decl ;
+private_decl       = &quot;private&quot;, declaration ;
+opaque_type_decl   = &quot;opaque&quot;, &quot;type&quot;, upper_name, [ binders ],
+                     &quot;=&quot;, type_expr ;
+
+function_decl      = &quot;function&quot;, function_name, [ implicit_parameters ],
+                     parameters, [ return_clause ], [ requires_clause ],
+                     [ placement_clause ], [ &quot;=&quot;, function_body ] ;
+function_name      = lower_name | &quot;(&quot;, operator, &quot;)&quot; ;
+function_body      = expr | &quot;intrinsic&quot;
+                   | &quot;match&quot;, match_arm, { match_arm } ;
+
+action_decl        = &quot;action&quot;, lower_name, parameters,
+                     [ return_clause ], [ requires_clause ],
+                     [ placement_clause ], &quot;=&quot;, action_block ;
+value_decl         = &quot;value&quot;, lower_name, [ return_clause ],
+                     [ &quot;=&quot;, (expr | &quot;intrinsic&quot;) ] ;
+
+parameters         = &quot;(&quot;, [ parameter, { &quot;,&quot;, parameter } ], &quot;)&quot; ;
+implicit_parameters = &quot;[&quot;, parameter, { &quot;,&quot;, parameter }, &quot;]&quot; ;
+parameter          = [ &quot;~&quot; ], lower_name, [ &quot;:&quot;, type_expr ] ;
+binders            = &quot;(&quot;, binder, { &quot;,&quot;, binder }, &quot;)&quot; ;
+binder             = name, &quot;:&quot;, type_expr ;
+return_clause      = &quot;:&quot;, type_expr ;
+requires_clause    = &quot;requires&quot;, structure_ref,
+                     { &quot;,&quot;, structure_ref } ;
+placement_clause   = &quot;on&quot;, policy_expr ;
+structure_ref      = upper_name, [ type_arguments ] ;
+
+type_decl          = &quot;type&quot;, upper_name, [ binders ],
+                     [ &quot;=&quot;, type_body ], [ deriving_clause ] ;
+type_body          = constructor, { &quot;+&quot;, constructor }
+                   | field, { &quot;*&quot;, field }
+                   | exists_type ;
+constructor        = upper_name, { &quot;*&quot;, field }, [ &quot;:&quot;, type_expr ] ;
+field              = [ &quot;~&quot; ], lower_name, &quot;:&quot;, type_expr
+                   | &quot;..&quot;, upper_name ;
+deriving_clause    = &quot;deriving&quot;, upper_name, { &quot;,&quot;, upper_name } ;
+
+primitive_decl     = &quot;primitive&quot;, upper_name, [ binders ] ;
+
+structure_decl     = structure_kind, upper_name, [ binders ],
+                     [ extends_clause ], [ requires_clause ],
+                     &quot;=&quot;, structure_block ;
+structure_kind     = &quot;structure&quot; | &quot;algebra&quot; | &quot;trait&quot;
+                   | &quot;morphism&quot; | &quot;bridge&quot; ;
+extends_clause     = &quot;extends&quot;, structure_ref,
+                     { &quot;,&quot;, structure_ref } ;
+structure_block    = &quot;{&quot;, [ structure_member,
+                     { &quot;;&quot;, structure_member }, [ &quot;;&quot; ] ], &quot;}&quot; ;
+structure_member   = function_decl | value_decl | law_decl | derive_block ;
+
+instance_decl      = &quot;instance&quot;, upper_name, type_arguments,
+                     [ instance_tag ], [ requires_clause ], &quot;=&quot;,
+                     (instance_block | &quot;intrinsic&quot; | &quot;derive&quot;) ;
+instance_tag       = &quot;as&quot;, lower_name ;
+instance_block     = &quot;{&quot;, [ instance_member,
+                     { &quot;;&quot;, instance_member }, [ &quot;;&quot; ] ], &quot;}&quot; ;
+instance_member    = function_decl | value_decl | law_decl ;
+
+law_decl           = &quot;law&quot;, lower_name, parameters, &quot;=&quot;, law_expr ;
+derive_block       = &quot;derive&quot;, &quot;{&quot;, function_decl,
+                     { &quot;;&quot;, function_decl }, [ &quot;;&quot; ], &quot;}&quot; ;
+
+repr_decl          = &quot;repr&quot;, type_application, &quot;as&quot;, type_application,
+                     [ &quot;default&quot; ], &quot;where&quot;, repr_block ;
+repr_block         = &quot;{&quot;, repr_member, { &quot;;&quot;, repr_member }, [ &quot;;&quot; ], &quot;}&quot; ;
+repr_member        = function_decl | invariant_decl ;
+invariant_decl     = &quot;invariant&quot;, parameters, &quot;=&quot;, expr ;
+
+fixity_decl        = fixity_kind, precedence, &quot;(&quot;, operator, &quot;)&quot;,
+                     { &quot;,&quot;, &quot;(&quot;, operator, &quot;)&quot; } ;
+fixity_kind        = &quot;infixl&quot; | &quot;infixr&quot; | &quot;infix&quot; ;
+precedence         = &quot;0&quot; | &quot;1&quot; | &quot;2&quot; | &quot;3&quot; | &quot;4&quot;
+                   | &quot;5&quot; | &quot;6&quot; | &quot;7&quot; | &quot;8&quot; | &quot;9&quot; ;</code></pre>
+<p>At top level and inside declaration blocks, semicolons separate declarations; the block productions make the optional trailing semicolon explicit.</p>
+<h3 id="212-effects-classes-and-targets">21.2 Effects, classes, and targets</h3>
+<pre class="ebnf"><code>effect_decl        = &quot;effect&quot;, upper_name, [ binders ],
+                     [ requires_clause ], &quot;=&quot;, effect_block ;
+effect_block       = &quot;{&quot;, effect_member, { &quot;;&quot;, effect_member },
+                     [ &quot;;&quot; ], &quot;}&quot; ;
+effect_member      = function_decl ;
+
+handler_decl       = &quot;handler&quot;, upper_name, [ parameters ],
+                     &quot;:&quot;, type_expr, &quot;=&quot;, [ &quot;default&quot; ],
+                     handler_block ;
+handler_block      = &quot;{&quot;, handler_member, { &quot;;&quot;, handler_member },
+                     [ &quot;;&quot; ], &quot;}&quot; ;
+handler_member     = local_binding | function_decl
+                   | handler_return | handler_finalizer ;
+handler_return     = &quot;return&quot;, &quot;(&quot;, lower_name, &quot;)&quot;, &quot;=&quot;, expr ;
+handler_finalizer  = &quot;finally&quot;, &quot;(&quot;, &quot;)&quot;, &quot;=&quot;, expr ;
+
+class_decl         = [ class_modifier ], &quot;class&quot;, upper_name,
+                     [ parameters ], [ class_extends ],
+                     [ implements_clause ], &quot;=&quot;, class_block ;
+class_modifier     = &quot;abstract&quot; | &quot;sealed&quot; ;
+class_extends      = &quot;extends&quot;, upper_name, [ arguments ] ;
+implements_clause  = &quot;implements&quot;, structure_ref,
+                     { &quot;,&quot;, structure_ref } ;
+class_block        = &quot;{&quot;, [ class_member, { &quot;;&quot;, class_member },
+                     [ &quot;;&quot; ] ], &quot;}&quot; ;
+class_member       = { method_modifier }, function_decl ;
+method_modifier    = &quot;override&quot; | &quot;final&quot; | &quot;static&quot; ;
+
+target_block       = &quot;target&quot;, target_ref, &quot;{&quot;,
+                     { target_declaration, &quot;;&quot; }, &quot;}&quot; ;
+target_declaration = function_decl | instance_decl | handler_decl
+                   | repr_decl | extern_decl ;
+extern_decl        = &quot;extern&quot;, &quot;function&quot;, function_name, parameters,
+                     return_clause ;
+target_ref         = name ;
+policy_expr        = expr ;</code></pre>
+<h3 id="213-types">21.3 Types</h3>
+<pre class="ebnf"><code>type_expr          = forall_type | exists_type | arrow_type ;
+forall_type        = (&quot;forall&quot; | &quot;∀&quot;), quantified_binder,
+                     { quantified_binder }, &quot;.&quot;, type_expr ;
+exists_type        = (&quot;exists&quot; | &quot;∃&quot;), quantified_binder,
+                     { quantified_binder }, &quot;.&quot;, type_expr ;
+quantified_binder  = name | &quot;(&quot;, binder, &quot;)&quot; ;
+
+arrow_type         = sum_type, [ &quot;-&gt;&quot;, arrow_type ] ;
+sum_type           = product_type, { &quot;+&quot;, product_type } ;
+product_type       = type_postfix, { &quot;*&quot;, type_postfix } ;
+type_postfix       = type_atom, { &quot;.&quot;, (name | integer) } ;
+type_atom          = universe | type_application
+                   | record_type | effect_type | &quot;(&quot;, type_expr, &quot;)&quot; ;
+universe           = &quot;Type&quot; | higher_universe ;
+type_arguments     = &quot;(&quot;, type_expr, { &quot;,&quot;, type_expr }, &quot;)&quot; ;
+record_type        = &quot;{&quot;, record_type_field,
+                     { &quot;,&quot;, record_type_field },
+                     [ &quot;,&quot;, &quot;..&quot;, lower_name ], &quot;}&quot; ;
+record_type_field  = lower_name, &quot;:&quot;, type_expr ;
+effect_type        = &quot;Eff&quot;, effect_row, type_expr ;
+effect_row         = &quot;{&quot;, [ effect_entries, [ &quot;|&quot;, lower_name ]
+                     | &quot;|&quot;, lower_name ], &quot;}&quot; ;
+effect_entries     = effect_entry, { &quot;,&quot;, effect_entry } ;
+effect_entry       = lower_name, &quot;:&quot;, type_application ;
+type_application   = identifier, [ type_arguments ] ;</code></pre>
+<p>The <code>higher_universe</code> lexical family is the <code>Type1</code>, <code>Type2</code>, and subsequent spelling described in Section 4.1. This grammar does not add a separate programmer-written universe-level expression.</p>
+<h3 id="214-expressions-and-patterns">21.4 Expressions and patterns</h3>
+<pre class="ebnf"><code>expr               = annotation_expr ;
+annotation_expr    = repr_expr, [ &quot;:&quot;, type_expr ] ;
+repr_expr          = infix_expr, [ &quot;as&quot;, type_expr ] ;
+infix_expr         = prefix_expr, { operator, prefix_expr } ;
+prefix_expr        = [ prefix_operator ], postfix_expr ;
+postfix_expr       = primary_expr, { postfix_part } ;
+postfix_part       = arguments | &quot;.&quot;, (name | integer)
+                   | record_update ;
+
+primary_expr       = literal | identifier | &quot;super&quot; | tuple_record_expr
+                   | named_construction | if_expr | let_expr | match_expr
+                   | action_expr | handle_expr | unpack_expr
+                   | anonymous_function | lazy_expr | &quot;(&quot;, expr, &quot;)&quot; ;
+arguments          = &quot;(&quot;, [ expr, { &quot;,&quot;, expr } ], &quot;)&quot; ;
+named_construction = upper_name, &quot;{&quot;, named_expr,
+                     { &quot;,&quot;, named_expr }, &quot;}&quot; ;
+record_update      = &quot;{&quot;, named_expr, { &quot;,&quot;, named_expr }, &quot;}&quot; ;
+named_expr         = lower_name, &quot;=&quot;, expr ;
+tuple_record_expr  = &quot;{&quot;, [ tuple_items | named_items ], &quot;}&quot; ;
+tuple_items        = expr, { &quot;,&quot;, expr } ;
+named_items        = named_expr, { &quot;,&quot;, named_expr } ;
+
+literal            = integer_literal | floating_literal | character_literal
+                   | string_literal | list_literal | vector_literal ;
+list_literal       = &quot;[&quot;, [ expr, { &quot;,&quot;, expr } ], &quot;]&quot; ;
+vector_literal     = &quot;&lt;&quot;, expr, { &quot;,&quot;, expr }, &quot;&gt;&quot; ;
+
+if_expr            = &quot;if&quot;, expr, &quot;then&quot;, expr, &quot;else&quot;, expr ;
+let_expr           = &quot;let&quot;, (local_binding | let_block), &quot;in&quot;, expr ;
+let_block          = &quot;{&quot;, local_binding, { &quot;;&quot;, local_binding },
+                     [ &quot;;&quot; ], &quot;}&quot; ;
+local_binding      = [ &quot;function&quot; ], lower_name, [ parameters ],
+                     [ return_clause ],
+                     &quot;=&quot;, expr ;
+
+match_expr         = &quot;match&quot;, [ expr ], match_arm, { match_arm } ;
+match_arm          = &quot;|&quot;, pattern, &quot;-&gt;&quot;, expr ;
+pattern            = literal | lower_name | &quot;_&quot; | constructor_pattern
+                   | tuple_pattern | named_pattern ;
+constructor_pattern = upper_name, { &quot;*&quot;, pattern } ;
+tuple_pattern      = &quot;{&quot;, pattern, { &quot;,&quot;, pattern }, &quot;}&quot; ;
+named_pattern      = upper_name, &quot;{&quot;, named_pattern_field,
+                     { &quot;,&quot;, named_pattern_field }, &quot;}&quot; ;
+named_pattern_field = lower_name, &quot;=&quot;, pattern ;
+
+anonymous_function = &quot;fn&quot;, parameters, [ return_clause ], &quot;=&quot;,
+                     (expr | &quot;match&quot;, match_arm, { match_arm }) ;
+lazy_expr          = &quot;~&quot;, expr ;
+handle_expr        = &quot;handle&quot;, expr, &quot;with&quot;, expr ;
+unpack_expr        = &quot;unpack&quot;, expr, &quot;as&quot;, &quot;(&quot;, lower_name, &quot;,&quot;,
+                     lower_name, &quot;)&quot;, &quot;in&quot;, expr ;
+
+action_expr        = &quot;action&quot;, action_block ;
+action_block       = &quot;{&quot;, action_statement,
+                     { &quot;;&quot;, action_statement }, [ &quot;;&quot; ], &quot;}&quot; ;
+action_statement   = lower_name, &quot;&lt;-&quot;, expr
+                   | lower_name, &quot;=&quot;, expr
+                   | expr ;
+
+law_expr           = equality_proposition, [ &quot;==&gt;&quot;, law_expr ] ;
+equality_proposition = expr, [ &quot;===&quot;, expr ] ;
+
+name               = lower_name | upper_name ;
+identifier         = lower_name | upper_name ;</code></pre>
+<p>Application and projection bind more tightly than prefix operators; prefix operators bind more tightly than infix operators; representation casts and annotations bind more loosely. Infix association and precedence come from the declared fixity table.</p>
+<p>The parser may retain transitional acceptance while an implementation phase is in progress, but such acceptance is an implementation gap, not an extension of this grammar. The formatter and all new source emit only canonical forms.</p>
+<h2 id="22-quick-reference">22. Quick Reference</h2>
+<table>
+<thead>
+<tr>
+<th>Feature</th>
+<th>Canonical syntax</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Module</td>
+<td><code>module Math.Matrix;</code></td>
+</tr>
+<tr>
+<td>Selective import</td>
+<td><code>import Math.Algebra (Field, zero);</code></td>
+</tr>
+<tr>
+<td>Hiding import</td>
+<td><code>import Backend.API hiding (unsafeCall);</code></td>
+</tr>
+<tr>
+<td>Open module</td>
+<td><code>open Math.Algebra;</code></td>
+</tr>
+<tr>
+<td>Export list</td>
+<td><code>export (Matrix, multiply);</code></td>
+</tr>
+<tr>
+<td>Private declaration</td>
+<td><code>private value secret = ...;</code></td>
+</tr>
+<tr>
+<td>Opaque type</td>
+<td><code>opaque type Token = Int;</code></td>
+</tr>
+<tr>
+<td>Function</td>
+<td><code>function f(x:A) : B = body;</code></td>
+</tr>
+<tr>
+<td>Implicit parameter</td>
+<td><code>function id[a:Type](x:a) : a = x;</code></td>
+</tr>
+<tr>
+<td>Constraint</td>
+<td><code>requires Eq(a), Show(a)</code></td>
+</tr>
+<tr>
+<td>Placement</td>
+<td><code>on compute</code></td>
+</tr>
+<tr>
+<td>Module default</td>
+<td><code>default target compute;</code></td>
+</tr>
+<tr>
+<td>Lambda</td>
+<td><code>fn(x:A) : B = body</code></td>
+</tr>
+<tr>
+<td>Value</td>
+<td><code>value x : A = body;</code></td>
+</tr>
+<tr>
+<td>Intrinsic value</td>
+<td><code>value x : A = intrinsic;</code></td>
+</tr>
+<tr>
+<td>List literal</td>
+<td><code>[a, b, c]</code></td>
+</tr>
+<tr>
+<td>Tuple value</td>
+<td><code>{a, b, c}</code></td>
+</tr>
+<tr>
+<td>Structural record</td>
+<td><code>{name = "Ada", age = 36}</code></td>
+</tr>
+<tr>
+<td>Sum type</td>
+<td><code>type T = A + B * value:Int;</code></td>
+</tr>
+<tr>
+<td>Product type</td>
+<td><code>type P = x:Int * y:Int;</code></td>
+</tr>
+<tr>
+<td>Named construction</td>
+<td><code>P { x = 1, y = 2 }</code></td>
+</tr>
+<tr>
+<td>Record update</td>
+<td><code>p { x = 3 }</code></td>
+</tr>
+<tr>
+<td>Projection</td>
+<td><code>p.x</code>, <code>triple.0</code></td>
+</tr>
+<tr>
+<td>Pi</td>
+<td><code>(x:A) -&gt; B(x)</code></td>
+</tr>
+<tr>
+<td>Sigma</td>
+<td><code>(x:A) * B(x)</code></td>
+</tr>
+<tr>
+<td>Universal</td>
+<td><code>forall (a:Type). T</code></td>
+</tr>
+<tr>
+<td>Existential</td>
+<td><code>exists (a:Type). T</code></td>
+</tr>
+<tr>
+<td>Unpack</td>
+<td><code>unpack e as (a,x) in body</code></td>
+</tr>
+<tr>
+<td>Let</td>
+<td><code>let x = value in body</code></td>
+</tr>
+<tr>
+<td>Sequential let</td>
+<td><code>let { x = 1; y = f(x) } in y</code></td>
+</tr>
+<tr>
+<td>Conditional</td>
+<td><code>if c then a else b</code></td>
+</tr>
+<tr>
+<td>Match</td>
+<td><code>match x | A -&gt; a | B * y -&gt; b</code></td>
+</tr>
+<tr>
+<td>Annotation</td>
+<td><code>expression : Type</code></td>
+</tr>
+<tr>
+<td>Fixity</td>
+<td><code>infixl 6 (+);</code></td>
+</tr>
+<tr>
+<td>Structure</td>
+<td><code>structure S(a,b) = { ... };</code></td>
+</tr>
+<tr>
+<td>Algebra</td>
+<td><code>algebra A(a) = { ... };</code></td>
+</tr>
+<tr>
+<td>Morphism</td>
+<td><code>bridge M(a,b) = { ... };</code></td>
+</tr>
+<tr>
+<td>Instance</td>
+<td><code>instance A(T) = { ... };</code></td>
+</tr>
+<tr>
+<td>Named instance</td>
+<td><code>instance Format(Date) as iso8601 = { ... };</code></td>
+</tr>
+<tr>
+<td>Law</td>
+<td><code>law name(args) = lhs === rhs;</code></td>
+</tr>
+<tr>
+<td>Primitive</td>
+<td><code>primitive Int;</code></td>
+</tr>
+<tr>
+<td>Repr</td>
+<td><code>repr A as R where { ... };</code></td>
+</tr>
+<tr>
+<td>Repr cast</td>
+<td><code>value as R</code></td>
+</tr>
+<tr>
+<td>Class</td>
+<td><code>class C(fields) = { ... };</code></td>
+</tr>
+<tr>
+<td>Inheritance</td>
+<td><code>class D extends C = { ... };</code></td>
+</tr>
+<tr>
+<td>Effect</td>
+<td><code>effect E = { ... };</code></td>
+</tr>
+<tr>
+<td>Handler</td>
+<td><code>handler H : E = { ... };</code></td>
+</tr>
+<tr>
+<td>Handle</td>
+<td><code>handle expr with H</code></td>
+</tr>
+<tr>
+<td>Handler return</td>
+<td><code>return(value) = transformed</code></td>
+</tr>
+<tr>
+<td>Handler finalizer</td>
+<td><code>finally() = cleanup</code></td>
+</tr>
+<tr>
+<td>Qualified operation</td>
+<td><code>rowLabel.operation(args)</code></td>
+</tr>
+<tr>
+<td>Action</td>
+<td><code>action main() : Eff { console:Console } Unit = { ... };</code></td>
+</tr>
+<tr>
+<td>Action bind</td>
+<td><code>x &lt;- operation();</code></td>
+</tr>
+<tr>
+<td>Lazy expression</td>
+<td><code>~expr</code></td>
+</tr>
+<tr>
+<td>Force</td>
+<td><code>force(lazyValue)</code></td>
+</tr>
+<tr>
+<td>Target overlay</td>
+<td><code>target Profile { ... };</code></td>
+</tr>
+<tr>
+<td>Foreign declaration</td>
+<td><code>extern function f(x:A) : B;</code> inside a target block</td>
+</tr>
+</tbody>
+</table>
+<p>The standard library API is documented separately in <a href="https://github.com/aantich/tulam/blob/main/doc/StandardLibrary.md">StandardLibrary.md</a>.</p>
+    <nav class="docs-chapter-nav" aria-label="Chapter navigation">
+      <span></span>
+    </nav>
+  </main>
+</div>
+
+<footer class="docs-footer">
+  <p><strong>tulam</strong> documentation is generated from authoritative Markdown sources.</p>
+</footer>
+<script>
+(() => {
+  const toggle = document.querySelector('.docs-toc-toggle');
+  const sidebar = document.querySelector('.docs-sidebar');
+  if (toggle && sidebar) {
+    toggle.addEventListener('click', () => {
+      const open = sidebar.classList.toggle('open');
+      toggle.setAttribute('aria-expanded', String(open));
+    });
+    sidebar.addEventListener('click', event => {
+      if (event.target.closest('a')) {
+        sidebar.classList.remove('open');
+        toggle.setAttribute('aria-expanded', 'false');
+      }
+    });
+  }
+
+  document.querySelectorAll('.docs-main pre').forEach(pre => {
+    const button = document.createElement('button');
+    button.className = 'docs-copy-code';
+    button.type = 'button';
+    button.textContent = 'Copy';
+    button.addEventListener('click', async () => {
+      const code = pre.querySelector('code');
+      if (!code || !navigator.clipboard) return;
+      await navigator.clipboard.writeText(code.textContent);
+      button.textContent = 'Copied';
+      window.setTimeout(() => { button.textContent = 'Copy'; }, 1400);
+    });
+    pre.appendChild(button);
+  });
+})();
+</script>
+</body>
+</html>

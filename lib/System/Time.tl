@@ -1,10 +1,7 @@
 /// System.Time — monotonic clock and duration measurement.
 ///
 /// Provides high-resolution timing via the Clock effect.
-/// Each backend provides its own Clock handler:
-///   - Interpreter: Haskell System.Clock
-///   - Bytecode VM: OP_CLOCK opcode
-///   - Native LLVM: __clock_nanos() C runtime call
+/// The native provider implements Clock with the __clock_nanos() runtime call.
 module System.Time;
 
 // ============================================================================
@@ -32,7 +29,7 @@ effect Clock = {
     function clockNanos() : Int
 };
 
-/// Default clock handler using the interpreter's built-in clock.
+/// Default intrinsic clock handler. A compiled target must supply its provider.
 handler SystemClock : Clock = default {
     function clockNanos() = intrinsic
 };
@@ -52,12 +49,12 @@ function durationSeconds(d:Duration) : Float64 = (convert(toNanos(d)) : Float64)
 
 /// Measure the wall-clock duration of executing an action.
 /// Returns a pair of (result, duration).
-function timeAction(f: Unit -> a) : Pair(a, Duration) =
+function timeAction(f: Unit -> a) : Eff { clock:Clock } Pair(a, Duration) =
     let { start = clockNanos(); result = f(Unit); end = clockNanos() } in
     Pair(result, Duration(end - start));
 
 /// Measure just the duration of an action, discarding the result.
-function timeit(f: Unit -> a) : Duration =
+function timeit(f: Unit -> a) : Eff { clock:Clock } Duration =
     let { start = clockNanos(); u = f(Unit); end = clockNanos() } in
     Duration(end - start);
 

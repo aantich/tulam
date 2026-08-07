@@ -1,5 +1,30 @@
 # tulam Language Reference
 
+## Contents
+
+1. [Status and Authority](#1-status-and-authority)
+2. [Source Files and Modules](#2-source-files-and-modules)
+3. [Lexical Structure](#3-lexical-structure)
+4. [Universes and Type Expressions](#4-universes-and-type-expressions)
+5. [Data Type Declarations](#5-data-type-declarations)
+6. [Existential Values](#6-existential-values)
+7. [Functions and Values](#7-functions-and-values)
+8. [Local Bindings and Control Flow](#8-local-bindings-and-control-flow)
+9. [Structures, Algebras, and Morphisms](#9-structures-algebras-and-morphisms)
+10. [Laws](#10-laws)
+11. [Primitive Types, Intrinsics, and Representations](#11-primitive-types-intrinsics-and-representations)
+12. [Classes and Objects](#12-classes-and-objects)
+13. [Effects and Handlers](#13-effects-and-handlers)
+14. [Actions](#14-actions)
+15. [Explicit Laziness](#15-explicit-laziness)
+16. [Targets and Placement](#16-targets-and-placement)
+17. [Concurrency and Mutation](#17-concurrency-and-mutation)
+18. [Interop](#18-interop)
+19. [Static Semantics](#19-static-semantics)
+20. [Desugaring Summary](#20-desugaring-summary)
+21. [Canonical Grammar](#21-canonical-grammar)
+22. [Quick Reference](#22-quick-reference)
+
 ## 1. Status and Authority
 
 This is the normative specification of tulam's surface language. Parser,
@@ -30,6 +55,23 @@ all other programmer-visible semantics. Implementing an existing rule in this
 reference is not a surface-language change. If an existing rule is ambiguous,
 incomplete, contradictory, or cannot be implemented as written, work on that
 decision must stop until the user explicitly approves a clarified contract.
+
+### 1.2 Scope and Reading This Reference
+
+Sections 2 through 19 define the programmer-visible language. Section 20 lists
+required desugarings, Section 21 collects the canonical grammar, and Section 22
+is a non-exhaustive lookup table. The prose and examples remain normative when
+the compact grammar omits a semantic restriction such as coherence,
+exhaustiveness, or relevance.
+
+Parser acceptance alone does not define tulam. A compatibility or transitional
+form that is not described by this reference is not available to portable
+programs and must not be emitted by formatters, documentation, or new source.
+Known implementation gaps are inventoried in
+[`tests/conformance/catalog.json`](../tests/conformance/catalog.json) and their
+delivery phases are owned by [ImplementationPlan.md](ImplementationPlan.md).
+The LLVM native provider is the current reference execution target; front-end
+acceptance and rejection remain authoritative for non-execution rules.
 
 ## 2. Source Files and Modules
 
@@ -360,7 +402,7 @@ Point { x = 1.0, y = 2.0 }
 ```
 
 Named construction checks every required field exactly once and is insensitive
-to source field order.
+to source field order. A missing, duplicate, or unknown field is a static error.
 
 ### 5.9 Tuple and record values
 
@@ -907,7 +949,7 @@ downcast(Dog, animal) : Maybe(Dog)
 ```tulam
 effect Console = {
     function readLine() : String;
-    function putLine(text:String) : Unit
+    function putStrLn(text:String) : Unit
 };
 ```
 
@@ -930,7 +972,7 @@ No new resumption keyword is introduced.
 ```tulam
 function greet() : Eff { console:Console } Unit = action {
     name <- readLine();
-    putLine("Hello " ++ name)
+    putStrLn("Hello " ++ name)
 };
 ```
 
@@ -967,7 +1009,7 @@ dispatch never uses dynamic name lookup.
 ```tulam
 handler SilentConsole : Console = {
     function readLine() = "";
-    function putLine(text) = Unit
+    function putStrLn(text) = Unit
 };
 
 handler RefState(initial:s) : State(s) = {
@@ -1055,7 +1097,7 @@ Actions are sequencing syntax over typed effectful computations:
 action main() : Eff { console:Console, file:FileIO } Unit = {
     path = "input.txt";
     text <- readFile(path);
-    putLine(text)
+    putStrLn(text)
 };
 ```
 
@@ -1223,8 +1265,9 @@ The batch compiler rejects lexical, parse, name, kind, type, universe,
 positivity, required-termination, coverage, coherence, effect, representation,
 class, target-refinement, and backend-reachability errors.
 
-The REPL may continue after selected diagnostics in an explicit recovery mode,
-but such a session cannot emit a valid artifact until strict checks pass.
+A future interactive shell may continue after selected diagnostics in an
+explicit recovery mode, but it must use the canonical artifact pipeline and
+cannot emit a valid artifact until strict checks pass.
 
 ### 19.2 Bidirectional checking
 
@@ -1273,116 +1316,313 @@ refinement proves completeness.
 | `on policy` | non-semantic placement metadata |
 | target function | checked variant of canonical function |
 
-## 21. Grammar Summary
+## 21. Canonical Grammar
 
-This grammar is schematic; lexical precedence and layout are as defined above.
+This EBNF collects the canonical forms defined by the preceding sections. It is
+complete at the level of surface constructs, but leaves character escapes,
+Unicode categories, operator tokenization, and semantic restrictions to the
+corresponding prose. `{ x }` means repetition and `[ x ]` means optional syntax
+in this grammar; literal braces and brackets are quoted.
+
+### 21.1 Files and declarations
 
 ```ebnf
-program          = module_decl?, import_decl*, export_decl?,
-                   default_target?, declaration* ;
+program            = [ module_decl ],
+                     { import_decl | open_decl },
+                     [ export_decl ], [ default_target ],
+                     { declaration, ";" } ;
 
-default_target   = "default", "target", policy_expr, ";" ;
+module_decl        = "module", module_name, ";" ;
+module_name        = upper_name, { ".", upper_name } ;
+import_decl        = "import", module_name, [ import_filter ],
+                     [ target_qualifier ], ";" ;
+import_filter      = "(", name, { ",", name }, ")"
+                   | "hiding", "(", name, { ",", name }, ")" ;
+target_qualifier   = "target", target_ref ;
+open_decl          = "open", module_name, ";" ;
+export_decl        = "export", "(", name, { ",", name }, ")", ";" ;
+default_target     = "default", "target", policy_expr, ";" ;
 
-declaration      = type_decl | primitive_decl | function_decl | action_decl
-                 | value_decl | structure_decl | instance_decl | repr_decl
-                 | effect_decl | handler_decl | class_decl | target_block
-                 | fixity_decl | visibility_decl ;
+declaration        = type_decl | opaque_type_decl | primitive_decl
+                   | function_decl | action_decl | value_decl
+                   | structure_decl | instance_decl | repr_decl
+                   | effect_decl | handler_decl | class_decl
+                   | target_block | fixity_decl | private_decl ;
+private_decl       = "private", declaration ;
+opaque_type_decl   = "opaque", "type", upper_name, [ binders ],
+                     "=", type_expr ;
 
-function_decl    = modifier*, "function", function_name, parameters,
-                   return_clause?, requires_clause?, placement_clause?,
-                   ("=", expr)?, ";" ;
+function_decl      = "function", function_name, [ implicit_parameters ],
+                     parameters, [ return_clause ], [ requires_clause ],
+                     [ placement_clause ], [ "=", function_body ] ;
+function_name      = lower_name | "(", operator, ")" ;
+function_body      = expr | "intrinsic"
+                   | "match", match_arm, { match_arm } ;
 
-action_decl      = "action", lower_name, parameters?, return_clause?,
-                   requires_clause?, placement_clause?, "=", action_block, ";" ;
+action_decl        = "action", lower_name, parameters,
+                     [ return_clause ], [ requires_clause ],
+                     [ placement_clause ], "=", action_block ;
+value_decl         = "value", lower_name, [ return_clause ],
+                     [ "=", (expr | "intrinsic") ] ;
 
-value_decl       = "value", lower_name, return_clause?,
-                   ("=", (expr | "intrinsic"))?, ";" ;
+parameters         = "(", [ parameter, { ",", parameter } ], ")" ;
+implicit_parameters = "[", parameter, { ",", parameter }, "]" ;
+parameter          = [ "~" ], lower_name, [ ":", type_expr ] ;
+binders            = "(", binder, { ",", binder }, ")" ;
+binder             = name, ":", type_expr ;
+return_clause      = ":", type_expr ;
+requires_clause    = "requires", structure_ref,
+                     { ",", structure_ref } ;
+placement_clause   = "on", policy_expr ;
+structure_ref      = upper_name, [ type_arguments ] ;
 
-return_clause    = ":", type_expr ;
-requires_clause  = "requires", structure_ref, { ",", structure_ref } ;
-placement_clause = "on", policy_expr ;
+type_decl          = "type", upper_name, [ binders ],
+                     [ "=", type_body ], [ deriving_clause ] ;
+type_body          = constructor, { "+", constructor }
+                   | field, { "*", field }
+                   | exists_type ;
+constructor        = upper_name, { "*", field }, [ ":", type_expr ] ;
+field              = [ "~" ], lower_name, ":", type_expr
+                   | "..", upper_name ;
+deriving_clause    = "deriving", upper_name, { ",", upper_name } ;
 
-type_decl        = "type", upper_name, binders?,
-                   ("=", type_body)?, deriving_clause?, ";" ;
-type_body        = constructor, { "+", constructor }
-                 | field, { "*", field }
-                 | exists_type ;
-constructor      = upper_name, { "*", field }, (":", type_expr)? ;
-field            = lower_name, ":", type_expr | "..", upper_name ;
+primitive_decl     = "primitive", upper_name, [ binders ] ;
 
-structure_decl   = structure_kind, upper_name, binders?, return_clause?,
-                   extends_clause?, requires_clause?, "=", member_block, ";" ;
-structure_kind   = "structure" | "algebra" | "trait"
-                 | "morphism" | "bridge" ;
+structure_decl     = structure_kind, upper_name, [ binders ],
+                     [ extends_clause ], [ requires_clause ],
+                     "=", structure_block ;
+structure_kind     = "structure" | "algebra" | "trait"
+                   | "morphism" | "bridge" ;
+extends_clause     = "extends", structure_ref,
+                     { ",", structure_ref } ;
+structure_block    = "{", [ structure_member,
+                     { ";", structure_member }, [ ";" ] ], "}" ;
+structure_member   = function_decl | value_decl | law_decl | derive_block ;
 
-instance_decl    = "instance", upper_name, "(", type_expr,
-                   { ",", type_expr }, ")", instance_tag?,
-                   requires_clause?, "=",
-                   (member_block | "intrinsic" | "derive"), ";" ;
-instance_tag     = "as", lower_name ;
+instance_decl      = "instance", upper_name, type_arguments,
+                     [ instance_tag ], [ requires_clause ], "=",
+                     (instance_block | "intrinsic" | "derive") ;
+instance_tag       = "as", lower_name ;
+instance_block     = "{", [ instance_member,
+                     { ";", instance_member }, [ ";" ] ], "}" ;
+instance_member    = function_decl | value_decl | law_decl ;
 
-effect_decl      = "effect", upper_name, binders?, requires_clause?,
-                   "=", member_block, ";" ;
-handler_decl     = "handler", upper_name, parameters?, ":", type_expr,
-                   "=", "default"?, handler_block, ";" ;
-handler_block    = "{", handler_member, { ";", handler_member }, ";"?, "}" ;
-handler_member   = local_binding | function_member
-                 | handler_return | handler_finalizer ;
-handler_return   = "return", "(", lower_name, ")", "=", expr ;
-handler_finalizer = "finally", "(", ")", "=", expr ;
+law_decl           = "law", lower_name, parameters, "=", law_expr ;
+derive_block       = "derive", "{", function_decl,
+                     { ";", function_decl }, [ ";" ], "}" ;
 
-class_decl       = class_modifier?, "class", upper_name, parameters?,
-                   class_extends?, implements_clause?, "=", class_block, ";" ;
-class_modifier   = "abstract" | "sealed" ;
-method_modifier  = "override" | "final" | "static" ;
+repr_decl          = "repr", type_application, "as", type_application,
+                     [ "default" ], "where", repr_block ;
+repr_block         = "{", repr_member, { ";", repr_member }, [ ";" ], "}" ;
+repr_member        = function_decl | invariant_decl ;
+invariant_decl     = "invariant", parameters, "=", expr ;
 
-target_block     = "target", target_ref, "{", target_declaration*, "}", ";" ;
-
-type_expr        = forall_type | exists_type | arrow_type ;
-forall_type      = ("forall" | universal_symbol), binder+, ".", type_expr ;
-exists_type      = ("exists" | existential_symbol), binder+, ".", type_expr ;
-arrow_type       = sum_type, ("->", arrow_type)? ;
-sum_type         = product_type, { "+", product_type } ;
-product_type     = type_application, { "*", type_application } ;
-
-expr             = annotation_expr ;
-annotation_expr  = infix_expr, (":", type_expr)? ;
-primary_expr     = literal | identifier | application | tuple_or_record
-                 | if_expr | let_expr | match_expr | action_expr
-                 | handle_expr | unpack_expr | anonymous_function
-                 | lazy_expr | "(", expr, ")" ;
-anonymous_function = "fn", parameters, return_clause?, "=", expr ;
-lazy_expr        = "~", expr ;
-handle_expr      = "handle", expr, "with", expr ;
-unpack_expr      = "unpack", expr, "as", "(", lower_name, ",",
-                   lower_name, ")", "in", expr ;
+fixity_decl        = fixity_kind, precedence, "(", operator, ")",
+                     { ",", "(", operator, ")" } ;
+fixity_kind        = "infixl" | "infixr" | "infix" ;
+precedence         = "0" | "1" | "2" | "3" | "4"
+                   | "5" | "6" | "7" | "8" | "9" ;
 ```
 
-The parser may accept transitional forms only behind an explicit compatibility
-mode. The formatter and all new source emit only the canonical forms above.
+At top level and inside declaration blocks, semicolons separate declarations;
+the block productions make the optional trailing semicolon explicit.
+
+### 21.2 Effects, classes, and targets
+
+```ebnf
+effect_decl        = "effect", upper_name, [ binders ],
+                     [ requires_clause ], "=", effect_block ;
+effect_block       = "{", effect_member, { ";", effect_member },
+                     [ ";" ], "}" ;
+effect_member      = function_decl ;
+
+handler_decl       = "handler", upper_name, [ parameters ],
+                     ":", type_expr, "=", [ "default" ],
+                     handler_block ;
+handler_block      = "{", handler_member, { ";", handler_member },
+                     [ ";" ], "}" ;
+handler_member     = local_binding | function_decl
+                   | handler_return | handler_finalizer ;
+handler_return     = "return", "(", lower_name, ")", "=", expr ;
+handler_finalizer  = "finally", "(", ")", "=", expr ;
+
+class_decl         = [ class_modifier ], "class", upper_name,
+                     [ parameters ], [ class_extends ],
+                     [ implements_clause ], "=", class_block ;
+class_modifier     = "abstract" | "sealed" ;
+class_extends      = "extends", upper_name, [ arguments ] ;
+implements_clause  = "implements", structure_ref,
+                     { ",", structure_ref } ;
+class_block        = "{", [ class_member, { ";", class_member },
+                     [ ";" ] ], "}" ;
+class_member       = { method_modifier }, function_decl ;
+method_modifier    = "override" | "final" | "static" ;
+
+target_block       = "target", target_ref, "{",
+                     { target_declaration, ";" }, "}" ;
+target_declaration = function_decl | instance_decl | handler_decl
+                   | repr_decl | extern_decl ;
+extern_decl        = "extern", "function", function_name, parameters,
+                     return_clause ;
+target_ref         = name ;
+policy_expr        = expr ;
+```
+
+### 21.3 Types
+
+```ebnf
+type_expr          = forall_type | exists_type | arrow_type ;
+forall_type        = ("forall" | "∀"), quantified_binder,
+                     { quantified_binder }, ".", type_expr ;
+exists_type        = ("exists" | "∃"), quantified_binder,
+                     { quantified_binder }, ".", type_expr ;
+quantified_binder  = name | "(", binder, ")" ;
+
+arrow_type         = sum_type, [ "->", arrow_type ] ;
+sum_type           = product_type, { "+", product_type } ;
+product_type       = type_postfix, { "*", type_postfix } ;
+type_postfix       = type_atom, { ".", (name | integer) } ;
+type_atom          = universe | type_application
+                   | record_type | effect_type | "(", type_expr, ")" ;
+universe           = "Type" | higher_universe ;
+type_arguments     = "(", type_expr, { ",", type_expr }, ")" ;
+record_type        = "{", record_type_field,
+                     { ",", record_type_field },
+                     [ ",", "..", lower_name ], "}" ;
+record_type_field  = lower_name, ":", type_expr ;
+effect_type        = "Eff", effect_row, type_expr ;
+effect_row         = "{", [ effect_entries, [ "|", lower_name ]
+                     | "|", lower_name ], "}" ;
+effect_entries     = effect_entry, { ",", effect_entry } ;
+effect_entry       = lower_name, ":", type_application ;
+type_application   = identifier, [ type_arguments ] ;
+```
+
+The `higher_universe` lexical family is the `Type1`, `Type2`, and subsequent
+spelling described in Section 4.1. This grammar does not add a separate
+programmer-written universe-level expression.
+
+### 21.4 Expressions and patterns
+
+```ebnf
+expr               = annotation_expr ;
+annotation_expr    = repr_expr, [ ":", type_expr ] ;
+repr_expr          = infix_expr, [ "as", type_expr ] ;
+infix_expr         = prefix_expr, { operator, prefix_expr } ;
+prefix_expr        = [ prefix_operator ], postfix_expr ;
+postfix_expr       = primary_expr, { postfix_part } ;
+postfix_part       = arguments | ".", (name | integer)
+                   | record_update ;
+
+primary_expr       = literal | identifier | "super" | tuple_record_expr
+                   | named_construction | if_expr | let_expr | match_expr
+                   | action_expr | handle_expr | unpack_expr
+                   | anonymous_function | lazy_expr | "(", expr, ")" ;
+arguments          = "(", [ expr, { ",", expr } ], ")" ;
+named_construction = upper_name, "{", named_expr,
+                     { ",", named_expr }, "}" ;
+record_update      = "{", named_expr, { ",", named_expr }, "}" ;
+named_expr         = lower_name, "=", expr ;
+tuple_record_expr  = "{", [ tuple_items | named_items ], "}" ;
+tuple_items        = expr, { ",", expr } ;
+named_items        = named_expr, { ",", named_expr } ;
+
+literal            = integer_literal | floating_literal | character_literal
+                   | string_literal | list_literal | vector_literal ;
+list_literal       = "[", [ expr, { ",", expr } ], "]" ;
+vector_literal     = "<", expr, { ",", expr }, ">" ;
+
+if_expr            = "if", expr, "then", expr, "else", expr ;
+let_expr           = "let", (local_binding | let_block), "in", expr ;
+let_block          = "{", local_binding, { ";", local_binding },
+                     [ ";" ], "}" ;
+local_binding      = [ "function" ], lower_name, [ parameters ],
+                     [ return_clause ],
+                     "=", expr ;
+
+match_expr         = "match", [ expr ], match_arm, { match_arm } ;
+match_arm          = "|", pattern, "->", expr ;
+pattern            = literal | lower_name | "_" | constructor_pattern
+                   | tuple_pattern | named_pattern ;
+constructor_pattern = upper_name, { "*", pattern } ;
+tuple_pattern      = "{", pattern, { ",", pattern }, "}" ;
+named_pattern      = upper_name, "{", named_pattern_field,
+                     { ",", named_pattern_field }, "}" ;
+named_pattern_field = lower_name, "=", pattern ;
+
+anonymous_function = "fn", parameters, [ return_clause ], "=",
+                     (expr | "match", match_arm, { match_arm }) ;
+lazy_expr          = "~", expr ;
+handle_expr        = "handle", expr, "with", expr ;
+unpack_expr        = "unpack", expr, "as", "(", lower_name, ",",
+                     lower_name, ")", "in", expr ;
+
+action_expr        = "action", action_block ;
+action_block       = "{", action_statement,
+                     { ";", action_statement }, [ ";" ], "}" ;
+action_statement   = lower_name, "<-", expr
+                   | lower_name, "=", expr
+                   | expr ;
+
+law_expr           = equality_proposition, [ "==>", law_expr ] ;
+equality_proposition = expr, [ "===", expr ] ;
+
+name               = lower_name | upper_name ;
+identifier         = lower_name | upper_name ;
+```
+
+Application and projection bind more tightly than prefix operators; prefix
+operators bind more tightly than infix operators; representation casts and
+annotations bind more loosely. Infix association and precedence come from the
+declared fixity table.
+
+The parser may retain transitional acceptance while an implementation phase is
+in progress, but such acceptance is an implementation gap, not an extension of
+this grammar. The formatter and all new source emit only canonical forms.
 
 ## 22. Quick Reference
 
 | Feature | Canonical syntax |
 |---------|------------------|
+| Module | `module Math.Matrix;` |
+| Selective import | `import Math.Algebra (Field, zero);` |
+| Hiding import | `import Backend.API hiding (unsafeCall);` |
+| Open module | `open Math.Algebra;` |
+| Export list | `export (Matrix, multiply);` |
+| Private declaration | `private value secret = ...;` |
+| Opaque type | `opaque type Token = Int;` |
 | Function | `function f(x:A) : B = body;` |
+| Implicit parameter | `function id[a:Type](x:a) : a = x;` |
 | Constraint | `requires Eq(a), Show(a)` |
 | Placement | `on compute` |
 | Module default | `default target compute;` |
 | Lambda | `fn(x:A) : B = body` |
 | Value | `value x : A = body;` |
 | Intrinsic value | `value x : A = intrinsic;` |
+| List literal | `[a, b, c]` |
+| Tuple value | `{a, b, c}` |
+| Structural record | `{name = "Ada", age = 36}` |
 | Sum type | `type T = A + B * value:Int;` |
 | Product type | `type P = x:Int * y:Int;` |
+| Named construction | `P { x = 1, y = 2 }` |
+| Record update | `p { x = 3 }` |
+| Projection | `p.x`, `triple.0` |
 | Pi | `(x:A) -> B(x)` |
 | Sigma | `(x:A) * B(x)` |
 | Universal | `forall (a:Type). T` |
 | Existential | `exists (a:Type). T` |
 | Unpack | `unpack e as (a,x) in body` |
+| Let | `let x = value in body` |
+| Sequential let | `let { x = 1; y = f(x) } in y` |
+| Conditional | `if c then a else b` |
+| Match | `match x \| A -> a \| B * y -> b` |
+| Annotation | `expression : Type` |
+| Fixity | `infixl 6 (+);` |
 | Structure | `structure S(a,b) = { ... };` |
 | Algebra | `algebra A(a) = { ... };` |
 | Morphism | `bridge M(a,b) = { ... };` |
 | Instance | `instance A(T) = { ... };` |
+| Named instance | `instance Format(Date) as iso8601 = { ... };` |
 | Law | `law name(args) = lhs === rhs;` |
 | Primitive | `primitive Int;` |
 | Repr | `repr A as R where { ... };` |
@@ -1395,10 +1635,12 @@ mode. The formatter and all new source emit only the canonical forms above.
 | Handler return | `return(value) = transformed` |
 | Handler finalizer | `finally() = cleanup` |
 | Qualified operation | `rowLabel.operation(args)` |
+| Action | `action main() : Eff { console:Console } Unit = { ... };` |
 | Action bind | `x <- operation();` |
 | Lazy expression | `~expr` |
 | Force | `force(lazyValue)` |
 | Target overlay | `target Profile { ... };` |
+| Foreign declaration | `extern function f(x:A) : B;` inside a target block |
 
 The standard library API is documented separately in
 [StandardLibrary.md](StandardLibrary.md).

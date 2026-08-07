@@ -277,4 +277,4 @@ Important errors include:
 7. Nested existential, GADT, class, and effect interactions.
 8. First-class evidence and `SomeTarget` packages.
 9. Erased versus retained witness layout.
-10. Bytecode/native differential tests and serialization/transfer boundaries.
+10. Cross-provider differential tests and serialization/transfer boundaries.

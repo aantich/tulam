@@ -293,7 +293,7 @@ model with:
 - .NET: emitted CLR class with fields, methods, inheritance, and metadata.
 - JavaScript/TypeScript: emitted class/prototype with generated type declarations.
 - C++/native: emitted or ABI-compatible class/object layout and virtual dispatch.
-- Bytecode VM: tagged object plus VM method dispatch table.
+- Portable provider: tagged object plus generated method dispatch table.
 
 These are provider strategies, not separate source semantics.
 
@@ -428,7 +428,7 @@ class identity.
 5. Safe downcasts and null mapping.
 6. Sealed-family pattern coverage.
 7. `implements` evidence and law/coherence checks.
-8. Bytecode dynamic dispatch and devirtualization equivalence.
+8. Portable-provider dynamic dispatch and devirtualization equivalence.
 9. Native class/object mapping and memory management.
 10. Foreign subclass/method/exception/callback boundaries.
 11. Target overlay refinement and cross-backend behavioral parity.

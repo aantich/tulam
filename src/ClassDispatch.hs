@@ -16,21 +16,23 @@ import CLM
 import ClassNames
 import Logs (SourceInfo(..))
 import Monomorphize (monomorphizeLambdas)
-import Pipeline (lambdaToCLMLambda)
 import State (ClassMeta(..), Environment(..), MonomorphLevel(..))
 import Surface
+import ElabCore (ElabLambda)
+import TypeCheck (toStageRLambda)
 
 -- | Backend-ready class functions. Implementations retain their lexical owner,
 -- while dispatchers select an implementation from the runtime class tag.
 data ClassDispatchPlan = ClassDispatchPlan
     { cdpFunctions  :: HashMap Name CLMLam
     , cdpSignatures :: HashMap Name Lambda
+    , cdpStageR     :: HashMap Name ElabLambda
     , cdpOwners     :: HashMap Name Name
     } deriving (Show, Eq)
 
 buildClassDispatchPlan :: Name -> Environment -> ClassDispatchPlan
 buildClassDispatchPlan targetName env =
-    ClassDispatchPlan allFunctions allSignatures implementationOwners
+    ClassDispatchPlan allFunctions allSignatures stageRImplementations implementationOwners
   where
     classes = sortOn (cmTag . snd) (Map.toList (classDecls env))
     entries =
@@ -81,27 +83,23 @@ buildClassDispatchPlan targetName env =
     sourceFunctions = Map.union implementationSource staticSource
     (resolvedFunctions, _) = monomorphizeLambdas False MonoFull targetName env
         sourceFunctions Map.empty
-    implementationPairs = Map.fromList
-        [ (fn, rewriteOwnedMethod env knownMethods owner
-                    (lambdaToCLMLambda env resolved))
-        | (_, _, method, owner, _) <- entries
-        , let fn = methodImplementationName owner method
-        , Just resolved <- [Map.lookup fn resolvedFunctions]
-        ]
-    staticPairs = Map.fromList
-        [ (fn, rewriteOwnedMethod env knownMethods owner
-                    (lambdaToCLMLambda env resolved))
-        | (fn, owner, _) <- staticEntries
-        , Just resolved <- [Map.lookup fn resolvedFunctions]
-        ]
     implementationSigs = Map.filterWithKey
         (\fn _ -> Map.member fn implementationSource) resolvedFunctions
     staticSigs = Map.filterWithKey
         (\fn _ -> Map.member fn staticSource) resolvedFunctions
 
-    knownMethods = Set.fromList methodNames
-    allFunctions = Map.unions [implementationPairs, dispatcherPairs, staticPairs]
+    allFunctions = dispatcherPairs
     allSignatures = Map.unions [implementationSigs, dispatcherSigs, staticSigs]
+    -- Class method bodies are nested declarations, so they are not members of
+    -- topLambdasR.  Close them over Stage-R here, once, instead of making each
+    -- backend fall back to Surface-to-core conversion.
+    stageRImplementations = Map.fromList
+        [ (functionName, stageRLambda)
+        | (functionName, signature) <- Map.toList
+            (Map.union implementationSigs staticSigs)
+        , Just (_, stageRLambda) <- [toStageRLambda env Map.empty
+            (functionName, signature)]
+        ]
     implementationOwners = Map.fromList
         ( [ (methodImplementationName owner method, owner)
           | (_, _, method, owner, _) <- entries

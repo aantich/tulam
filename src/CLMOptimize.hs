@@ -4,7 +4,10 @@
 -- Each pass is a named, individually-toggleable transformation on CLM expressions.
 -- Passes run after CLM conversion (Pass 4) and before interpretation/codegen.
 module CLMOptimize
-    ( runCLMOptPasses
+    ( optimizeCLMProgram
+    , optimizeCLMPass
+    , enabledCLMPasses
+    , CLMOptResult(..)
     , CLMOptPass(..)
     , allCLMPasses
     -- Utilities
@@ -16,20 +19,12 @@ module CLMOptimize
 
 import CLM
 import Surface (Name, Literal(..), ConsTag(..))
-import Logs hiding (mkLogPayload)
-import State
+import Logs (SourceInfo(..))
+import State (OptFlags(..))
 import Intrinsics (lookupIntrinsic, boolToCLM)
 
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
-import Control.Monad.Trans.State.Strict (get, put, modify)
-import Control.Monad (when)
-import Control.Monad.IO.Class (liftIO)
-import Data.List (intercalate)
-
-mkLogPayload :: SourceInfo -> String -> LogPayload
-mkLogPayload origin body = mkDiagnostic "TLC-MONO-0001" stageMonomorphization
-  SeverityError StaticDiagnostic origin "residual semantic dispatch" body
 
 --------------------------------------------------------------------------------
 -- Pass framework
@@ -39,8 +34,19 @@ mkLogPayload origin body = mkDiagnostic "TLC-MONO-0001" stageMonomorphization
 data CLMOptPass = CLMOptPass
     { passName  :: String                              -- e.g. "constant-fold"
     , passDescr :: String                              -- human description
-    , passRun   :: Environment -> CLMExpr -> CLMExpr   -- pure transformation
+    , passRun   :: Map.HashMap Name CLMLam -> CLMExpr -> CLMExpr
+      -- ^ Pure transformation.  The map is the current closed artifact, not
+      -- the mutable compiler environment.
     }
+
+-- | Result of one pure artifact-local optimization pass.
+data CLMOptResult = CLMOptResult
+    { optPassName :: String
+    , optPassDescription :: String
+    , optChangedFunctions :: Int
+    , optNodesBefore :: Int
+    , optNodesAfter :: Int
+    } deriving (Show, Eq)
 
 -- | Master registry of all available passes (in execution order)
 allCLMPasses :: [CLMOptPass]
@@ -52,55 +58,56 @@ allCLMPasses =
     , deadCodeElimPass
     ]
 
--- | Run all enabled CLM optimization passes over clmLambdas and clmInstances.
--- Snapshots raw CLM before optimization for comparison.
-runCLMOptPasses :: IntState ()
-runCLMOptPasses = do
-    st <- get
-    let env = currentEnvironment st
-    let flags = currentFlags st
-    let optFlags = optSettings flags
-    -- Snapshot raw CLM for :clm-raw comparison
-    let env1 = env { rawCLMLambdas = clmLambdas env, rawCLMInstances = clmInstances env }
-    if not (optimizeEnabled optFlags)
-        then put st { currentEnvironment = env1 }
-        else do
-            put st { currentEnvironment = env1 }
-            -- Run each enabled pass
-            mapM_ (\pass -> do
-                if isPassEnabled (passName pass) optFlags
-                    then runRegisteredPass (PassId ("clm." ++ passName pass))
-                           (applyPassToAll pass)
-                    else pure ()
-                ) allCLMPasses
-            emitOptimizationSummary
-    -- NOTE: residual CLMIAP diagnostics live in CompileDriver, not here.
-    -- Per-module runCLMOptPasses runs before per-target monomorphization, so
-    -- generic stdlib lambdas legitimately still carry CLMIAP at this stage.
+-- | Optimize exactly the closed program that will be handed to a backend.
+-- This API is deliberately pure so compiled artifacts cannot accidentally
+-- consume a different CLM snapshot from the one reported by optimization.
+optimizeCLMProgram :: OptFlags -> Map.HashMap Name CLMLam
+                   -> (Map.HashMap Name CLMLam, [CLMOptResult])
+optimizeCLMProgram flags initial
+    | not (optimizeEnabled flags) = (initial, [])
+    | otherwise = Prelude.foldl runOne (initial, []) (enabledCLMPasses flags)
+  where
+    runOne (program, reports) pass =
+        let (optimized, report) = optimizeCLMPass pass program
+        in (optimized, reports ++ [report])
 
--- | T1.4: report residual CLMIAP nodes per the configured policy. Called by
--- CompileDriver AFTER per-target monomorphization, where CLMIAP residuals are
--- actual bugs (native/bytecode backends have no runtime dispatch).
--- Under default flags (failOnResidualDispatch=True) this bumps tcErrorCount so
--- the pipeline halt picks it up.
-reportResidualCLMIAP :: [(Name, Int)] -> IntState ()
-reportResidualCLMIAP [] = pure ()
-reportResidualCLMIAP residual = do
-    st <- get
-    let flags = currentFlags st
-        total = sum (Prelude.map snd residual)
-        msg = mkLogPayload SourceInteractive
-             ("[mono] " ++ show total
-              ++ " unresolved implicit-param call(s) remain after monomorphization "
-              ++ "across " ++ show (Prelude.length residual) ++ " function(s): "
-              ++ Data.List.intercalate ", " [nm ++ "=" ++ show c | (nm, c) <- residual]
-              ++ ". Native/bytecode backends require full dispatch resolution. "
-              ++ "Disable with `:s residual-dispatch off`.\n")
-    if failOnResidualDispatch flags
-      then do
-          logError msg
-          modify (\s -> s { tcErrorCount = tcErrorCount s + 1 })
-      else logWarning msg
+enabledCLMPasses :: OptFlags -> [CLMOptPass]
+enabledCLMPasses flags
+  | not (optimizeEnabled flags) = []
+  | otherwise = Prelude.filter
+      (\pass -> isPassEnabled (passName pass) flags) allCLMPasses
+
+-- | Run one registered optimization strategy over one immutable function map.
+optimizeCLMPass :: CLMOptPass -> Map.HashMap Name CLMLam
+                -> (Map.HashMap Name CLMLam, CLMOptResult)
+optimizeCLMPass pass program =
+    let transform = passRun pass program
+        optimized = Map.map (applyToLam transform) program
+        beforeSize = totalMapSize program
+        afterSize = totalMapSize optimized
+        changed = changedCount program optimized
+    in (optimized, CLMOptResult
+      { optPassName = passName pass
+      , optPassDescription = passDescr pass
+      , optChangedFunctions = changed
+      , optNodesBefore = beforeSize
+      , optNodesAfter = afterSize
+      })
+  where
+    applyToLam transform (CLMLam variables expression) =
+      CLMLam variables (transform expression)
+    applyToLam transform (CLMLamCases variables expressions) =
+      CLMLamCases variables (Prelude.map transform expressions)
+
+    totalMapSize = sum . Prelude.map lamSize . Map.elems
+    lamSize (CLMLam _ expression) = clmSize expression
+    lamSize (CLMLamCases _ expressions) = sum (Prelude.map clmSize expressions)
+    changedCount before after = Prelude.length
+      [ name
+      | (name, old) <- Map.toList before
+      , Just new <- [Map.lookup name after]
+      , old /= new
+      ]
 
 -- | Check if a specific pass is enabled
 isPassEnabled :: String -> OptFlags -> Bool
@@ -111,72 +118,6 @@ isPassEnabled nm flags = case nm of
     "dead-code-elim"    -> optDeadCodeElim flags
     "inline-small"      -> optInlineSmall flags
     _                   -> True  -- unknown passes enabled by default
-
--- | Apply a pure pass to all CLM lambdas and instances
-applyPassToAll :: CLMOptPass -> IntState ()
-applyPassToAll pass = do
-    st <- get
-    let env = currentEnvironment st
-    let f = passRun pass env
-    let beforeLams = clmLambdas env
-    let beforeInsts = clmInstances env
-    let afterLams = Map.map (applyToLam f) beforeLams
-    let afterInsts = Map.map (applyToLam f) beforeInsts
-    let env' = env
-            { clmLambdas = afterLams
-            , clmInstances = afterInsts
-            }
-    put st { currentEnvironment = env' }
-    let beforeSize = totalMapSize beforeLams + totalMapSize beforeInsts
-        afterSize = totalMapSize afterLams + totalMapSize afterInsts
-        changed = changedCount beforeLams afterLams + changedCount beforeInsts afterInsts
-        remarks = remarkLevel (currentFlags st)
-        applied = changed > 0 && remarks `elem` [RemarksOptimization, RemarksAll]
-        missed = changed == 0 && remarks `elem` [RemarksMissed, RemarksAll]
-    if applied
-      then emitDiagnosticNow $ (mkDiagnostic "TLC-OPT-0001" stageOptimization
-             SeverityRemark OptimizationDiagnostic SourceInteractive
-             (passName pass ++ " applied")
-             (show changed ++ " function(s) changed; CLM nodes "
-               ++ show beforeSize ++ " -> " ++ show afterSize))
-             { diagnosticNotes = [passDescr pass] }
-      else if missed
-        then emitDiagnosticNow $ (mkDiagnostic "TLC-OPT-0002" stageOptimization
-               SeverityRemark OptimizationDiagnostic SourceInteractive
-               (passName pass ++ " made no changes")
-               "No eligible expression was found in this module.")
-               { diagnosticHelp = [passDescr pass] }
-        else pure ()
-  where
-    applyToLam :: (CLMExpr -> CLMExpr) -> CLMLam -> CLMLam
-    applyToLam f (CLMLam vars body) = CLMLam vars (f body)
-    applyToLam f (CLMLamCases vars bodies) = CLMLamCases vars (Prelude.map f bodies)
-
-    totalMapSize = sum . Prelude.map lamSize . Map.elems
-    lamSize (CLMLam _ body) = clmSize body
-    lamSize (CLMLamCases _ bodies) = sum (Prelude.map clmSize bodies)
-    changedCount before after = Prelude.length
-      [ name | (name, old) <- Map.toList before
-             , Just new <- [Map.lookup name after]
-             , show old /= show new ]
-
-emitOptimizationSummary :: IntState ()
-emitOptimizationSummary = do
-  st <- get
-  let flags = currentFlags st
-      env = currentEnvironment st
-      functions = Map.size (clmLambdas env) + Map.size (clmInstances env)
-      nodes = sum (Prelude.map lamSize (Map.elems (clmLambdas env)))
-            + sum (Prelude.map lamSize (Map.elems (clmInstances env)))
-  when (remarkLevel flags `elem` [RemarksSummary, RemarksAll]) $
-    emitDiagnosticNow $ mkDiagnostic "TLC-OPT-0003" stageOptimization SeverityRemark
-      OptimizationDiagnostic SourceInteractive "optimization summary"
-      (show functions ++ " function(s), " ++ show nodes ++ " CLM node(s), "
-        ++ show (Prelude.length (Prelude.filter (\p -> isPassEnabled (passName p) (optSettings flags)) allCLMPasses))
-        ++ " pass(es) enabled")
-  where
-    lamSize (CLMLam _ body) = clmSize body
-    lamSize (CLMLamCases _ bodies) = sum (Prelude.map clmSize bodies)
 
 --------------------------------------------------------------------------------
 -- Utility functions
@@ -550,10 +491,9 @@ deadCodeElim = go
         -- Remove CLMEMPTY from case results (generated by known-constructor)
         _ -> descendCLM go expr
 
-    -- A case is dead if it's CLMEMPTY (resolved-away by known-constructor)
-    -- or if it's a CLMERR
+    -- CLMEMPTY is the internal marker emitted for a statically failed pattern.
+    -- CLMERR is observable failure and must never be discarded as dead code.
     isDeadCase CLMEMPTY     = True
-    isDeadCase (CLMERR _ _) = True
     isDeadCase _            = False
 
 --------------------------------------------------------------------------------
@@ -570,16 +510,58 @@ inlineSmallPass = CLMOptPass
 -- | Inline small non-recursive CLMLam functions at CLMAPP call sites.
 -- Only inlines direct calls (CLMAPP), never implicit-param dispatch (CLMIAP).
 -- Size threshold: 15 AST nodes. Skips recursive functions.
-inlineSmall :: Environment -> CLMExpr -> CLMExpr
-inlineSmall env = go
+inlineSmall :: Map.HashMap Name CLMLam -> CLMExpr -> CLMExpr
+inlineSmall lamMap = go
   where
-    lamMap = clmLambdas env
     go expr = case expr of
         CLMAPP (CLMID f) args ->
             case Map.lookup f lamMap of
                 Just lam@(CLMLam vars body)
                     | clmSize body < 15
                     , not (Set.member f (freeVarsCLM body))  -- non-recursive
-                    -> go (applyCLMLam lam (Prelude.map go args))  -- inline + recurse
+                    , let optimizedArgs = Prelude.map go args
+                    , Prelude.all isSafeInlineArgument optimizedArgs
+                    , not (containsNestedLambda body)
+                    -> go (applyCLMLam lam optimizedArgs)
                 _ -> descendCLM go expr
         _ -> descendCLM go expr
+
+    -- Native CLM is strict.  Substituting an arbitrary expression could
+    -- duplicate or erase effects that a call would evaluate exactly once.
+    -- Variables and scalar constants are already evaluated, so substitution
+    -- preserves call-by-value ordering and failure behavior.
+    isSafeInlineArgument argument = case argument of
+      CLMID _ -> True
+      CLMLIT _ -> True
+      CLMEMPTY -> True
+      CLMU _ -> True
+      _ -> False
+
+    -- The legacy CLM substitution uses textual binder names.  Until binders
+    -- are encoded by stable IDs at this layer, do not inline through a nested
+    -- binder where capture would be possible.
+    containsNestedLambda expression = case expression of
+      CLMLAM _ -> True
+      CLMBIND _ value -> containsNestedLambda value
+      CLMAPP callee arguments -> anyNested (callee : arguments)
+      CLMIAP callee arguments -> anyNested (callee : arguments)
+      CLMPAP callee arguments -> anyNested (callee : arguments)
+      CLMCON _ fields -> anyNested fields
+      CLMTUPLE fields -> anyNested (Prelude.map snd fields)
+      CLMFieldAccess _ value -> containsNestedLambda value
+      CLMCASE checks value -> Prelude.any checkNested checks || containsNestedLambda value
+      CLMPROG values -> anyNested values
+      CLMTYPED value valueType -> anyNested [value, valueType]
+      CLMARRAY values -> anyNested values
+      CLMMCALL receiver _ arguments -> anyNested (receiver : arguments)
+      CLMSCALL receiver _ arguments -> anyNested (receiver : arguments)
+      CLMNEW _ arguments -> anyNested arguments
+      CLMEFFECT _ arguments -> anyNested arguments
+      CLMREQUEST _ _ _ -> True
+      CLMRESUME value -> containsNestedLambda value
+      CLMHANDLE _ _ -> True
+      CLMENSURE value finalizer -> anyNested [value, finalizer]
+      _ -> False
+    anyNested = Prelude.any containsNestedLambda
+    checkNested (CLMCheckTag _ value) = containsNestedLambda value
+    checkNested (CLMCheckLit _ value) = containsNestedLambda value

@@ -5,7 +5,7 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           tulam
-version:        0.9.25
+version:        0.9.26
 description:    Please see the README on GitHub at <https://github.com/githubuser/fool#readme>
 homepage:       https://github.com/githubuser/fool#readme
 bug-reports:    https://github.com/githubuser/fool/issues
@@ -25,18 +25,12 @@ source-repository head
 
 library
   exposed-modules:
-      Backends.Bytecode.Builtins
-      Backends.Bytecode.Compile
-      Backends.Bytecode.Debug
-      Backends.Bytecode.Instruction
-      Backends.Bytecode.Module
-      Backends.Bytecode.Runner
-      Backends.Bytecode.Value
-      Backends.Bytecode.VM
       Backends.LLVM.CLMToLIR
       Backends.LLVM.LIR
       Backends.LLVM.LIRToLLVM
+      Backends.LLVM.NativeArtifact
       Backends.LLVM.NativeCompile
+      Backends.LLVM.NativeProvider
       CaseOptimization
       ClassDispatch
       ClassNames
@@ -44,6 +38,8 @@ library
       CLMOptimize
       CompileDriver
       Compiler.Diagnostic
+      Compiler.RuntimeCore
+      Compiler.RuntimePipeline
       Compiler.Source
       Compiler.Stage
       EffectCore
@@ -169,46 +165,12 @@ executable tulam
     , vector
   default-language: Haskell2010
 
-executable tulam-bench
-  main-is: Main.hs
-  other-modules:
-      Paths_tulam
-  hs-source-dirs:
-      tools/tulam-bench
-  ghc-options: -Wcompat -Widentities -Wincomplete-record-updates -Wincomplete-uni-patterns -Wmissing-home-modules -Wpartial-fields -Wredundant-constraints -threaded -rtsopts -with-rtsopts=-N
-  build-depends:
-      aeson
-    , base >=4.7 && <5
-    , binary
-    , bytestring
-    , containers
-    , cryptonite
-    , deepseq
-    , directory
-    , filepath
-    , hashable
-    , hashtables
-    , haskeline
-    , ilist
-    , indexed-traversable
-    , mtl
-    , parsec
-    , pretty-simple
-    , process
-    , text
-    , time
-    , transformers
-    , tulam
-    , unordered-containers
-    , vector
-  default-language: Haskell2010
-
 test-suite tulam-test
   type: exitcode-stdio-1.0
   main-is: Spec.hs
   other-modules:
-      BytecodeSpec
       LLVMSpec
+      PipelineArchitectureSpec
       Paths_tulam
   hs-source-dirs:
       test

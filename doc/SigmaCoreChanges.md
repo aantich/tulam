@@ -249,24 +249,14 @@ Required call/elaboration information includes:
 - target/transfer boundaries for existential packages.
 
 Reachable Sigma operations cannot remain an opaque Surface fallback. Stage-R is
-structurally closed and validates every executable body. The current direct-call
-path uses a checked Stage-R-to-Surface-shaped compatibility adapter because CLM
-still consumes the established input shape; it preserves the full typed argument
-telescope so Surface-to-CLM performs physical erasure exactly once. Direct
-Stage-R-to-CLM lowering is architectural cleanup owned by the implementation
-plan, not missing Sigma semantics.
+structurally closed and validates every executable body. The sole lowering path
+consumes Stage-R directly and produces an artifact-local `RuntimeCoreProgram`;
+the typed argument telescope determines physical erasure exactly once. No
+Surface compatibility adapter is permitted.
 
 ## 16. Backend Lowering
 
-### 16.1 Bytecode
-
-- flat retained-field allocation;
-- projection by runtime index;
-- witness/evidence field access where retained;
-- debug metadata mapping source fields to runtime indices;
-- verifier checks constructor/telescope arity.
-
-### 16.2 LLVM/native
+### 16.1 LLVM/native
 
 - target layout from one semantic telescope map;
 - unboxed/packed fields only after representation selection;
@@ -274,7 +264,7 @@ plan, not missing Sigma semantics.
 - stable ABI metadata for exported existential interfaces;
 - reference counting/tracing covers retained evidence and values.
 
-### 16.3 Future managed/source backends
+### 16.2 Future managed/source backends
 
 Existentials can lower to generic interfaces, erased boxed payloads, or generated
 wrapper classes. The backend must preserve hiding and cannot expose a target

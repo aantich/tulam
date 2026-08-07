@@ -10,7 +10,7 @@ cross-project phase ordering is owned by `../ImplementationPlan.md`.
 2. [Design Philosophy](#2-design-philosophy)
 3. [Comparison with Existing Approaches](#3-comparison-with-existing-approaches)
 4. [Evaluation Strategy: Strict with Clairvoyant Laziness](#4-evaluation-strategy-strict-with-clairvoyant-laziness)
-5. [Compilation Pipeline: CLM to LLVM](#5-compilation-pipeline-clm-to-llvm)
+5. [Compilation Pipeline: RuntimeCore to LLVM](#5-compilation-pipeline-runtimecore-to-llvm)
 6. [Memory Representation](#6-memory-representation)
 7. [Closure Representation & Defunctionalization](#7-closure-representation--defunctionalization)
 8. [Memory Management: Perceus Reference Counting](#8-memory-management-perceus-reference-counting)
@@ -38,7 +38,7 @@ This document describes the design for tulam's LLVM native code backend, targeti
 |----------|--------|-----------|
 | **Default evaluation** | Strict (CBV) | Zero thunk overhead for math; predictable performance |
 | **Memory management** | Perceus RC with reuse | No GC pauses; constructor recycling; simple runtime |
-| **Polymorphism compilation** | Monomorphization + witness tables | Direct calls for known types; fallback for generics |
+| **Polymorphism compilation** | Monomorphization + explicit witness tables | Direct calls for known types; typed evidence for retained generics |
 | **Closure strategy** | Defunctionalization + flat closures | No indirect calls; cache-friendly; LLVM-optimizable |
 | **Value representation** | Three-tier (unboxed / tagged-pointer / heap) | Zero allocation for primitives; compact polymorphic repr |
 | **Laziness** | Explicit `Lazy(a)` / `~expr`, optimized by demand analysis | No hidden thunk overhead in strict code |
@@ -63,7 +63,8 @@ This document describes the design for tulam's LLVM native code backend, targeti
 tulam has three properties that make it fundamentally different from GHC/Haskell for codegen purposes:
 
 **1. Strict by Default**
-The CLM evaluator (`evalCLM` in Interpreter.hs) evaluates all function arguments before application. There are no thunks, no lazy indirections, no blackholing. This means:
+Tulam's checked runtime semantics are strict by default. Closed RuntimeCore
+therefore has no implicit thunks, lazy indirections, or blackholing. This means:
 - Every function call is a simple call (no `eval`/`enter` dance like GHC's STG)
 - Stack allocation is straightforward (no thunk-to-value updates)
 - LLVM's optimization passes work at full effectiveness (no hidden side effects)
@@ -75,7 +76,10 @@ Every constructor carries an integer discriminant: `ConsTag Name !Int`. Pattern 
 - Known-size discriminants for branch prediction
 
 **3. Type Dispatch Resolved at Compile Time**
-Type-dependent functions are erased to `CLMEMPTY` during CLM conversion (Pass 4). `CLMIAP` calls can be monomorphized to `CLMAPP` direct calls when types are known. This means:
+Stage-R relevance erases compile-time-only binders while constructing
+RuntimeCore. Semantic dispatch is resolved to direct calls or explicit typed
+evidence before the first RuntimeCore verification; residual `CLMIAP` is an
+artifact error. This means:
 - No runtime type-class dictionary lookup for monomorphized code
 - Witness tables only at genuinely polymorphic boundaries
 - Full inlining of algebra methods into hot loops
@@ -252,34 +256,57 @@ For strict code, **LLVM's own CSE (Common Subexpression Elimination)** handles v
 
 ---
 
-## 5. Compilation Pipeline: CLM to LLVM
+## 5. Compilation Pipeline: RuntimeCore to LLVM
 
 ### 5.1 Full Pipeline
 
 ```
 Source (.tl)
-  → Lexer/Parser          (existing)
-  → Surface AST           (existing)
-  → Pass 0-0.5: Desugar   (existing)
-  → Pass 1-1.5: Env Build (existing)
-  → Pass 2-2.3: Case Opt  (existing)
-  → Pass 3-3.1: TypeCheck (existing)
-  → Pass 4: CLM Convert   (existing)
-  → Pass 4.5: CLM Opt     (existing: eta, inline, fold, known-ctor, DCE)
+  → Lexer/Parser + Surface AST
+  → Desugar + environment construction
+  → Case optimization + positivity/termination/coverage
+  → Strict bidirectional type/effect checking
+  → Closed typed Stage-R
+  → Native artifact plan
+  │   ├── Select entry/class/runtime roots
+  │   ├── Reachability + typed evidence/specialization
+  │   ├── Select exact native overlays/providers
+  │   └── Reject unresolved Stage-R/evidence/dispatch
+  → Stage-R → artifact-local runtime core
+  → Shared effect lowering
+  → Runtime-core verification
+  → Shared runtime-core optimization
+  │   └── eta, safe small-inline, constant fold, known-constructor, DCE
+  → Runtime-core verification
+  → Native provider: runtime core → LIR
+  → LLVM IR emission
+  → clang++ -O3 -flto -march=native + runtime link
+  → Native executable
+```
+
+Every implemented pass above is registered in `Compiler.Stage` and production
+execution goes through `runRegisteredPass`. The optimizer is a pure transform
+over the closed artifact function map. Native lowering cannot read Surface or
+mutable compiler environment state, fabricate missing signatures, or fall back
+to hard-coded intrinsic semantics.
+
+The following lower-level optimizations remain the intended extension sequence;
+they are not part of the current acceptance claim:
+
+```
   │
-  │  ══════════════════════ NEW PASSES ══════════════════════
+  │  ═══════════════════ PLANNED NATIVE PASSES ═══════════════════
   │
   → Pass 6: Demand Analysis
   │   ├── Compute per-parameter demands (Strict/Absent/Lazy)
   │   ├── Compute product demands (per-field for constructors)
   │   └── Annotate CLM expressions with demand info
   │
-  → Pass 7: Monomorphization
-  │   ├── Collect all CLMIAP call sites with known types
-  │   ├── Generate specialized function variants
-  │   ├── Replace CLMIAP → CLMAPP to specialized variant
+  → Pass 7: Additional Whole-Program Specialization
+  │   ├── Consume typed specialization keys preserved from Stage-R
+  │   ├── Generate shape/representation-specialized variants
   │   ├── Deduplicate identical specializations
-  │   └── Keep polymorphic originals only if needed
+  │   └── Keep generic workers only where the native ABI requires them
   │
   → Pass 8: Defunctionalization
   │   ├── Assign unique tags to each lambda/closure
@@ -315,14 +342,14 @@ Source (.tl)
       └── Module assembly → .ll / .bc output
 ```
 
-### 5.2 New Intermediate Representation: LIR (Low-level IR)
+### 5.2 LIR (Low-level IR)
 
-Between CLM and LLVM IR, we introduce **LIR** — a flat, first-order representation where:
-- All closures are defunctionalized or closure-converted
-- All polymorphism is monomorphized or uses witness tables
-- All pattern matching is compiled to decision trees
-- All RC operations are explicit
-- All values have known representations (unboxed/tagged/heap)
+LIR is the implemented native low-level boundary between runtime core and LLVM
+IR. It already carries explicit value types, control flow, calls, allocation,
+field access, and target operations. The planned passes above progressively make
+all closure conversion, representation choice, decision trees, and ownership
+operations explicit in LIR; those stronger properties must not be assumed of
+every current LIR program yet.
 
 ```haskell
 -- Proposed LIR types (src/LIR.hs)
@@ -773,20 +800,21 @@ function length(xs) =      // xs: borrowed (no dup/drop)
 
 Monomorphization specializes polymorphic functions to concrete types, eliminating all dispatch overhead. This is the **single biggest performance win** for tulam.
 
-**tulam-specific advantage**: `CLMIAP` (implicit-param application) explicitly marks dispatch points. Every `CLMIAP` is a monomorphization candidate.
+**tulam-specific advantage**: Stage-R preserves semantic/evidence calls as
+typed nodes, so specialization consumes the checker result instead of guessing
+dispatch from executable CLM. A residual `CLMIAP` is invalid at the first
+RuntimeCore verification boundary.
 
 ### 9.2 Algorithm
 
 ```
-Input: clmLambdas, clmInstances, call graph
-Output: specialized clmLambdas with CLMIAP → CLMAPP rewrites
+Input: closed Stage-R declarations, typed evidence obligations, target plan
+Output: specialized Stage-R declarations with direct or explicit evidence calls
 
 Phase 1: Collect specialization targets
-    For each CLMIAP in all function bodies:
-        Determine concrete type(s) from:
-          a. Literal arguments (CLMLIT → type is known)
-          b. Constructor arguments (CLMCON → type from ConsTag)
-          c. Caller context (return type annotation, CLMTYPED hint)
+    For each typed semantic/evidence call in Stage-R:
+        Determine concrete type(s) from the typed Stage-R arguments,
+        constructor identities, expected result, and explicit evidence.
         If all type params known → mark for specialization
 
 Phase 2: Generate specialized variants
@@ -798,7 +826,8 @@ Phase 2: Generate specialized variants
             Inline the instance body (no dispatch needed)
 
 Phase 3: Rewrite call sites
-    Replace CLMIAP(funcName, args) → CLMAPP(funcName$Types, args)
+    Replace the semantic call with a direct specialized call before RuntimeCore
+    construction.
 
 Phase 4: Deduplication
     If two specializations produce identical code (common for
@@ -830,10 +859,11 @@ function allEq$Int(xs:List(Int)) : Bool = match
     //                        ^^^^^^^^^^^^^^ direct intrinsic call!
     | Cons(h, Nil) -> True;
 
-// The CLMIAP for (==) is now a CLMAPP to int_eq — zero dispatch overhead.
+// The Stage-R evidence call for (==) becomes a direct RuntimeCore call to
+// int_eq — zero dispatch overhead.
 ```
 
-### 9.4 Witness Tables (Polymorphic Fallback)
+### 9.4 Explicit Witness Tables for Retained Polymorphism
 
 For genuinely polymorphic code (library exports, existentials), use Swift-style witness tables:
 
@@ -1048,21 +1078,20 @@ switch i32 %tag, label %unreachable [
 
 ### 12.1 Three Compilation Strategies
 
-Algebra method calls (`CLMIAP`) compile differently based on type knowledge:
+Stage-R semantic calls are resolved before RuntimeCore construction:
 
 | Type Knowledge | Strategy | Runtime Cost |
 |---------------|----------|-------------|
-| **Fully known** (after monomorphization) | Direct call to instance method | Zero (same as `CLMAPP`) |
-| **Partially known** (one of N possible types) | Switch on type tag | O(1) switch |
-| **Unknown** (polymorphic boundary) | Witness table indirect call | 1 indirect call |
+| **Fully known** (after monomorphization) | Direct RuntimeCore call to instance method | Zero |
+| **Partially known** (one of N possible types) | Explicit Stage-R evidence selects a generated switch | O(1) switch |
+| **Unknown** (polymorphic boundary) | Explicit witness-table call | 1 indirect call |
 
 ### 12.2 Fully Monomorphized (Most Common Case)
 
 ```
 // tulam: x + y  where x, y : Int
-// CLM: CLMIAP (CLMID "+") [CLMID "x", CLMID "y"]
-
-// After monomorphization:
+// Stage-R: typed semantic call "+" with Int evidence
+// RuntimeCore after monomorphization:
 // CLMAPP (CLMID "+$Int") [CLMID "x", CLMID "y"]
 
 // LLVM IR:
@@ -1396,20 +1425,19 @@ data CLMExpr
 | `CLMAPP func args` | `LIRCall funcName args retType` | Direct call (function known) |
 | `CLMPAP func args` | Closure with partial args | Or inline if arity known |
 | `CLMCON tag fields` | `LIRAlloc structType fields` or unboxed | Tier 1/2/3 based on type |
-| `CLMIAP func args` | **After mono**: `LIRCall specialized args` | Key dispatch resolution point |
-| `CLMIAP func args` | **Polymorphic**: `LIRIndirectCall witness.method args` | Witness table fallback |
+| `CLMIAP func args` | Rejected | RuntimeCore verification forbids residual semantic dispatch |
 | `CLMFieldAccess (_, idx) expr` | `LIRLoad expr idx fieldType` | Direct offset load |
 | `CLMCASE checks body` | `LIRSwitch` or `LIRBranch` | Decision tree |
 | `CLMPROG exprs` | `LIRSeq exprs` | Sequential evaluation |
 | `CLMTYPED inner hint` | Same as inner (hint used during mono) | Type hint consumed by Pass 7 |
-| `CLMPRIMCALL` | N/A (replaced during CLM conversion) | Never reaches codegen |
+| `CLMPRIMCALL` | Rejected | Intrinsics are resolved while constructing RuntimeCore |
 | `CLMLIT (LInt n)` | `LIRLit (LIRLitInt n)` | Immediate value |
 | `CLMLIT (LFloat f)` | `LIRLit (LIRLitFloat f)` | Immediate value |
 | `CLMLIT (LString s)` | Global string constant | Statically allocated |
 | `CLMU level` | Erase | Type-level only |
 | `CLMARRAY elems` | Array allocation + initialization | Heap object |
-| `CLMREF _` | N/A (interpreter-only) | Reimplement for native |
-| `CLMMUTARRAY _` | N/A (interpreter-only) | Reimplement for native |
+| `CLMREF _` | Rejected | Opaque process-local handle; never valid in an artifact |
+| `CLMMUTARRAY _` | Rejected | Opaque process-local handle; never valid in an artifact |
 | `CLMMCALL obj meth args` | Vtable dispatch or switch | Based on sealed/final |
 | `CLMSCALL obj meth args` | Direct call to parent method | Always known |
 | `CLMNEW cls args` | Allocation + field init | Tier 2/3 |
@@ -1616,20 +1644,21 @@ cross-project order are defined in `../ImplementationPlan.md`.
 
 ### Phase A: Basic LLVM IR Emission (Foundation)
 
-**Goal**: Compile a subset of CLM to working LLVM IR with a simple runtime.
+**Goal**: Compile a verified RuntimeCore subset to working LLVM IR with a simple runtime.
 
 | Task | Description | Complexity |
 |------|-------------|-----------|
 | A.1 | Create `src/LIR.hs` with LIR types | Low |
 | A.2 | Create `src/LIRToLLVM.hs` — emit LLVM IR text from LIR | Medium |
 | A.3 | Create `src/LLVMRuntime.hs` — minimal runtime (alloc, error) | Medium |
-| A.4 | Create `src/CLMToLIR.hs` — direct CLM→LIR lowering (boxed, no optimizations) | High |
+| A.4 | Create `src/Backends/LLVM/CLMToLIR.hs` — verified RuntimeCore→LIR lowering (boxed, no native-only optimizations) | High |
 | A.5 | Compile & link with LLVM toolchain (`llc` + `clang`) | Medium |
 | A.6 | Test: fibonacci, factorial, basic pattern matching | Low |
 
 **Supported in Phase A**: `CLMLIT`, `CLMAPP`, `CLMCON`, `CLMCASE`, `CLMLAM` (simple), `CLMFieldAccess`, `CLMPROG`, `CLMERR`.
 
-**Not supported in Phase A**: `CLMIAP` (use interpreter fallback), `CLMHANDLE`, `CLMTYPED`, classes.
+**Not supported in Phase A**: residual `CLMIAP` or `CLMHANDLE` (rejected at
+RuntimeCore verification), `CLMTYPED`, classes.
 
 **Memory management in Phase A**: Boehm GC (conservative, drop-in) as stopgap.
 
@@ -1646,17 +1675,18 @@ cross-project order are defined in `../ImplementationPlan.md`.
 | B.5 | Map floating-point intrinsics to LLVM math intrinsics | Low |
 | B.6 | Benchmark: numeric code should be within 2x of C | — |
 
-### Phase C: Monomorphization
+### Phase C: Stage-R specialization and RuntimeCore closure
 
-**Goal**: Eliminate `CLMIAP` dispatch for known types.
+**Goal**: Resolve semantic/evidence calls in typed Stage-R and construct closed
+RuntimeCore without residual dispatch.
 
 | Task | Description | Complexity |
 |------|-------------|-----------|
-| C.1 | Create `src/Monomorphize.hs` — collect CLMIAP call sites | High |
-| C.2 | Generate specialized function clones | High |
-| C.3 | Replace CLMIAP → CLMAPP at known sites | Medium |
-| C.4 | Deduplication of identical specializations | Medium |
-| C.5 | Generate witness tables for remaining polymorphic code | High |
+| C.1 | Collect typed Stage-R semantic/evidence call sites | High |
+| C.2 | Generate specialized Stage-R function clones | High |
+| C.3 | Replace resolved semantic calls with direct calls before RuntimeCore | Medium |
+| C.4 | Deduplicate identical specializations | Medium |
+| C.5 | Generate explicit witness calls for remaining polymorphic code | High |
 | C.6 | Benchmark: algebra method calls should be zero-overhead | — |
 
 ### Phase D: Worker/Wrapper + Unboxing

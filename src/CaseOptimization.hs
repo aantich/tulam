@@ -44,9 +44,24 @@ caseOptimizationPass = do
     -- also optimize instance lambdas
     let instLambdas = instanceLambdas env
     instLambdas' <- traverseWithKey f instLambdas
-    put s{currentEnvironment = env {topLambdas = lambdas', instanceLambdas = instLambdas'} }
+    -- Target overlays are source declarations too. They must cross the same
+    -- pattern-expansion boundary before Stage-R construction; otherwise a
+    -- target method containing `match` loses its checks when compiled.
+    targetLambdas' <- traverse (traverseWithKey f) (targetInstances env)
+    effectHandlers' <- traverse optimizeHandler (effectHandlers env)
+    targetHandlers' <- traverse (traverse optimizeTargetHandler)
+      (targetHandlers env)
+    put s{currentEnvironment = env
+      { topLambdas = lambdas'
+      , instanceLambdas = instLambdas'
+      , targetInstances = targetLambdas'
+      , effectHandlers = effectHandlers'
+      , targetHandlers = targetHandlers'
+      } }
     verboseLog $ "  Pass 2: optimized " ++ show (Map.size lambdas') ++ " lambdas, "
-        ++ show (Map.size instLambdas') ++ " instances"
+        ++ show (Map.size instLambdas') ++ " instances, "
+        ++ show (sum (Prelude.map Map.size (Map.elems targetLambdas')))
+        ++ " target overlays"
     where f k lam@(Lambda nm args (PatternMatches exs) tp _ _) = do
                 exs' <- mapM (expandCase lam) exs
                 exs'' <- mapM expandNestedPM exs'
@@ -54,6 +69,14 @@ caseOptimizationPass = do
           f k lam = do
                 body' <- expandNestedPM (body lam)
                 return lam {body = body'}
+          optimizeMember (Function lam) = Function <$> f (lamName lam) lam
+          optimizeMember expression = expandNestedPM expression
+          optimizeHandler handler = do
+            members' <- mapM optimizeMember (handlerMembers handler)
+            pure handler { handlerMembers = members' }
+          optimizeTargetHandler (effectName, parameters, members) = do
+            members' <- mapM optimizeMember members
+            pure (effectName, parameters, members')
 
 -- | Traverse an expression looking for nested Function nodes with PatternMatches
 -- bodies, and expand their CaseOf nodes. This handles the inline match pattern:

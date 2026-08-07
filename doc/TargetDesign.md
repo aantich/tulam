@@ -13,7 +13,11 @@ Those are providers of one abstraction, not separate language features.
 
 Surface syntax in this document is normative and is duplicated in
 [LanguageReference.md](LanguageReference.md). The semantic foundation is
-[LanguageDesign.md](LanguageDesign.md).
+[LanguageDesign.md](LanguageDesign.md). Every compiled target is a provider
+after the canonical verified RuntimeCore boundary defined by
+[CodegenDesign.md](CodegenDesign.md). Placement and target selection never
+authorize a second frontend, Surface-to-provider lowering path, mutable global
+core cache, or provider-private copy of a shared optimization.
 
 ## 2. Goals
 

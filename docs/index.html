@@ -26,6 +26,7 @@
   <div class="inner">
     <a href="#" class="logo"><span>(</span>tulam<span>)</span></a>
     <div class="links">
+      <a href="language-reference.html">Docs</a>
       <a href="#features">Design</a>
       <a href="#examples">Language</a>
       <a href="#benchmarks">Performance</a>
@@ -44,7 +45,7 @@
   <p class="tagline">One high-level language for mathematics, applications, objects, and heterogeneous execution.</p>
   <p class="tagline-sub">Proper Pi and Sigma types, algebraic evidence, first-class classes, deep effects, explicit call-by-need, and target-aware optimization without call-site ceremony.</p>
   <div class="cta">
-    <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md" class="btn btn-primary">Language Reference</a>
+    <a href="language-reference.html" class="btn btn-primary">Read the Language Reference</a>
     <a href="downloads/tulam.tmLanguage.json" class="btn btn-secondary" download="tulam.tmLanguage.json">Download Syntax Highlighter</a>
     <a href="#getting-started" class="btn btn-secondary">Build tulam</a>
   </div>
@@ -303,8 +304,9 @@
         <h3>Compiler Strategy</h3>
         <ul class="status-list">
           <li class="done">Strict evaluation by default</li>
-          <li class="done">Bytecode and LLVM pipelines exist</li>
-          <li class="done">Closed typed Stage-R</li>
+          <li class="done">One canonical multi-target pipeline</li>
+          <li class="done">Closed typed Stage-R and RuntimeCore</li>
+          <li class="done">LLVM native provider</li>
           <li class="wip">Production ownership and reuse</li>
         </ul>
       </div>
@@ -375,7 +377,7 @@
 <section id="getting-started">
   <div class="inner">
     <h2 class="section-title">Get Started</h2>
-    <p class="section-sub">Build with Haskell Stack, then use a typed Tulam project, a single source file, or the REPL.</p>
+    <p class="section-sub">Build with Haskell Stack, then check, build, or run a typed Tulam project or single source file through LLVM native.</p>
 
     <div class="code-block" style="max-width: 760px;">
       <div class="bar">
@@ -387,7 +389,7 @@ $ git clone https://github.com/aantich/tulam.git
 $ cd tulam
 $ stack build
 
-<span class="cm"># Start the REPL</span>
+<span class="cm"># Open the front-end inspection shell (interactive execution is being rebuilt)</span>
 $ stack exec tulam
 
 <span class="cm"># In a directory containing tulam.project.tl</span>
@@ -422,7 +424,7 @@ $ stack exec tulam -- build example.tl --backend native --entry main --fp-contra
   <p style="margin-top: 0.5rem;">
     <a href="https://github.com/aantich/tulam">GitHub</a>
     &nbsp;&middot;&nbsp;
-    <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md">Language Reference</a>
+    <a href="language-reference.html">Language Reference</a>
     &nbsp;&middot;&nbsp;
     <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageDesign.md">Language Design</a>
     &nbsp;&middot;&nbsp;

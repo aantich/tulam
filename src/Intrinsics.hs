@@ -412,7 +412,7 @@ arrayEntries =
         | s >= 0 && e >= s && e <= length xs = Just $ CLMARRAY (take (e - s) (drop s xs))
         | otherwise = Just $ CLMERR "Array slice out of bounds" SourceInteractive
     arraySlice _ = Nothing
-    arrayGenerate _ = Nothing  -- requires closure evaluation, handled in interpreter
+    arrayGenerate _ = Nothing  -- requires closure execution, not compile-time folding
     arraySet [CLMARRAY xs, CLMLIT (LInt i), val]
         | i >= 0 && i < length xs = Just $ CLMARRAY (take i xs ++ [val] ++ drop (i + 1) xs)
         | otherwise = Just $ CLMERR ("Array set: index " ++ show i ++ " out of bounds") SourceInteractive

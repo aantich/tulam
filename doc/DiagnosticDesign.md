@@ -64,10 +64,14 @@ Events are controlled by verbosity, independently from diagnostic detail:
 | errors/warnings | none |
 | normal | module and build summaries |
 | verbose | completed passes, timings, cache and artifact decisions |
-| trace | pass start/end and internal decision traces |
+| trace | bounded pass start/end, real pass timings, and internal decision traces |
 
 Verbose mode must not dump whole compiler environments. Explicit inspection
-commands own full IR and environment dumps.
+commands own full IR and environment dumps. `trace` is operational telemetry:
+registered native pass boundaries force the result whose duration they report,
+so lazy thunk construction cannot produce a false near-zero timing. Potentially
+large RuntimeCore/IR dumps require the separate shell debug control and are
+never enabled merely by selecting trace verbosity.
 
 ## 3. Severity
 
@@ -89,13 +93,13 @@ deny a code or category in a later policy layer.
 ## 4. Stable Codes
 
 Codes use the `TLC-AREA-NNNN` form. Areas include `CLI`, `PARSE`, `ENV`,
-`SAFE`, `TYPE`, `ELAB`, `MONO`, `SPEC`, `CLM`, `OPT`, `TARGET`, `BC`, `LLVM`,
+`SAFE`, `TYPE`, `ELAB`, `MONO`, `SPEC`, `CLM`, `OPT`, `TARGET`, `LLVM`,
 `TOOL`, `RUN`, and `INTERNAL`.
 
 A code denotes one semantic problem family. Message wording, labels, and help
 may improve without changing the code. A semantic split receives new codes.
 Every public code has an explanation registered with the compiler and is
-available through `tulam explain CODE` and the REPL `:explain CODE` command.
+available through `tulam explain CODE` and the shell `:explain CODE` command.
 
 `TLC-LEGACY-0001` is transitional. It preserves structured stage and source
 provenance for an old producer, but it may not be introduced by new compiler
@@ -115,7 +119,7 @@ Each semantic transformation may record an origin relation:
 - **synthetic**: output has no direct source, but names the generating pass and
   enclosing declaration.
 
-Origins flow through Surface, closed Stage-R, CLM, target IR, bytecode/LLVM
+Origins flow through Surface, closed Stage-R, RuntimeCore, target IR, LLVM
 debug maps, and runtime stack frames. A pass must not silently replace a known
 origin with `SourceInteractive`.
 
@@ -161,7 +165,7 @@ Controls are orthogonal:
 --explain CODE
 ```
 
-REPL equivalents live under `:set`, with `:explain CODE` and `:report` for
+Shell equivalents live under `:set`, with `:explain CODE` and `:report` for
 inspection. `NO_COLOR` disables color in `auto` mode. `auto` also disables ANSI
 when stderr is not a terminal or `TERM=dumb`. `always` and `never` are explicit
 overrides. Machine formats never contain ANSI.
@@ -172,8 +176,9 @@ source, distinguishes cache restoration from source compilation, confirms each
 module result, and emits source-associated pass completion/timing for the
 requested program. `verbose` additionally expands pass results inside standard
 library and dependency modules regardless of detail. `trace` adds pass-start
-events and internal decision records. A successful message is emitted only
-after the applicable checking and lowering stages complete.
+events, bounded per-function lowering progress, forced pass timings, and
+internal decision records. A successful message is emitted only after the
+applicable checking and lowering stages complete.
 
 Human color assignments are stable:
 
@@ -246,7 +251,7 @@ External tool diagnostics are parsed when a stable parser is available; raw
 stderr remains an attached cause in detailed mode rather than the complete
 user-facing message.
 
-Bytecode and native artifacts carry source maps. Runtime failures report the
+Native and future provider artifacts carry source maps. Runtime failures report the
 current source span and source-mapped stack. Runtime diagnostics use the same
 renderers and codes as compile-time diagnostics.
 
@@ -270,7 +275,7 @@ report instruction. Detailed/explain mode includes the exception and available
 context. Compiler defects always return nonzero and are never downgraded by
 warning policy.
 
-Partial functions in command parsing and compiler pipelines are defects. REPL
+Partial functions in command parsing and compiler pipelines are defects. Shell
 usage mistakes receive `TLC-CLI-0001` and leave the session alive.
 
 ## 14. Acceptance
@@ -285,7 +290,7 @@ The diagnostics workstream is complete only when:
 4. human, short, JSON Lines, and SARIF outputs are snapshot/structure tested;
 5. `NO_COLOR`, redirected stderr, and explicit color modes are tested;
 6. stderr contains diagnostics/events while stdout contains program output;
-7. bytecode and native runtime failures are source-mapped;
+7. native runtime failures are source-mapped;
 8. each major diagnostic family has multiple `.tl` acceptance programs,
    including composition and negative cases;
 9. legacy diagnostic count is measured and cannot increase;
@@ -301,11 +306,11 @@ phase ordering.
 |-------|-------|--------|
 | D0 | source/span types, stage/pass registry, stable codes | implemented |
 | D1 | structured diagnostics/events and human/short/JSONL/SARIF renderers | implemented |
-| D2 | batch commands, REPL controls, ANSI policy, exit status, ICE boundary | implemented |
+| D2 | batch commands, shell controls, ANSI policy, exit status, ICE boundary | implemented |
 | D3 | parser, environment, safety, type, elaboration, and CLM producers | implemented; exact expression ranges remain foundation data |
 | D4 | optimization applied/missed/summary remarks and pass timing | implemented |
-| D5 | target, bytecode, LLVM, toolchain, and runtime failures | implemented; LLVM debug metadata is planned |
-| D6 | bytecode source maps and source-associated runtime stacks | foundation; declaration origins work, exact PC ranges and native maps remain |
+| D5 | target, LLVM, toolchain, and runtime failures | implemented; LLVM debug metadata is planned |
+| D6 | source-associated runtime stacks | foundation; declaration origins work, exact PC ranges and native maps remain |
 | D7 | recursive registration/code/legacy enforcement and Tulam CLI acceptance | implemented |
 
 `Compiler.Stage` reserves effects, laziness, concurrency, interop, target

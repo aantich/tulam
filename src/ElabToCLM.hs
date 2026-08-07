@@ -4,13 +4,15 @@
 -- | Direct lowering from the closed typed Stage-R representation to CLM.
 --
 -- Stage-R owns semantic call intent and the one typed-to-runtime telescope
--- layout. This module consumes both directly. Target-provider declarations are
--- still stored as Surface lambdas; those are isolated behind
--- 'inlineProvider', rather than round-tripping user Stage-R through Surface.
+-- layout. This module consumes both directly. Selected target-refinement
+-- declarations first cross Stage-R via 'lowerProviderLambda'; they cannot
+-- contribute executable semantics through a separate Surface-to-core path.
 module ElabToCLM
-  ( ElabCLMResult(..)
+  ( LoweringProviders(..)
+  , emptyLoweringProviders
+  , ElabCLMResult(..)
   , LoweredCall(..)
-  , ProviderAdapterUse(..)
+  , StageRLoweringProblem(..)
   , lowerElabLambda
   , lowerElabLambdaWithHandlers
   , specializeElabLambdaTypes
@@ -38,13 +40,12 @@ import EffectCore
   )
 import ClassNames (staticMethodImplementationName)
 import Logs (SourceInfo(..))
-import Pipeline (lambdaToCLMLambda)
 import Monomorphize (resolveImplicitCalls)
 import State
 import Specialize (parseInstanceKey)
 import Surface
 import qualified Surface as SurfaceExpr
-import TypeCheck (resolveStageRLambdaEvidence, substTyVar)
+import TypeCheck (resolveStageRLambdaEvidence, substTyVar, toStageRLambda)
 
 data LoweredCall = LoweredCall
   { loweredCallId :: SemanticId
@@ -52,27 +53,42 @@ data LoweredCall = LoweredCall
   , loweredCallKind :: ElabCallKind
   } deriving (Show, Eq)
 
--- | Temporary, explicit accounting for target-owned declarations that have
--- not yet been represented in Stage-R. User and ordinary instance bodies never
--- enter this adapter.
-data ProviderAdapterUse = ProviderAdapterUse
-  { providerAdapterName :: Name
-  , providerAdapterSource :: SourceInfo
+-- | A provider selected for an artifact must close over Stage-R just like
+-- ordinary source declarations. There is no Surface-to-runtime-core fallback.
+data StageRLoweringProblem = StageRLoweringProblem
+  { stageRProblemName :: Name
+  , stageRProblemSource :: SourceInfo
   } deriving (Show, Eq)
 
 data ResolvedProvider
   = ResolvedTarget Name Lambda
   | ResolvedCanonical Name
 
+-- | The target capabilities selected by artifact planning.  Stage-R lowering
+-- receives this immutable set explicitly; it never consults every target in
+-- the mutable compiler environment or guesses backend-owned names.
+data LoweringProviders = LoweringProviders
+  { loweringProviderInstances :: HashMap Name Lambda
+  , loweringProviderHandlers :: HashMap Name Lambda
+  , loweringProviderExterns :: Set Name
+  }
+
+emptyLoweringProviders :: LoweringProviders
+emptyLoweringProviders = LoweringProviders Map.empty Map.empty Set.empty
+
+data DirectCanonicalTarget
+  = DirectCanonicalProvider Name Lambda [CLMExpr]
+  | DirectCanonicalExpression CLMExpr
+
 data ElabCLMResult = ElabCLMResult
   { elabCLMLambda :: CLMLam
   , elabCLMCalls :: [LoweredCall]
-  , elabCLMProviderAdapters :: [ProviderAdapterUse]
+  , elabCLMProblems :: [StageRLoweringProblem]
   } deriving (Show, Eq)
 
 data LowerState = LowerState
   { lowerCalls :: [LoweredCall]
-  , lowerProviderAdapters :: [ProviderAdapterUse]
+  , lowerProblems :: [StageRLoweringProblem]
   , lowerHandlerScopes :: Int
   }
 
@@ -80,6 +96,7 @@ data LowerContext = LowerContext
   { lowerEnvironment :: Environment
   , lowerTargetInstances :: HashMap Name Lambda
   , lowerHandlerOps :: HashMap Name Lambda
+  , lowerTargetExterns :: Set Name
   , lowerBinderTypes :: HashMap Name Expr
   , lowerCurrentName :: Name
   }
@@ -89,29 +106,37 @@ type LowerM = State LowerState
 emptyLowerState :: LowerState
 emptyLowerState = LowerState [] [] 0
 
-lowerElabLambda :: Environment
-                -> HashMap Name Lambda
-                -> HashMap Name Lambda
-                -> ElabLambda
+lowerElabLambda :: Environment -> LoweringProviders -> ElabLambda
                 -> ElabCLMResult
-lowerElabLambda env targetInstances handlerOps =
-  lowerElabLambdaWithHandlers env targetInstances handlerOps []
+lowerElabLambda env providers =
+  lowerElabLambdaWithHandlers env providers []
 
 -- | Lower an artifact entry and install deployment defaults as outer lexical
 -- handlers. Ordinary helper functions use 'lowerElabLambda': installing a
 -- default inside a helper would incorrectly outrank a caller's explicit
 -- handler.
 lowerElabLambdaWithHandlers :: Environment
-                            -> HashMap Name Lambda
-                            -> HashMap Name Lambda
+                            -> LoweringProviders
                             -> [Name]
                             -> ElabLambda
                             -> ElabCLMResult
-lowerElabLambdaWithHandlers env targetInstances handlerOps defaultHandlerNames lam =
+lowerElabLambdaWithHandlers env providers defaultHandlerNames lam =
+  lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam
+
+lowerElabLambdaWithHandlersInternal :: Environment
+                                    -> LoweringProviders
+                                    -> [Name]
+                                    -> ElabLambda
+                                    -> ElabCLMResult
+lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam =
   let binders = retainedBinders (elabLamBinders lam)
       binderTypes = Map.fromList
         [(elabBinderName binder, elabBinderType binder) | binder <- binders]
-      context = LowerContext env targetInstances handlerOps binderTypes (elabLamName lam)
+      context = LowerContext env
+        (loweringProviderInstances providers)
+        (loweringProviderHandlers providers)
+        (loweringProviderExterns providers)
+        binderTypes (elabLamName lam)
       scope = Set.fromList (Prelude.map elabBinderName binders)
       vars = Prelude.map (binderToCLMVar env) binders
       initial = emptyLowerState
@@ -132,7 +157,7 @@ lowerElabLambdaWithHandlers env targetInstances handlerOps defaultHandlerNames l
       (lowered, finalState) = runState action initial
   in ElabCLMResult lowered
        (Prelude.reverse (lowerCalls finalState))
-       (Prelude.reverse (lowerProviderAdapters finalState))
+       (Prelude.reverse (lowerProblems finalState))
 
 syntheticHandlerRef :: Name -> ElabRef
 syntheticHandlerRef handlerName =
@@ -509,10 +534,14 @@ lowerCanonicalCall :: LowerContext -> Name -> [ElabArg] -> [CLMExpr] -> Expr
 lowerCanonicalCall context instanceKey allArguments loweredArguments retTy = do
   evidence <- materializeCallEvidence context instanceKey allArguments retTy
   let callArguments = evidence ++ loweredArguments
-  case Map.lookup instanceKey (instanceLambdas (lowerEnvironment context)) >>= \canonical ->
-      directCanonicalTarget context instanceKey canonical callArguments of
-    Just (targetKey, targetProvider, targetArguments) ->
+  direct <- case Map.lookup instanceKey (instanceLambdas (lowerEnvironment context)) of
+    Just canonical -> directCanonicalTarget context instanceKey canonical callArguments
+    Nothing -> pure Nothing
+  case direct of
+    Just (DirectCanonicalProvider targetKey targetProvider targetArguments) ->
       inlineProvider context targetKey targetProvider targetArguments
+    Just (DirectCanonicalExpression expression) ->
+      resolveProviderDispatch context (Set.singleton instanceKey) expression
     Nothing -> pure (CLMAPP (CLMID instanceKey) callArguments)
 
 -- Target selection overlays one exact evidence head. It must not globally
@@ -553,14 +582,52 @@ callResolutionKeys context functionName maybeObligation arguments retTy =
 
 inlineProvider :: LowerContext -> Name -> Lambda -> [CLMExpr] -> LowerM CLMExpr
 inlineProvider context providerName provider arguments = do
-  recordProviderAdapter providerName provider
+  providerLambda <- lowerProviderLambda context providerName provider
   resolveProviderDispatch context
     (Set.fromList [providerName, lowerCurrentName context])
-    (applyCLMLam (lambdaToCLMLambda (lowerEnvironment context) provider) arguments)
+    (applyCLMLam providerLambda arguments)
 
--- Target declarations do not have Stage-R bodies yet. Keep their compatibility
--- lowering behind one audited adapter, including handler operations referenced
--- by an adapted provider body.
+-- | Close a selected provider over Stage-R before it can contribute runtime
+-- semantics. Failure is recorded on the artifact result; no alternative
+-- Surface-to-runtime-core converter exists.
+lowerProviderLambda :: LowerContext -> Name -> Lambda -> LowerM CLMLam
+lowerProviderLambda context providerName provider =
+  let prepared = (prepareProviderLambda context provider)
+        { lamName = providerName }
+  in case toStageRLambda (lowerEnvironment context) Map.empty
+       (providerName, prepared) of
+      Just (_, stageRLambda) -> lowerStageRProvider context stageRLambda
+      Nothing -> do
+        recordStageRProblem providerName provider
+        pure (CLMLam [] (CLMERR
+          ("provider '" ++ providerName ++ "' did not close over Stage-R")
+          (lamSrcInfo provider)))
+
+lowerStageRProvider :: LowerContext -> ElabLambda -> LowerM CLMLam
+lowerStageRProvider context stageRLambda =
+  let binders = retainedBinders (elabLamBinders stageRLambda)
+      providerBinderTypes = Map.fromList
+        [ (elabBinderName binder, elabBinderType binder)
+        | binder <- binders
+        ]
+      providerContext = context
+        { lowerBinderTypes = Map.union providerBinderTypes
+            (lowerBinderTypes context)
+        , lowerCurrentName = elabLamName stageRLambda
+        }
+      scope = Set.fromList (Prelude.map elabBinderName binders)
+      variables = Prelude.map
+        (binderToCLMVar (lowerEnvironment context)) binders
+  in case stripAnn (elabLamBody stageRLambda) of
+      ECase alternatives _ -> CLMLamCases variables <$>
+        mapM (lowerAlternative providerContext scope) alternatives
+      EMarker IntrinsicMarker -> pure (CLMLam [] CLMPRIMCALL)
+      EMarker DeriveMarker -> pure (CLMLam [] CLMPRIMCALL)
+      _ -> CLMLam variables <$>
+        lowerExpr providerContext scope (elabLamBody stageRLambda)
+
+-- Provider bodies selected during runtime-core construction recursively cross
+-- Stage-R through 'lowerProviderLambda'.
 resolveProviderDispatch :: LowerContext -> Set Name -> CLMExpr -> LowerM CLMExpr
 resolveProviderDispatch context seen expression = case expression of
   CLMLAM lambda -> CLMLAM <$> resolveProviderLambda context seen lambda
@@ -570,10 +637,8 @@ resolveProviderDispatch context seen expression = case expression of
     | Just provider <- Map.lookup providerKey (lowerTargetInstances context)
     , not (Set.member providerKey seen) -> do
         loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
-        recordProviderAdapter providerKey provider
-        let applied = applyCLMLam
-              (lambdaToCLMLambda (lowerEnvironment context) provider)
-              loweredArguments
+        providerLambda <- lowerProviderLambda context providerKey provider
+        let applied = applyCLMLam providerLambda loweredArguments
         resolveProviderDispatch context (Set.insert providerKey seen) applied
     | Just canonical <- Map.lookup providerKey
         (instanceLambdas (lowerEnvironment context))
@@ -581,19 +646,20 @@ resolveProviderDispatch context seen expression = case expression of
     , body canonical /= UNDEFINED
     , not (Set.member providerKey seen) -> do
         loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
-        case directCanonicalTarget context providerKey canonical loweredArguments of
-          Just (targetKey, targetProvider, targetArguments) -> do
-            recordProviderAdapter targetKey targetProvider
-            let targetApplied = applyCLMLam
-                  (lambdaToCLMLambda (lowerEnvironment context) targetProvider)
-                  targetArguments
+        direct <- directCanonicalTarget context providerKey canonical loweredArguments
+        case direct of
+          Just (DirectCanonicalProvider targetKey targetProvider targetArguments) -> do
+            targetLambda <- lowerProviderLambda context targetKey targetProvider
+            let targetApplied = applyCLMLam targetLambda targetArguments
             resolveProviderDispatch context
               (Set.insert targetKey (Set.insert providerKey seen)) targetApplied
+          Just (DirectCanonicalExpression directExpression) ->
+            resolveProviderDispatch context (Set.insert providerKey seen)
+              directExpression
           Nothing -> do
-            let specialized = specializeCompatibilityLambda context canonical
-                applied = applyCLMLam
-                  (lambdaToCLMLambda (lowerEnvironment context) specialized)
-                  loweredArguments
+            let specialized = prepareProviderLambda context canonical
+            canonicalLambda <- lowerProviderLambda context providerKey specialized
+            let applied = applyCLMLam canonicalLambda loweredArguments
             resolveProviderDispatch context (Set.insert providerKey seen) applied
   CLMAPP headExpr arguments -> CLMAPP
     <$> resolveProviderDispatch context seen headExpr
@@ -605,14 +671,16 @@ resolveProviderDispatch context seen expression = case expression of
     , body canonical /= UNDEFINED
     , not (Set.member providerKey seen) -> do
         loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
-        case directCanonicalTarget context providerKey canonical loweredArguments of
-          Just (targetKey, targetProvider, targetArguments) -> do
-            recordProviderAdapter targetKey targetProvider
-            let targetApplied = applyCLMLam
-                  (lambdaToCLMLambda (lowerEnvironment context) targetProvider)
-                  targetArguments
+        direct <- directCanonicalTarget context providerKey canonical loweredArguments
+        case direct of
+          Just (DirectCanonicalProvider targetKey targetProvider targetArguments) -> do
+            targetLambda <- lowerProviderLambda context targetKey targetProvider
+            let targetApplied = applyCLMLam targetLambda targetArguments
             resolveProviderDispatch context
               (Set.insert targetKey (Set.insert providerKey seen)) targetApplied
+          Just (DirectCanonicalExpression directExpression) ->
+            resolveProviderDispatch context (Set.insert providerKey seen)
+              directExpression
           Nothing -> pure (CLMPAP (CLMID providerKey) loweredArguments)
   CLMPAP headExpr arguments -> CLMPAP
     <$> resolveProviderDispatch context seen headExpr
@@ -621,12 +689,10 @@ resolveProviderDispatch context seen expression = case expression of
     loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
     case Map.lookup operationName (lowerHandlerOps context) of
       Just provider | not (Set.member operationName seen) -> do
-        recordProviderAdapter operationName provider
-        let applied = applyCLMLam
-              (lambdaToCLMLambda (lowerEnvironment context) provider)
-              loweredArguments
+        providerLambda <- lowerProviderLambda context operationName provider
+        let applied = applyCLMLam providerLambda loweredArguments
         resolveProviderDispatch context (Set.insert operationName seen) applied
-      _ -> case compatibilityEffectRequest context operationName of
+      _ -> case providerEffectRequest context operationName of
         Just request -> pure (CLMEFFECT request loweredArguments)
         Nothing -> pure (CLMIAP (CLMID operationName) loweredArguments)
   CLMIAP headExpr arguments -> CLMIAP
@@ -673,13 +739,11 @@ resolveProviderDispatch context seen expression = case expression of
     <*> resolveProviderDispatch context seen finalizer
   _ -> pure expression
 
--- Handler clauses and target providers are the remaining compatibility
--- declarations whose bodies are stored as Surface lambdas. Preserve generic
--- effect calls in those bodies as target-neutral requests. Same-name and
--- parameterized operations require the exact typed Stage-R path; this adapter
--- deliberately recovers only the unique non-parameterized case.
-compatibilityEffectRequest :: LowerContext -> Name -> Maybe EffectRequest
-compatibilityEffectRequest context sourceName = do
+-- Preserve an unambiguous non-parameterized effect call originating in a
+-- checked target-refinement body as a target-neutral request. Same-name and
+-- parameterized operations require the exact typed Stage-R identity.
+providerEffectRequest :: LowerContext -> Name -> Maybe EffectRequest
+providerEffectRequest context sourceName = do
   operationId <- case Map.lookup sourceName
       (effectOps (lowerEnvironment context)) of
     Just [single] -> Just single
@@ -747,11 +811,11 @@ resolveNamedProviderExpr :: LowerContext -> Set Name -> (Name, CLMExpr)
 resolveNamedProviderExpr context seen (entryName, value) =
   (entryName,) <$> resolveProviderDispatch context seen value
 
-recordProviderAdapter :: Name -> Lambda -> LowerM ()
-recordProviderAdapter providerName provider =
+recordStageRProblem :: Name -> Lambda -> LowerM ()
+recordStageRProblem providerName provider =
   modify (\state -> state
-    { lowerProviderAdapters = ProviderAdapterUse providerName (lamSrcInfo provider)
-        : lowerProviderAdapters state })
+    { lowerProblems = StageRLoweringProblem providerName (lamSrcInfo provider)
+        : lowerProblems state })
 
 resolveTargetProvider :: HashMap Name Lambda -> Name -> [Name]
                       -> Maybe (Name, Lambda)
@@ -892,9 +956,9 @@ materializeCallEvidence context functionName arguments retTy =
 
 providerFunctionValue :: LowerContext -> Name -> Lambda -> LowerM CLMExpr
 providerFunctionValue context providerName provider = do
-  recordProviderAdapter providerName provider
+  providerLambda <- lowerProviderLambda context providerName provider
   CLMLAM <$> resolveProviderLambda context (Set.singleton providerName)
-    (lambdaToCLMLambda (lowerEnvironment context) provider)
+    providerLambda
 
 enrichTargetMethod :: LowerContext -> EvidenceDecl -> [Expr] -> Name -> Lambda
                    -> Lambda
@@ -1083,7 +1147,7 @@ wrapHandlerCLM context scope loweredBody handlerExpr =
 
     lowerLocalMember handlerBindings (Function helper) =
       (lamName helper,) <$> inlineProvider context (lamName helper)
-        (specializeCompatibilityLambdaWithBindings context handlerBindings helper) []
+        (prepareProviderLambdaWithBindings context handlerBindings helper) []
     lowerLocalMember handlerBindings (Value variable value) =
       (name variable,) <$>
         lowerHandlerSurfaceBody context handlerBindings value
@@ -1103,26 +1167,22 @@ freshHandlerScopeName handlerName = do
 lowerHandlerLambda :: LowerContext -> Expr -> [Var] -> Lambda
                    -> LowerM (EffectOperationId, CLMExpr)
 lowerHandlerLambda context actualEffect handlerBindings lambda = do
-  modify (\state -> state
-    { lowerProviderAdapters = ProviderAdapterUse (lamName lambda) (lamSrcInfo lambda)
-        : lowerProviderAdapters state })
   let effectName = fromMaybe "" (effectTypeHead actualEffect)
       inheritedLambda = inheritHandlerSignature context actualEffect lambda
-      resolvedLambda = specializeCompatibilityLambdaWithBindings
+      resolvedLambda = prepareProviderLambdaWithBindings
         context handlerBindings inheritedLambda
-      lowered
-        | body lambda == Intrinsic || body lambda == UNDEFINED = CLMPRIMCALL
-        | otherwise = CLMLAM
-            (lambdaToCLMLambda (lowerEnvironment context) resolvedLambda)
+  lowered <- if body lambda == Intrinsic || body lambda == UNDEFINED
+    then pure CLMPRIMCALL
+    else CLMLAM <$> lowerProviderLambda context (lamName lambda) resolvedLambda
   resolved <- resolveProviderDispatch context Set.empty lowered
   pure (EffectOperationId effectName (lamName lambda), markResumeCalls resolved)
 
-specializeCompatibilityLambda :: LowerContext -> Lambda -> Lambda
-specializeCompatibilityLambda context =
-  specializeCompatibilityLambdaWithBindings context []
+prepareProviderLambda :: LowerContext -> Lambda -> Lambda
+prepareProviderLambda context =
+  prepareProviderLambdaWithBindings context []
 
-specializeCompatibilityLambdaWithBindings :: LowerContext -> [Var] -> Lambda -> Lambda
-specializeCompatibilityLambdaWithBindings context ambientBindings lambda =
+prepareProviderLambdaWithBindings :: LowerContext -> [Var] -> Lambda -> Lambda
+prepareProviderLambdaWithBindings context ambientBindings lambda =
   let typeEnvironment = Map.fromList
         [(name parameter, typeName) |
           parameter <- runtimeVars (ambientBindings ++ params lambda),
@@ -1150,47 +1210,79 @@ canonicalTargetProvider
   -> Maybe (Name, Lambda, [CLMExpr])
 canonicalTargetProvider context providerKey canonical expression = do
   (_method, typeNames, keyTag) <- parseInstanceKey providerKey
-  (calledMethod, arguments) <- case expression of
-    CLMIAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
-    CLMAPP (CLMID methodName) callArguments -> Just (methodName, callArguments)
-    CLMPAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
-    CLMTYPED inner _ -> case inner of
-      CLMIAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
-      CLMAPP (CLMID methodName) callArguments -> Just (methodName, callArguments)
-      CLMPAP (CLMID methodName) callArguments -> Just (methodName, callArguments)
-      _ -> Nothing
-    _ -> Nothing
+  (calledMethod, arguments) <- providerCall expression
   let requirementTag = case [tag | NamedRef _ tag <- lamRequires canonical] of
         tag:_ -> Just tag
         [] -> keyTag
       targetKey = mkInstanceKey calledMethod typeNames requirementTag
   provider <- Map.lookup targetKey (lowerTargetInstances context)
   pure (targetKey, provider, arguments)
+  where
+    -- Checked Stage-R makes a `requires` call explicit as a projection from
+    -- its evidence binder.  That projection carries the same statically known
+    -- member identity as the pre-elaboration named call and must therefore be
+    -- eligible for the selected target overlay.  Treating it as an arbitrary
+    -- closure call would rebuild an evidence record in every arithmetic hot
+    -- path and throw away target devirtualization.
+    providerCall candidate = case candidate of
+      CLMIAP headExpr callArguments ->
+        (, callArguments) <$> providerHead headExpr
+      CLMAPP headExpr callArguments ->
+        (, callArguments) <$> providerHead headExpr
+      CLMPAP headExpr callArguments ->
+        (, callArguments) <$> providerHead headExpr
+      CLMTYPED inner _ -> providerCall inner
+      _ -> Nothing
 
--- Compatibility declarations predate Stage-R evidence arguments. Erase the
--- canonical requirement binder only while discovering the target operation;
--- the requirement tag still selects the exact provider below.
+    providerHead headExpr = case headExpr of
+      CLMID methodName -> Just methodName
+      CLMFieldAccess (methodName, _) _ -> Just methodName
+      CLMTYPED inner _ -> providerHead inner
+      _ -> Nothing
+
+-- A canonical declaration's evidence argument has no runtime slot in its
+-- selected target refinement. Erase it only while discovering the target
+-- operation; the requirement tag still selects the exact provider below.
 directCanonicalTarget
   :: LowerContext
   -> Name
   -> Lambda
   -> [CLMExpr]
-  -> Maybe (Name, Lambda, [CLMExpr])
-directCanonicalTarget context providerKey canonical arguments =
-  let specialized = specializeCompatibilityLambda context canonical
-      compatibilityLambda = specialized { lamRequires = [] }
-      -- Stage-R materializes one leading evidence tuple per `requires`
-      -- constraint. The compatibility Surface lambda has no corresponding
-      -- ordinary parameter once those constraints are erased, so do not feed
-      -- evidence into its value binders while discovering the target method.
-      valueArity = Prelude.length (runtimeVars (params compatibilityLambda))
-      suppliedEvidence = min (Prelude.length (lamRequires canonical))
-        (max 0 (Prelude.length arguments - valueArity))
-      valueArguments = Prelude.drop suppliedEvidence arguments
-      applied = applyCLMLam
-        (lambdaToCLMLambda (lowerEnvironment context) compatibilityLambda)
-        valueArguments
-  in canonicalTargetProvider context providerKey canonical applied
+  -> LowerM (Maybe DirectCanonicalTarget)
+directCanonicalTarget context providerKey canonical arguments
+  -- Do not rediscover a target implementation by recursively lowering the
+  -- canonical provider that is already being lowered.  Recursive canonical
+  -- instances (for example Convertible(Nat, Int)) must retain their recursive
+  -- call to the artifact function; attempting to inline them here expands the
+  -- provider without a fixed point and exhausts memory.
+  | providerKey == lowerCurrentName context = pure Nothing
+  | otherwise = do
+      let specialized = prepareProviderLambda context canonical
+          providerShapeLambda = specialized { lamRequires = [] }
+          -- Stage-R materializes one leading evidence tuple per `requires`
+          -- constraint. The selected refinement has no corresponding
+          -- ordinary parameter once those constraints are erased, so do not feed
+          -- evidence into its value binders while discovering the target method.
+          valueArity = Prelude.length (runtimeVars (params providerShapeLambda))
+          suppliedEvidence = min (Prelude.length (lamRequires canonical))
+            (max 0 (Prelude.length arguments - valueArity))
+          valueArguments = Prelude.drop suppliedEvidence arguments
+      canonicalLambda <- lowerProviderLambda context providerKey
+        providerShapeLambda
+      let applied = applyCLMLam canonicalLambda valueArguments
+      pure $ case canonicalTargetProvider context providerKey canonical applied of
+        Just (targetKey, targetProvider, targetArguments) -> Just
+          (DirectCanonicalProvider targetKey targetProvider targetArguments)
+        Nothing
+          | selectedExternCall context applied ->
+              Just (DirectCanonicalExpression applied)
+          | otherwise -> Nothing
+
+selectedExternCall :: LowerContext -> CLMExpr -> Bool
+selectedExternCall context expression = case expression of
+  CLMAPP (CLMID externName) _ -> Set.member externName (lowerTargetExterns context)
+  CLMTYPED inner _ -> selectedExternCall context inner
+  _ -> False
 
 inheritHandlerSignature :: LowerContext -> Expr -> Lambda -> Lambda
 inheritHandlerSignature context actualEffect implementation =
@@ -1228,8 +1320,9 @@ inheritHandlerSignature context actualEffect implementation =
 lowerHandlerSurfaceBody :: LowerContext -> [Var] -> Expr -> LowerM CLMExpr
 lowerHandlerSurfaceBody context parameters expression = do
   let synthetic = mkLambda "#$handler_clause" parameters expression UNDEFINED
-      specialized = specializeCompatibilityLambda context synthetic
-      lowered = case lambdaToCLMLambda (lowerEnvironment context) specialized of
+      specialized = prepareProviderLambda context synthetic
+  loweredLambda <- lowerProviderLambda context "#$handler_clause" specialized
+  let lowered = case loweredLambda of
         CLMLam _ value -> markResumeCalls value
         CLMLamCases _ alternatives -> markResumeCalls
           (CLMAPP (CLMLAM (CLMLamCases [] alternatives)) [])

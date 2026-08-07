@@ -81,7 +81,7 @@ if "$TULAM_BIN" check tests/diagnostics/D05_StandaloneValid.tl --nostdlib \
     rg -q --fixed-strings "finished bidirectional type checking" "$TMP/pass-detail" && \
     rg -q --fixed-strings "pass: types.check" "$TMP/pass-detail" && \
     rg -q --fixed-strings "source: tests/diagnostics/D05_StandaloneValid.tl" "$TMP/pass-detail" && \
-    rg -q --fixed-strings "checked and lowered module tests/diagnostics/D05_StandaloneValid.tl successfully" "$TMP/pass-detail"; then
+    rg -q --fixed-strings "checked and elaborated module tests/diagnostics/D05_StandaloneValid.tl successfully" "$TMP/pass-detail"; then
   pass "detailed successful builds report source-associated pass results"
 else
   fail "detailed successful builds report source-associated pass results"
@@ -187,7 +187,30 @@ assert all("stage" in value and "fields" in value for value in events)
 PY
 then pass "trace events are structured"; else fail "trace events are structured"; fi
 
-if "$TULAM_BIN" check tests/diagnostics/D05_StandaloneValid.tl --nostdlib \
+if "$TULAM_BIN" build tests/diagnostics/D05_StandaloneValid.tl \
+    --backend native --entry main --output "$TMP/trace-native" \
+    --verbosity trace --diagnostic-detail detailed --message-format jsonl \
+    >"$TMP/out" 2>"$TMP/native-trace" && \
+    python3 - "$TMP/native-trace" <<'PY'
+import json, pathlib, sys
+values = [json.loads(line) for line in pathlib.Path(sys.argv[1]).read_text().splitlines() if line.strip()]
+finished = {
+    value.get("name"): value
+    for value in values
+    if value.get("kind") == "event" and value.get("event") == "pass-finished"
+}
+required = {
+    "target.plan", "clm.lower", "effects.elaborate", "clm.verify",
+    "clm.optimize", "lir.lower", "llvm.emit", "toolchain.clang",
+}
+assert required <= finished.keys(), required - finished.keys()
+assert all(finished[name].get("durationSeconds") is not None for name in required)
+assert not any(value.get("code") == "TLC-DEBUG-0001" for value in values)
+PY
+then pass "native trace covers forced canonical pass boundaries without IR dumps"; else fail "native trace covers forced canonical pass boundaries without IR dumps"; fi
+
+if "$TULAM_BIN" build tests/diagnostics/D05_StandaloneValid.tl \
+    --backend native --entry main --output "$TMP/remarks-native" \
     --remarks all --color never >"$TMP/out" 2>"$TMP/remarks" && \
     rg -q --fixed-strings "TLC-OPT-0003" "$TMP/remarks"; then
   pass "optimization remarks are selectable"

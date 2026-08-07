@@ -6,6 +6,7 @@ this repository. Document authority is defined by
 reference-target, acceptance-gate, and phase status is owned exclusively by
 [`doc/ImplementationPlan.md`](doc/ImplementationPlan.md).
 
-LLVM native is the sole reference implementation. The bytecode VM is retained
-only as legacy/debugging code and is excluded from routine conformance,
-correctness, AWFY, and performance work unless the user explicitly requests it.
+LLVM native is the sole reference implementation and current executable target.
+Every future target must consume the same verified, optimized runtime-core
+artifact described in [`doc/CodegenDesign.md`](doc/CodegenDesign.md); alternate
+compiler pipelines are forbidden.
