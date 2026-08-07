@@ -17,7 +17,25 @@
         "unexpectedPasses": 0
       },
       "timeoutSeconds": 3600,
-      "requires": ["stack", "ghc", "clang++", "python3"]
+      "requires": ["stack", "ghc", "tulam-toolchain", "python3"]
+    },
+    {
+      "name": "compiled-repl",
+      "kind": "compiler-product-acceptance",
+      "command": ["./tests/run_repl.sh"],
+      "backends": ["llvm-orc", "llvm-aot-fallback"],
+      "expected": {"policy": "exact-pass-count", "transcripts": 6, "failures": 0},
+      "timeoutSeconds": 300,
+      "requires": ["stack", "tulam-toolchain", "rg"]
+    },
+    {
+      "name": "self-contained-release",
+      "kind": "release-acceptance",
+      "command": ["./tests/run_release_bundle.sh"],
+      "backends": ["llvm-orc", "llvm-aot"],
+      "expected": {"policy": "relocatable-no-host-toolchain", "checks": 3, "failures": 0},
+      "timeoutSeconds": 600,
+      "requires": ["stack", "pinned-llvm", "pinned-lld"]
     },
     {
       "name": "project-system",
@@ -26,7 +44,7 @@
       "backends": ["frontend", "llvm"],
       "expected": {"policy": "exact-pass-count", "checks": 31, "failures": 0},
       "timeoutSeconds": 300,
-      "requires": ["stack", "clang++", "git", "python3", "rg"]
+      "requires": ["stack", "tulam-toolchain", "git", "python3", "rg"]
     },
     {
       "name": "compiler-diagnostics",
@@ -42,9 +60,9 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 672},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 681},
       "timeoutSeconds": 600,
-      "requires": ["stack", "ghc", "clang++"]
+      "requires": ["stack", "ghc", "tulam-toolchain"]
     },
     {
       "name": "phase-source-conformance",
@@ -53,7 +71,7 @@
       "backends": ["frontend", "llvm"],
       "expected": {"policy": "exact-pass-count", "programs": 26, "nativeAssertions": 148, "failures": 0},
       "timeoutSeconds": 600,
-      "requires": ["stack", "clang++"]
+      "requires": ["stack", "tulam-toolchain"]
     },
     {
       "name": "native-core-reference",
@@ -62,7 +80,7 @@
       "backends": ["llvm"],
       "expected": {"policy": "exact-pass-count", "nativeAssertions": 120, "failures": 0},
       "timeoutSeconds": 180,
-      "requires": ["stack", "clang++"]
+      "requires": ["stack", "tulam-toolchain"]
     },
     {
       "name": "native-class-reference",
@@ -71,7 +89,7 @@
       "backends": ["llvm"],
       "expected": {"policy": "exact-pass-count", "nativeAssertions": 13, "failures": 0},
       "timeoutSeconds": 180,
-      "requires": ["stack", "clang++"]
+      "requires": ["stack", "tulam-toolchain"]
     },
     {
       "name": "awfy",
@@ -89,7 +107,7 @@
       "backends": ["llvm"],
       "expected": {"policy": "all-rows-valid", "benchmarks": 9},
       "timeoutSeconds": 900,
-      "requires": ["stack", "clang++", "python3", "awk"]
+      "requires": ["stack", "tulam-toolchain", "python3", "awk"]
     }
   ]
 }

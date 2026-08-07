@@ -71,6 +71,7 @@ documentation in authority order.
 | [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
 | [ProjectDesign.md](ProjectDesign.md) | Project discovery, manifest schema, products, dependencies, lockfiles, and project CLI |
 | [CodegenDesign.md](CodegenDesign.md) | Canonical compiler pipeline, shared executable core, and backend-provider boundary |
+| [ReplDesign.md](ReplDesign.md) | Canonical interactive compilation, isolated ORC execution, and shipped toolchain |
 | [ImplementationPlan.md](ImplementationPlan.md) | Current status, reference targets, dependencies, milestones, acceptance tests |
 
 ## Supporting Documents
@@ -99,6 +100,8 @@ must use the normative surface language and terminology above:
   product, dependency-root, and lockfile boundary.
 - [SeparateCompilationDesign.md](SeparateCompilationDesign.md): typed module
   interfaces, invalidation, and target artifacts.
+- [ReplDesign.md](ReplDesign.md): transactional interactive compilation,
+  worker protocol, failure boundaries, and relocatable release toolchain.
 - [StandardLibrary.md](StandardLibrary.md): generated library API reference; it
   describes current library declarations, not additional language syntax.
 - [backends/LLVMBackendDesign.md](backends/LLVMBackendDesign.md) and

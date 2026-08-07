@@ -20,6 +20,8 @@ Thumbs.db
 
 # Module compilation cache
 .tulam-cache/
+.tulam-toolchain/
+.tulam-release/
 
 # Project build and acquired-dependency artifacts
 .tulam/

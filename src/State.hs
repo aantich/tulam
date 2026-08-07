@@ -37,6 +37,8 @@ import Data.Binary (Binary)
 import qualified Data.Binary as Bin
 import qualified Data.Text.Encoding as TE
 import qualified Data.ByteString as BS
+import Compiler.JITWorker (JITWorker)
+import Compiler.Toolchain (ToolchainBundle)
 
 type NameMap = HashMap Name
 type LTProgram = [(Expr, SourceInfo)]
@@ -548,6 +550,16 @@ data InterpreterState = InterpreterState {
     -- because phase 1 may already have populated declarations from that module.
     compilationBlocked :: Maybe String
     , diagnosticBuffer :: [Diagnostic] -- batch SARIF aggregation, in emission order
+    , replWorker :: Maybe JITWorker
+    , replToolchainBundle :: Maybe ToolchainBundle
+    , replSubmissionCount :: !Int
+    , replArtifactDirectory :: Maybe FilePath
+    , replLoadedFiles :: [FilePath]
+    , replCompilerRoot :: Maybe FilePath
+    , replNoStdlib :: Bool
+    , replProjectModules :: [(String, FilePath)]
+    , replProjectSourceRoots :: [FilePath]
+    , replProjectLabel :: Maybe String
 }
 
 instance Show InterpreterState where
@@ -569,7 +581,17 @@ emptyIntState = InterpreterState {
     moduleParsedExprs = Map.empty,
     deferredTCModules = [],
     compilationBlocked = Nothing,
-    diagnosticBuffer = []
+    diagnosticBuffer = [],
+    replWorker = Nothing,
+    replToolchainBundle = Nothing,
+    replSubmissionCount = 0,
+    replArtifactDirectory = Nothing,
+    replLoadedFiles = [],
+    replCompilerRoot = Nothing,
+    replNoStdlib = False,
+    replProjectModules = [],
+    replProjectSourceRoots = [],
+    replProjectLabel = Nothing
 }
 
 -- | Per-pass optimization flags
@@ -725,7 +747,17 @@ initializeInterpreter = return $ InterpreterState {
     moduleParsedExprs = Map.empty,
     deferredTCModules = [],
     compilationBlocked = Nothing,
-    diagnosticBuffer = []
+    diagnosticBuffer = [],
+    replWorker = Nothing,
+    replToolchainBundle = Nothing,
+    replSubmissionCount = 0,
+    replArtifactDirectory = Nothing,
+    replLoadedFiles = [],
+    replCompilerRoot = Nothing,
+    replNoStdlib = False,
+    replProjectModules = [],
+    replProjectSourceRoots = [],
+    replProjectLabel = Nothing
 }
 
 -- | Apply a pure lambda transformation to both topLambdas and instanceLambdas.
@@ -735,11 +767,37 @@ transformLambdaMaps f env = env
     , instanceLambdas = Map.map f (instanceLambdas env)
     }
 
--- | Preferred helper for raw-lambda rewrites.
--- Any mutation of raw lambda maps invalidates elaborated lambda caches and
--- their binder metadata snapshots.
+-- | Preferred helper for raw-lambda rewrites. In incremental compiler clients,
+-- most declarations have already crossed the checked Stage-R boundary. Keep
+-- those representations when the rewrite is idempotent and invalidate only
+-- keys whose raw declaration actually changed.
 transformRawLambdaMaps :: (Lambda -> Lambda) -> Environment -> Environment
-transformRawLambdaMaps f = clearElaboratedLambdas . transformLambdaMaps f
+transformRawLambdaMaps f env = env
+    { topLambdas = topLambdas'
+    , instanceLambdas = instanceLambdas'
+    , topLambdasElab = keepUnchanged changedTop (topLambdasElab env)
+    , instanceLambdasElab = keepUnchanged changedInstances
+        (instanceLambdasElab env)
+    , topLambdasR = keepUnchanged changedTop (topLambdasR env)
+    , instanceLambdasR = keepUnchanged changedInstances
+        (instanceLambdasR env)
+    , topLambdaBinderInfo = keepUnchanged changedTop
+        (topLambdaBinderInfo env)
+    , instanceLambdaBinderInfo = keepUnchanged changedInstances
+        (instanceLambdaBinderInfo env)
+    }
+  where
+    topLambdas' = Map.map f (topLambdas env)
+    instanceLambdas' = Map.map f (instanceLambdas env)
+    changedTop = changedKeys (topLambdas env) topLambdas'
+    changedInstances = changedKeys (instanceLambdas env) instanceLambdas'
+    changedKeys old new = Set.fromList
+      [ key
+      | (key, lambda) <- Map.toList new
+      , Map.lookup key old /= Just lambda
+      ]
+    keepUnchanged changed = Map.filterWithKey
+      (\key _ -> not (Set.member key changed))
 
 -- | Lambda representation tag: raw Surface vs elaborated (with Typed wrappers).
 data LambdaRep = RawLambdaRep | ElabLambdaRep

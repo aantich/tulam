@@ -17,12 +17,18 @@ source
 → shared effect lowering
 → verify → optimize → verify
 → native LIR → LLVM
-→ clang++ and runtime
+→ compiler-shipped clang++/LLD and runtime bitcode
 ```
 
 There is no Surface-to-backend fallback. The provider receives an immutable
 closed program with exact entries, signatures, call intent, evidence, layouts,
 and origins.
+
+The released compiler carries its pinned LLVM worker, Clang, LLD, runtime
+artifact, compiler runtime archive, and private shared libraries. Native builds
+do not search the host `PATH` or require an installed LLVM SDK. The no-argument
+shell shares this pipeline through LLVM emission, then loads a namespaced module
+in an isolated out-of-process ORC worker.
 
 ## Optimizations
 
@@ -73,4 +79,4 @@ Native compilation closes typing and evidence before lowering, optimizes one
 verified runtime core, and hands an environment-free artifact to LLVM. Future
 providers must enter at the same boundary.
 
-Further details: [Codegen Design](../CodegenDesign.md) and [LLVM Backend Design](../backends/LLVMBackendDesign.md).
+Further details: [Codegen Design](../CodegenDesign.md), [Compiled REPL](../ReplDesign.md), and [LLVM Backend Design](../backends/LLVMBackendDesign.md).

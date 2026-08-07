@@ -21,6 +21,7 @@ authority and terminology.
 - [Project Design](doc/ProjectDesign.md): manifests, products, dependencies, and lockfiles
 - [Implementation Plan](doc/ImplementationPlan.md): current status and roadmap
 - [Compiler Pipeline](doc/CodegenDesign.md): canonical shared pipeline and provider boundary
+- [Compiled REPL](doc/ReplDesign.md): isolated ORC execution and shipped toolchain
 - [Typed Elaboration](doc/UnifiedTypeDesign.md): typed elaboration boundary
 
 ## Build and Run
@@ -31,10 +32,11 @@ stack exec tulam
 stack test
 ```
 
-The no-argument front-end shell loads `lib/Base.tl`, but interactive execution
-is intentionally disabled until it is rebuilt on the canonical artifact
-pipeline. In a directory containing `tulam.project.tl`, the project driver
-discovers the nearest manifest:
+The no-argument shell loads `lib/Base.tl` and executes expressions by compiling
+them through the canonical RuntimeCore/native pipeline into an isolated LLVM
+ORC worker. In a directory containing `tulam.project.tl`, it also loads the
+selected project context. The batch project driver discovers the same nearest
+manifest:
 
 ```bash
 stack exec tulam -- check
@@ -50,10 +52,13 @@ The manifest is a restricted pure Tulam value checked against
 Git dependencies, abstract target profiles, and defaults. `--locked` requires
 an unchanged `tulam.lock`; `--offline` prevents dependency acquisition.
 
-The native shell command remains available for compiler development:
+The shell supports persistent declarations, expressions, project reload, and
+native artifact inspection:
 
 ```text
 :load path/to/file.tl
+:type expression
+:worker
 :compile native functionName
 :quit
 ```
@@ -79,6 +84,7 @@ stack test
 ./tests/run_phase_programs.sh
 ./tests/run_projects.sh
 ./tests/run_diagnostics.sh
+./tests/run_repl.sh
 ./tests/run_native.sh
 ./tests/run_classes.sh
 ./tests/run_awfy.sh

@@ -1165,7 +1165,7 @@
       "baseline": "xfail",
       "targets": ["llvm"],
       "features": ["targets.blocks", "targets.foreign", "targets.refinement", "interop.composition", "interop.extern", "interop.boundaries", "evidence.instances"],
-      "knownGap": {"phase": 10, "issue": "Link a native foreign provider selected through target evidence refinement", "observedStage": "backend", "observedPattern": "TLC-TOOL-0001.*Undefined symbols.*f25_foreign_measure"}
+      "knownGap": {"phase": 10, "issue": "Link a native foreign provider selected through target evidence refinement", "observedStage": "backend", "observedPattern": "TLC-TOOL-0001.*[Uu]ndefined symbol[s]?:?.*f25_foreign_measure"}
     },
     {
       "id": "concurrency-composition",
@@ -1703,7 +1703,7 @@
       "expectation": "reject",
       "baseline": "pass",
       "targets": ["frontend"],
-      "diagnosticPattern": "TLC-EFFECT-0005.*resume.*finally",
+      "diagnosticPattern": "TLC-EFFECT-0005.*(resume.*final|final.*resume)",
       "features": ["effects.declaration", "effects.handlers", "effects.resumption", "effects.finalization", "static.strict"]
     },
     {

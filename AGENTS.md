@@ -116,7 +116,7 @@ identical invocations.
 
 ```bash
 stack build              # Build
-stack exec tulam         # Front-end shell; interactive execution is intentionally disabled
+stack exec tulam         # Canonical compiled shell over the isolated LLVM ORC worker
 stack test               # Run tests (test/Spec.hs)
 stack clean              # Clean build artifacts
 ```
@@ -131,14 +131,17 @@ acquisition. See `doc/ProjectDesign.md`; do not invent a second manifest shape.
 
 The project uses Stack with Hpack (`package.yaml` generates `tulam.cabal`). Edit `package.yaml` for dependency changes, not `tulam.cabal` directly.
 
-## Front-end Shell Commands
+## Compiled Shell Commands
 
-The no-argument shell can load/check files and inspect checked declarations.
-Interactive expression execution is intentionally unavailable until it is
-rebuilt as a client of the canonical compiled-artifact pipeline.
+The no-argument shell supports persistent checked declarations, expressions,
+load/reload/reset, project context, inspection, and feedback controls. Every
+expression compiles through strict Stage-R, artifact-local RuntimeCore, shared
+verify/optimize/verify, the frozen native provider, namespaced LLVM, and the
+isolated ORC worker. It has no evaluator fallback.
 
 ### Native LLVM commands
 - `:compile native <func>` — Compile to native binary via LLVM (output: `/tmp/tulam_native`)
+- `:worker` / `:worker restart` — Inspect or restart the isolated ORC worker
 
 ## Testing
 
@@ -175,6 +178,12 @@ stack test                     # Compiler unit suite; native remains the referen
 ### Project-system acceptance
 ```bash
 ./tests/run_projects.sh        # Manifests, graphs, dependencies, locks, products, native execution
+```
+
+### Compiled REPL and release acceptance
+```bash
+./tests/run_repl.sh            # Sessions, project context, trace, fallback, crash, SIGINT
+./tests/run_release_bundle.sh  # Relocatable ORC+AOT bundle; requires pinned LLVM/LLD to stage
 ```
 
 ### Mandatory surface-language conformance
@@ -308,13 +317,17 @@ verification/optimization pipeline.
 | `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
 | `src/Compiler/RuntimeCore.hs` | Immutable canonical executable core: exact entry points, CLM bodies, checked runtime signatures, origins, validation, and reference discovery. |
 | `src/Compiler/RuntimePipeline.hs` | Shared pure verify→optimize→verify pipeline over one closed runtime-core artifact. |
+| `src/Compiler/REPL.hs` | Transactional interactive declarations and expressions over the canonical native artifact pipeline. |
+| `src/Compiler/JITProtocol.hs` | Versioned data-only compiler/worker JSON Lines contract. |
+| `src/Compiler/JITWorker.hs` | Crash-isolated persistent ORC worker client, timeout, and lifecycle handling. |
+| `src/Compiler/Toolchain.hs` | Compiler-shipped LLVM toolchain manifest discovery and validation. |
 | `src/Compiler/TargetProvider.hs` | Generic immutable target-provider plan: stable target/type/operation identities plus checked representation and operation associations. |
 | `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). |
 | `src/Project.hs` | Restricted manifest evaluation, project discovery/validation, module/package graph planning, pinned dependency acquisition, hashing, and lockfiles. |
 | `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core and a checked `ProviderPlan`; `NativeProvider.hs` is the environment-free provider boundary; `CLMToLIR.hs`, `LIRToLLVM.hs`, and `NativeCompile.hs` lower and emit/link the artifact. `lib/Backend/LLVM/Native.tl` owns Tulam-to-LLVM representation and operation associations; Haskell owns the closed LLVM vocabulary and encoding. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
 | `runtime/LLVM/` | C++ runtime for native backend: `tlm_runtime.cpp` (arena allocator, string ops, printing, mutable refs/arrays, clock), `tlm_object.hpp` (heap object layout: 8-byte header + fields). |
 | `lib/Backend/LLVM/Native.tl` | Native backend stdlib: algebra instances mapping to LLVM inline ops and C runtime calls. Effect handlers for Console, FileIO, Ref, MutArray, Clock. |
-| `app/Main.hs` | Haskeline front-end shell, file loading, inspection, and native compilation dispatch. Interactive expression execution remains disabled until rebuilt over the canonical artifact pipeline. |
+| `app/Main.hs` | Haskeline compiled shell, project-aware file loading, inspection, feedback, and native compilation dispatch. |
 
 ### Monad Stack
 

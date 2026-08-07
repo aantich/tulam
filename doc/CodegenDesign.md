@@ -71,6 +71,13 @@ The following are architectural invariants, not migration preferences:
    evaluator, REPL cache, or convenience command is never allowed to become a
    second compiler pipeline.
 
+The compiled REPL now satisfies this invariant. Its hidden expression entries
+flow through the same artifact builder and provider boundary as batch native
+builds. The persistent out-of-process ORC loader consumes only namespaced LLVM
+modules and cannot inspect Surface, Stage-R, RuntimeCore, or compiler state.
+Worker and shipped-toolchain details are defined in
+[ReplDesign.md](ReplDesign.md).
+
 Any path that violates one of these invariants is dead code or a compiler bug
 and must be removed, not maintained as a compatibility path.
 
@@ -399,7 +406,7 @@ TargetRegion
  -> verify optimized runtime core
  -> native provider: runtime core to LIR
  -> LLVM IR emission
- -> clang++/runtime link
+ -> compiler-shipped clang++/LLD/runtime link
  -> executable or emitted LLVM artifact
 ```
 
@@ -422,6 +429,20 @@ executor support, and diagnostics. ABI version is in artifact identity.
 Native optimization includes unboxing, scalar replacement, closure lifting,
 decision trees, tail calls, Perceus reuse, vectorization, law-gated bulk fusion,
 and target-library calls. Each optimization consumes typed semantic facts.
+
+### 14.4 Interactive and release execution
+
+Batch AOT and interactive ORC compilation share everything through LLVM
+emission. AOT invokes the compiler-shipped Clang, LLD, and runtime bitcode.
+Interactive execution writes a generation-namespaced LLVM module and sends its
+path and entry symbol to the version-matched isolated worker. A worker startup
+failure may use AOT as a correctness fallback; an execution failure is never
+replayed because the expression may already have performed effects.
+
+Release manifests use relocatable tool paths and carry the private dynamic
+library closure. The compiler must not search the host `PATH` for backend
+tools. Platform runtime libraries supplied by the operating system remain the
+normal executable ABI, not a compiler build dependency.
 
 ## 15. .NET Provider
 

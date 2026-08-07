@@ -55,7 +55,13 @@ import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
 import CLMOptimize (CLMOptPass(..), allCLMPasses, freeVarsCLM)
 import Backends.LLVM.CLMToLIR (ExternInfo(..), ExternKind(..))
 import Backends.LLVM.LIR (LType(..))
+import qualified Backends.LLVM.LIR as LIR
+import Backends.LLVM.LIRNamespace (namespaceLIRModule)
 import Backends.LLVM.ProviderPlan
+import Compiler.JITProtocol
+import Compiler.Toolchain (pinnedLLVMVersion)
+import Data.Aeson (eitherDecode, encode)
+import qualified Data.ByteString.Lazy.Char8 as LazyByteString
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -151,6 +157,54 @@ main = do
                 validateStageRegistry `shouldBe` []
                 validateDiagnosticRegistry `shouldBe` []
 
+            it "registers every compiled REPL and worker stage" $ do
+                map (fmap passStatus . lookupPass . PassId)
+                  ["jit.module", "jit.worker.start", "jit.execute"]
+                  `shouldBe` map Just
+                    [StageImplemented, StageImplemented, StageImplemented]
+
+            it "uses an explicit versioned worker protocol" $ do
+                let request = JITLoadAndRun 7 "/tmp/module.ll" "entry_7"
+                    encoded = encode request
+                eitherDecode encoded `shouldBe` Right request
+                LazyByteString.unpack encoded `shouldSatisfy`
+                  isInfixOf "\"command\":\"load-run\""
+                LazyByteString.unpack encoded `shouldNotSatisfy`
+                  isInfixOf "JITLoadAndRun"
+
+            it "pins the worker build to the compiler LLVM version" $ do
+                versionFile <- readFile "toolchain/llvm-version.txt"
+                filter (`notElem` (" \t\r\n" :: String)) versionFile
+                  `shouldBe` pinnedLLVMVersion
+
+            it "namespaces definitions and all internal symbol references" $ do
+                let callee = LIR.LFunction "callee" [] LIR.LTInt64
+                      [LIR.LBlock "entry" []
+                        (LIR.LRet (LIR.LLitInt 3 LIR.LTInt64))] False []
+                    caller = LIR.LFunction "caller" [] LIR.LTInt64
+                      [LIR.LBlock "entry"
+                        [ ("value", LIR.LCall "callee" [] LIR.LTInt64)
+                        , ("pointer", LIR.LCopy (LIR.LFuncRef "callee"))
+                        , ("text", LIR.LCopy (LIR.LLitString "literal" "ok"))
+                        ]
+                        (LIR.LRet (LIR.LVar "value" LIR.LTInt64))]
+                      False []
+                    original = LIR.LModule "module"
+                      [LIR.LGlobalString "literal" "ok"] [callee, caller] []
+                    namespaced = namespaceLIRModule "generation_4_" original
+                    [_, rewrittenCaller] = LIR.lmodFuncs namespaced
+                    [rewrittenBlock] = LIR.lfuncBlocks rewrittenCaller
+                map LIR.lfuncName (LIR.lmodFuncs namespaced)
+                  `shouldBe` ["generation_4_callee", "generation_4_caller"]
+                map LIR.globalName (LIR.lmodGlobals namespaced)
+                  `shouldBe` ["generation_4_literal"]
+                LIR.lblockInstrs rewrittenBlock `shouldBe`
+                  [ ("value", LIR.LCall "generation_4_callee" [] LIR.LTInt64)
+                  , ("pointer", LIR.LCopy (LIR.LFuncRef "generation_4_callee"))
+                  , ("text", LIR.LCopy
+                      (LIR.LLitString "generation_4_literal" "ok"))
+                  ]
+
             it "tracks implemented and future provider insertion points" $ do
                 let statuses = [(unStageId (stageId descriptor), stageStatus descriptor)
                                | descriptor <- allStages]
@@ -223,6 +277,17 @@ main = do
                   , "compile2JSpass"
                   , "Backends.Bytecode"
                   ]
+
+            it "keeps interactive execution on the canonical artifact path" $ do
+                replSource <- readFile "src/Compiler/REPL.hs"
+                nativeSource <- readFile "src/Backends/LLVM/NativeCompile.hs"
+                replSource `shouldSatisfy` isInfixOf "compileNativeJITModule"
+                replSource `shouldSatisfy` isInfixOf "runJITModule"
+                replSource `shouldSatisfy` (not . isInfixOf "evalCLMPure")
+                replSource `shouldSatisfy` (not . isInfixOf "exprToCLM")
+                nativeSource `shouldSatisfy` isInfixOf "buildNativeArtifact"
+                nativeSource `shouldSatisfy` isInfixOf "prepareNativeArtifact"
+                nativeSource `shouldSatisfy` isInfixOf "namespaceLIRModule"
 
             it "keeps Tulam-to-LLVM mappings out of native lowering code" $ do
                 clmLowering <- readFile "src/Backends/LLVM/CLMToLIR.hs"

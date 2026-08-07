@@ -1,0 +1,16 @@
+--- !tapi-tbd
+tbd-version:     4
+targets:         [ arm64-macos, x86_64-macos ]
+install-name:    '/usr/lib/libSystem.B.dylib'
+exports:
+  - targets:         [ arm64-macos, x86_64-macos ]
+    symbols:         [ ___stack_chk_fail, ___stack_chk_guard, ___stderrp,
+                       ___stdoutp, _abort, _acos, _acosf, _asin,
+                       _asinf, _atan, _atanf, _clock_gettime, _cos, _cosf,
+                       _bzero, _exit, _exp, _expf, _fabs, _fabsf, _fflush, _fprintf,
+                       _free, _fwrite, _log, _logf, _mach_absolute_time,
+                       _mach_timebase_info, _malloc, _memcpy, _memmove,
+                       _memset, _pow, _powf, _printf, _putchar, _realloc,
+                       _sin, _sinf, _snprintf, _sqrt, _sqrtf, _strcmp,
+                       _strdup, _strlen, _tan, _tanf ]
+...

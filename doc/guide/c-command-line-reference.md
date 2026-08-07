@@ -14,8 +14,9 @@
 | `explain CODE` | Explain a registered diagnostic code |
 | `stages` | List registered compiler stages |
 
-Running `tulam` with no command opens the front-end inspection shell;
-interactive expression execution there is currently disabled.
+Running `tulam` with no command opens the canonical compiled shell. It accepts
+persistent declarations and expressions, discovers project context, and
+executes through an isolated LLVM ORC worker. `:help` lists shell commands.
 
 ## Selection and artifacts
 

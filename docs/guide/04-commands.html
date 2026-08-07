@@ -115,7 +115,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <li><a href="#profiles-and-product-selection" id="toc-profiles-and-product-selection">Profiles and product selection</a></li>
 <li><a href="#dependencies-and-locks" id="toc-dependencies-and-locks">Dependencies and locks</a></li>
 <li><a href="#single-file-commands-remain-available" id="toc-single-file-commands-remain-available">Single-file commands remain available</a></li>
-<li><a href="#the-front-end-shell" id="toc-the-front-end-shell">The front-end shell</a></li>
+<li><a href="#the-compiled-shell" id="toc-the-compiled-shell">The compiled shell</a></li>
 <li><a href="#useful-feedback-options" id="toc-useful-feedback-options">Useful feedback options</a></li>
 <li><a href="#recap" id="toc-recap">Recap</a></li>
 </ul></li>
@@ -278,7 +278,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <p>Select another product either positionally or with an option:</p>
 <div class="sourceCode" id="cb11"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb11-1"><a href="#cb11-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check tests</span>
 <span id="cb11-2"><a href="#cb11-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--product</span> tests</span></code></pre></div>
-<p>Use <code>check</code> frequently. It gives the shortest feedback loop and does not invoke the native host toolchain.</p>
+<p>Use <code>check</code> frequently. It gives the shortest feedback loop and does not invoke the compiler-shipped native toolchain.</p>
 <h2 id="run"><code>run</code></h2>
 <div class="sourceCode" id="cb12"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb12-1"><a href="#cb12-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> run</span></code></pre></div>
 <p>This checks the default executable product, builds it for the selected profile, and runs it. Our example prints:</p>
@@ -333,17 +333,23 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <span id="cb26-2"><a href="#cb26-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> run path/to/file.tl</span>
 <span id="cb26-3"><a href="#cb26-3" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build path/to/file.tl <span class="at">--output</span> ./program</span></code></pre></div>
 <p>A positional argument ending in <code>.tl</code> selects a file. A positional name such as <code>app</code> selects a project product. The distinction is intentional.</p>
-<h2 id="the-front-end-shell">The front-end shell</h2>
-<p>Running <code>tulam</code> with no command opens the front-end shell. It can load and check files and inspect declarations. Interactive expression execution is intentionally disabled until it can be rebuilt as a client of the same canonical compiled-artifact pipeline used by <code>run</code> and <code>build</code>.</p>
-<p>For application development, prefer the batch and project commands in this chapter. They exercise the path that defines valid compiled programs.</p>
+<h2 id="the-compiled-shell">The compiled shell</h2>
+<p>Running <code>tulam</code> with no command opens the canonical compiled shell. It loads the standard library and, when present, the nearest project’s selected product and profile. Declarations persist after successful checking; expressions compile through the same RuntimeCore and native-provider path used by <code>run</code> and <code>build</code>.</p>
+<pre class="text"><code>function twice(x:Int) : Int = x * 2
+twice(21)
+:type twice
+:worker
+:reset</code></pre>
+<p>The expression prints <code>42</code>. Invalid declarations are rolled back, so the last valid session remains usable. <code>:{</code> and <code>:}</code> delimit multiline input; <code>:load</code>, <code>:reload</code>, and <code>:reset</code> preserve normal project/module rules. Native code runs in an isolated LLVM ORC worker. A crash or Ctrl-C discards that worker while retaining the checked session.</p>
+<p>Use <code>--verbosity trace --diagnostic-detail detailed</code> to see every canonical artifact pass for an expression. See <a href="https://github.com/aantich/tulam/blob/main/doc/ReplDesign.md">Canonical Compiled REPL</a> for architecture and failure behavior.</p>
 <h2 id="useful-feedback-options">Useful feedback options</h2>
 <p>The compiler can adjust human diagnostics and emit machine-readable output:</p>
-<div class="sourceCode" id="cb27"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb27-1"><a href="#cb27-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--diagnostic-detail</span> detailed</span>
-<span id="cb27-2"><a href="#cb27-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--verbosity</span> trace</span>
-<span id="cb27-3"><a href="#cb27-3" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--message-format</span> jsonl</span>
-<span id="cb27-4"><a href="#cb27-4" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--message-format</span> sarif</span>
-<span id="cb27-5"><a href="#cb27-5" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> explain TLC-PROJECT-0018</span>
-<span id="cb27-6"><a href="#cb27-6" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> stages</span></code></pre></div>
+<div class="sourceCode" id="cb28"><pre class="sourceCode bash"><code class="sourceCode bash"><span id="cb28-1"><a href="#cb28-1" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--diagnostic-detail</span> detailed</span>
+<span id="cb28-2"><a href="#cb28-2" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> build <span class="at">--verbosity</span> trace</span>
+<span id="cb28-3"><a href="#cb28-3" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--message-format</span> jsonl</span>
+<span id="cb28-4"><a href="#cb28-4" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> check <span class="at">--message-format</span> sarif</span>
+<span id="cb28-5"><a href="#cb28-5" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> explain TLC-PROJECT-0018</span>
+<span id="cb28-6"><a href="#cb28-6" aria-hidden="true" tabindex="-1"></a><span class="ex">tulam</span> stages</span></code></pre></div>
 <p>Trace mode reports bounded compilation telemetry and pass timings; it does not dump whole intermediate programs. Stable diagnostic codes can be explained with <code>tulam explain CODE</code>.</p>
 <h2 id="recap">Recap</h2>
 <p>The normal workflow is:</p>

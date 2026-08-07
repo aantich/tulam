@@ -326,7 +326,7 @@
           <li class="done">120/120 backend parity checks</li>
           <li class="done">Strict AWFY failure detection</li>
           <li class="done">Positive timing and verification gates</li>
-          <li class="planned">Record toolchain and target profile</li>
+          <li class="done">Pinned, relocatable native toolchain</li>
         </ul>
       </div>
     </div>
@@ -346,6 +346,7 @@
           <li class="done">Standard library reaches zero strict type errors</li>
           <li class="done">Zero residual standard-library type metas</li>
           <li class="done">Typed project manifests, dependency graphs, and lockfiles</li>
+          <li class="done">Compiled project-aware REPL over LLVM ORC</li>
         </ul>
       </div>
       <div class="status-card">
@@ -354,6 +355,7 @@
           <li class="done">146-case surface-language catalog</li>
           <li class="done">26 phase programs with 148 native assertions</li>
           <li class="done">31 project, product, dependency, and lock checks</li>
+          <li class="done">Relocatable ORC and AOT release checks</li>
           <li class="done">Nine verified native AWFY workloads</li>
         </ul>
       </div>
@@ -362,6 +364,7 @@
         <ul class="status-list">
           <li class="done">Pi, Sigma, evidence, repr, and effect foundations</li>
           <li class="done">Multi-module project and lockfile foundation</li>
+          <li class="done">Persistent compiled REPL and shipped toolchain</li>
           <li class="planned">Runtime parity and explicit laziness</li>
           <li class="planned">Targets, acceleration, interop, and concurrency</li>
         </ul>
@@ -390,7 +393,7 @@ $ git clone https://github.com/aantich/tulam.git
 $ cd tulam
 $ stack build
 
-<span class="cm"># Open the front-end inspection shell (interactive execution is being rebuilt)</span>
+<span class="cm"># Open the persistent compiled shell (LLVM ORC, with isolated AOT startup fallback)</span>
 $ stack exec tulam
 
 <span class="cm"># In a directory containing tulam.project.tl</span>
@@ -403,6 +406,7 @@ $ stack exec tulam -- project graph
 $ stack test
 $ ./tests/run_conformance.sh
 $ ./tests/run_projects.sh
+$ ./tests/run_repl.sh
 
 <span class="cm"># Native build: preserve multiply/add rounding boundaries (default)</span>
 $ stack exec tulam -- build example.tl --backend native --entry main --fp-contract=off

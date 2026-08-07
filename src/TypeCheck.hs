@@ -6852,33 +6852,18 @@ typeAnnotatePass = do
         topLams' = Map.map (annotateLambdaTypes tcEnv) (topLambdas env)
         -- Annotate instanceLambdas
         instLams' = Map.map (annotateLambdaTypes tcEnv) (instanceLambdas env)
-        changedTop = changedKeys (topLambdas env) topLams'
-        changedInst = changedKeys (instanceLambdas env) instLams'
-        keepUnchanged changed = Map.filterWithKey (\k _ -> not (Set.member k changed))
-        -- Invalidate only representations whose raw Lambda actually changed.
-        -- Clearing the whole environment erased Stage-R for previously compiled
-        -- modules whenever one new shell file was loaded.
-        envInvalidated = env
+        -- Annotation refines the raw Surface view. It must never invalidate a
+        -- previously checked Stage-R declaration: only a successful type-check
+        -- of that declaration has the witness map needed to replace Stage-R.
+        -- This matters for incremental clients, where re-annotating the
+        -- accumulated environment used to rebuild older declarations with an
+        -- empty evidence map before checking the new submission.
+        env' = env
             { topLambdas = topLams'
             , instanceLambdas = instLams'
-            , topLambdasElab = keepUnchanged changedTop (topLambdasElab env)
-            , instanceLambdasElab = keepUnchanged changedInst (instanceLambdasElab env)
-            , topLambdasR = keepUnchanged changedTop (topLambdasR env)
-            , instanceLambdasR = keepUnchanged changedInst (instanceLambdasR env)
-            , topLambdaBinderInfo = keepUnchanged changedTop (topLambdaBinderInfo env)
-            , instanceLambdaBinderInfo = keepUnchanged changedInst (instanceLambdaBinderInfo env)
             }
-        rebuildOne e (k, lam) = case toStageRLambda e Map.empty (k, lam) of
-            Just (n, rlam) -> storeElaboratedLambdaR n rlam e
-            Nothing -> e
-        changedTopLams = [(k, lam) | (k, lam) <- Map.toList topLams', Set.member k changedTop]
-        changedInstLams = [(k, lam) | (k, lam) <- Map.toList instLams', Set.member k changedInst]
-        env' = Prelude.foldl rebuildOne envInvalidated (changedTopLams ++ changedInstLams)
     modify (\s -> s { currentEnvironment = env' })
     verboseLog "  Pass 3.1: type annotation complete"
-  where
-    changedKeys old new = Set.fromList
-        [ k | (k, lam) <- Map.toList new, Map.lookup k old /= Just lam ]
 
 -- | Annotate a single Lambda with inferred types where they are UNDEFINED.
 -- Uses TCRelaxed so inference failures don't crash — we just keep the original.

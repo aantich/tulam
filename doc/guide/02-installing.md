@@ -1,20 +1,23 @@
 # Installing tulam and editor support
 
-tulam is currently built from source. A normal installation therefore has two
-layers: the Haskell toolchain builds the compiler, and a C++ toolchain turns
-the compiler's generated LLVM into native executables.
+tulam is currently built from source. Development builds need Haskell and the
+pinned LLVM toolchain once, when assembling the compiler distribution. The
+resulting release carries its own ORC worker, Clang, LLD, compiler runtime, and
+native runtime artifact. End users do not install LLVM, Xcode, Command Line
+Tools, or a C++ toolchain separately.
 
 This chapter uses the repository checkout directly. That keeps the commands
 reproducible while the compiler is under active development.
 
 ## What you need
 
-Install these tools before building tulam:
+Install these tools before building tulam from source:
 
 - **Git**, to obtain and update the repository;
-- **Stack**, the Haskell build tool used by this project; and
-- **`clang++`**, with C++17 and link-time optimization support, for the LLVM
-  native target.
+- **Stack**, the Haskell build tool used by this project;
+- **LLVM 22.1.8**, used to build the version-matched ORC worker and runtime
+  bitcode; and
+- **LLD 22.1.8**, used to assemble the compiler-shipped native linker.
 
 Stack resolves and installs the matching GHC compiler and Haskell dependencies.
 You do not need an existing Haskell development environment beyond Stack.
@@ -24,14 +27,14 @@ Check that the commands are visible:
 ```bash
 git --version
 stack --version
-clang++ --version
+/path/to/llvm/bin/llvm-config --version
+/path/to/lld/bin/ld.lld --version   # Linux
+/path/to/lld/bin/ld64.lld --version # macOS
 ```
 
-The exact installation command for these tools depends on your operating
-system. Use the official package or installer for each tool. If `stack build`
-succeeds but native compilation later reports `clang++` as missing, the Haskell
-compiler is installed correctly and only the native host toolchain still needs
-attention.
+The exact installation command depends on your operating system. The LLVM
+version must match `toolchain/llvm-version.txt`; an arbitrary host `clang++` is
+not used as a fallback.
 
 > **Platform status:** LLVM native is the current reference backend. Building
 > the tulam compiler and using tulam's planned .NET target are different things;
@@ -61,6 +64,18 @@ stack build
 
 The first build can take longer because Stack may download the selected GHC
 toolchain and package snapshot. Later builds are incremental.
+
+Build the development native bundle with the pinned LLVM installation:
+
+```bash
+TULAM_LLVM_ROOT=/path/to/llvm \
+TULAM_LLD_ROOT=/path/to/lld \
+./tools/build-jit-worker.sh
+```
+
+This creates the ignored `.tulam-toolchain/` development bundle. The compiler
+validates its LLVM version, JIT protocol, operating system, architecture,
+runtime artifact, linker, and link settings before execution.
 
 Ask the built compiler for its command summary:
 
@@ -100,23 +115,22 @@ stack --stack-yaml /path/to/tulam/stack.yaml exec tulam -- check
 Replace `/path/to/tulam` with the absolute path of your checkout. The compiler
 will discover the nearest `tulam.project.tl` from your current directory.
 
-You may also use `stack install` to place `tulam` in Stack's local binary
-directory:
+`stack install` can place only the Haskell executable in Stack's local binary
+directory. Native execution also needs the standard library and toolchain, so
+use release staging for a standalone installation tree:
 
 ```bash
-stack install
-tulam --help
+TULAM_LLVM_ROOT=/path/to/llvm \
+TULAM_LLD_ROOT=/path/to/lld \
+TULAM_RELEASE_OUTPUT=/path/to/tulam-release \
+./tools/stage-release.sh
+
+/path/to/tulam-release/bin/tulam --help
 ```
 
-Whether the second command is immediately available depends on whether Stack's
-binary directory is on your `PATH`. Stack can report that directory with:
-
-```bash
-stack path --local-bin
-```
-
-The guide continues to spell commands as `stack exec tulam -- ...` so that it
-never depends on a machine-specific `PATH` setup.
+Staging computes and relocates the private dynamic-library closure, writes a
+relative schema-3 manifest, and runs clean-environment ORC and AOT smoke tests.
+The guide continues to spell development commands as `stack exec tulam -- ...`.
 
 ## Syntax highlighting
 
@@ -181,7 +195,8 @@ stack exec tulam -- run install-check.tl
 
 The first command exercises parsing, module loading, elaboration, and strict
 checking. The second additionally lowers the checked program through
-RuntimeCore and LLVM, invokes `clang++`, and runs the produced executable. An
+RuntimeCore and LLVM, invokes the validated compiler-shipped Clang/LLD pair,
+and runs the produced executable. An
 output line containing `0` is the expected result; the current native entry
 wrapper prints supported scalar return values.
 
@@ -200,35 +215,38 @@ Open a new terminal after installation and repeat `stack --version`.
 The initial build requires network access to the configured package snapshot.
 Check proxy, certificate, and firewall settings, then rerun `stack build`.
 
-### `clang++` is not found
+### The compiler-shipped toolchain is not found
 
-Install an LLVM/Clang toolchain and confirm `clang++ --version`. tulam invokes
-that command by name for native linking.
+For a source checkout, run `tools/build-jit-worker.sh` with
+`TULAM_LLVM_ROOT` and `TULAM_LLD_ROOT` as shown above. For an installed release,
+keep `bin/tulam` and `lib/tulam/toolchain/` in the same installation prefix.
+Tulam deliberately does not fall back to a `clang++` found on `PATH`.
 
 ### Native linking reports unsupported LTO options
 
-The current native provider asks Clang for link-time optimization. Ensure the
-selected Clang installation includes a compatible linker and LTO support.
+Rebuild the development bundle with exactly the LLVM and LLD version named in
+`toolchain/llvm-version.txt`. Release staging tests LTO before accepting a
+bundle.
 
 ### The compiler cannot find its standard library or native runtime
 
 When using `stack exec`, run it against the tulam repository's `stack.yaml` as
-shown above. The checkout supplies `lib/` and `runtime/LLVM/`, which are compiler
-resources rather than packages fetched by a tulam source project.
+shown above. A release keeps `lib/Base.tl` and `lib/tulam/toolchain/` below the
+same installation root as `bin/tulam`.
 
 ### The shell starts when you expected a build
 
-Running `stack exec tulam` with no tulam command opens the front-end shell.
-Interactive expression execution is intentionally unavailable at present. Use
-`check`, `run`, or `build` for complete programs.
+Running `stack exec tulam` with no tulam command opens the compiled shell.
+Declarations persist and expressions execute through an isolated LLVM ORC
+worker. Use `:help` for shell commands and `:worker` for worker status.
 
 ## Recap
 
 At this point you should be able to:
 
 - build the compiler with `stack build`;
+- build its pinned development toolchain bundle;
 - display its help with `stack exec tulam -- --help`;
-- find both Stack and `clang++` on `PATH`;
 - optionally run the compiler's tests; and
 - open `.tl` files with tulam syntax highlighting.
 

@@ -63,8 +63,8 @@ network acquisition. `--output PATH` overrides the executable artifact path.
 
 Compatibility rules are intentional:
 
-- `tulam` with no command starts the front-end shell; interactive execution is
-  intentionally unavailable until rebuilt on the canonical artifact pipeline;
+- `tulam` with no command starts the canonical compiled shell and loads the
+  selected project context when a manifest is discovered;
 - `tulam check file.tl`, `run file.tl`, and `build file.tl` preserve the
   single-file workflow;
 - project products and single-file execution use LLVM native as the current

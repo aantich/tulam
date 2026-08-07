@@ -24,6 +24,7 @@ import Backends.LLVM.CLMToLIR (lowerFunction, lowerFunctionWithEscapes,
 import Backends.LLVM.ProviderPlan
 import Compiler.TargetProvider
 import Compiler.RuntimeCore
+import Compiler.Toolchain
 import State (CurrentFlags(fpContractMode), FPContractMode(..), defaultFlags,
               fpContractModeName, parseFPContractMode)
 
@@ -593,16 +594,27 @@ compileAndRun :: String -> IO (Either String String)
 compileAndRun ir = do
   let llFile = "/tmp/tulam_test.ll"
       exeFile = "/tmp/tulam_test_exe"
-      runtimeFile = "runtime/LLVM/tlm_runtime.cpp"
   writeFile llFile ir
-  hasRuntime <- doesFileExist runtimeFile
-  if not hasRuntime
-    then return $ Left "runtime/tlm_runtime.cpp not found"
-    else do
-      (exitCode, _stdout, stderr) <- readProcessWithExitCode "clang++"
-        ["-std=c++17", "-O1", llFile, runtimeFile, "-o", exeFile] ""
+  bundleResult <- discoverToolchainBundle
+  case bundleResult of
+    Left problem -> return $ Left problem
+    Right bundle -> do
+      let arguments =
+            ["-O1", "-flto"]
+            ++ toolchainCompileArguments bundle
+            ++ ["-fuse-ld=" ++ toolchainLLD bundle]
+            ++ map ("-L" ++) (toolchainLinkSearchPaths bundle)
+            ++ [ llFile
+               , toolchainRuntimeArtifact bundle
+               , "-o"
+               , exeFile
+               ]
+            ++ map ("-l" ++) (toolchainLinkLibraries bundle)
+      (exitCode, _stdout, stderr) <- readProcessWithExitCode
+        (toolchainClangXX bundle) arguments ""
       case exitCode of
-        ExitFailure n -> return $ Left $ "clang++ failed (exit " ++ show n ++ "): " ++ stderr
+        ExitFailure n -> return $ Left $
+          "bundled clang++ failed (exit " ++ show n ++ "): " ++ stderr
         ExitSuccess -> do
           (runExit, runOut, runErr) <- readProcessWithExitCode exeFile [] ""
           case runExit of

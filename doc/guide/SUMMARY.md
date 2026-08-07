@@ -67,8 +67,7 @@ separators only as far as the example needs them.
 ### 4. [Check, run, build, and test](04-commands.md)
 
 The everyday command-line workflow, the role of `tulam.project.tl`, products
-and profiles, and the current boundary between the front-end shell and compiled
-execution.
+and profiles, and the canonical compiled shell.
 
 ### 5. [A guided tour of the language](05-language-tour.md)
 

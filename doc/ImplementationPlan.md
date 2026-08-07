@@ -42,7 +42,8 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 
 - The Haskell compiler, module loader, canonical RuntimeCore pipeline, and LLVM
   native provider exist. The old interpreter/bytecode/JavaScript compiler paths
-  have been removed; interactive execution will be rebuilt on RuntimeCore.
+  have been removed. Interactive execution now compiles through the same closed
+  RuntimeCore pipeline and isolated native provider as batch artifacts.
 - The parser covers the established ADT, product, record, Pi/Sigma, class,
   structure, effect, repr, module, and target-block baseline.
 - Strict type checking is the default. The standard library reaches zero strict
@@ -60,9 +61,9 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - The shared executable-core pipeline is fixed as effect lowering, verify,
   optimize, verify. Its optimizer is a pure transform over the exact closed
   artifact rather than mutable compiler state. Native then crosses an explicit
-  environment-free provider boundary into LIR, LLVM emission, and the host
-  toolchain; every production pass is registered and invoked through the pass
-  registry.
+  environment-free provider boundary into LIR, LLVM emission, and the
+  compiler-shipped toolchain; every production pass is registered and invoked
+  through the pass registry.
 - Native primitive value/return representations and reachable operation
   associations are declared in `lib/Backend/LLVM/Native.tl`. The native artifact
   adapter validates those algebra instances and extern declarations into an
@@ -100,6 +101,15 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - LLVM has a working verified RuntimeCore -> LIR -> LLVM pipeline, arithmetic, constructors,
   pattern matching, mutation intrinsics, closures in selected paths, and class
   construction/field access.
+- The no-argument shell supports persistent checked declarations, redefinition
+  rollback, multiline input, load/reload/reset, project discovery, type/kind
+  queries, inspection, effects, and native expression execution. Expressions
+  are hidden checked entries compiled through RuntimeCore and generation-
+  namespaced LLVM into a persistent out-of-process ORC worker.
+- LLVM 22.1.8, JIT protocol 1, Clang, LLD, runtime bitcode, compiler runtime,
+  platform link interfaces, and private shared libraries form one validated,
+  relocatable compiler toolchain. Released ORC and AOT execution require no
+  host LLVM installation, linker, Apple SDK, or developer tools.
 
 ### 2.2 Known semantic gaps
 
@@ -155,7 +165,9 @@ diagnostics, and rejection.
 |-------|--------|---------|
 | `tests/run_conformance.sh` | 130 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 146 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 676/676 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, checked provider devirtualization, declarative type/operation plans, typed mutable storage, artifact-wide escape summaries, deterministic LLVM attributes, backend boundaries, and diagnostics |
+| `stack test` | 681/681 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, checked provider devirtualization, declarative type/operation plans, typed mutable storage, artifact-wide escape summaries, deterministic LLVM attributes, canonical REPL boundaries, backend boundaries, and diagnostics |
+| `tests/run_repl.sh` | 6/6 scenarios passing | persistent/project sessions, rollback, n-ary data, classes/evidence/repr/effects, complete registered native trace, optimization equivalence, AOT startup fallback, worker crash recovery, and SIGINT recovery |
+| `tests/run_release_bundle.sh` | passing | stages and relocates the compiler/toolchain, audits dependencies, and proves clean-environment ORC plus AOT execution without host LLVM tools or an SDK |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
 | `tests/run_phase_programs.sh` | passing | all 26 focused Phase 0-6 Tulam programs pass; 148/148 assertions on LLVM native |
@@ -258,8 +270,8 @@ machine data and are not executed as Tulam.
 
 External registries, publication, binary artifacts, semantic interface hashes,
 and content-addressed stores remain Phase 14 work. Single-file compiler use is
-supported; the no-argument shell is front-end-only until interactive execution
-is rebuilt on the canonical artifact pipeline.
+supported; the no-argument shell loads the same project selection and compiles
+interactive expressions through the canonical artifact pipeline.
 
 ## 4. Roadmap Summary
 
@@ -659,11 +671,10 @@ value source gate pass on the LLVM native reference path.
 
 ## 12. Phase 7: Compiled REPL, Runtime and Backend Semantic Parity
 
-**Status: in progress (2026-08-07).** The canonical native artifact pipeline,
-declarative provider freezing, typed mutable storage, artifact-wide reference
-escape summaries, deterministic LLVM emission, and reliable native/C++
-benchmark methodology are implemented. The no-argument shell remains
-front-end-only; its canonical compiled rebuild is the next Phase 7 slice.
+**Status: in progress (2026-08-07).** Phase 7A, the canonical compiled REPL and
+self-contained native toolchain, is complete. Remaining Phase 7 work concerns
+runtime/backend semantic parity, ownership, cleanup, closures, recursive
+handlers, source traces, and optimization safety.
 
 ### Goals
 
@@ -676,7 +687,7 @@ front-end-only; its canonical compiled rebuild is the next Phase 7 slice.
 
 1. One immutable closed RuntimeCore artifact path feeds shared effect lowering,
    verification, optimization, provider freezing, native LIR, LLVM, and the
-   host toolchain.
+   compiler-shipped toolchain.
 2. `Backend.LLVM.Native` declaratively selects primitive storage and operation
    associations; `Ref(a)` and `MutArray(a)` lift the selected element storage.
 3. Closed-artifact escape summaries stack-promote nonescaping references across
@@ -686,47 +697,28 @@ front-end-only; its canonical compiled rebuild is the next Phase 7 slice.
 5. Native/C++ AWFY comparison uses amplified workloads, warm-up, repeated
    process samples, and medians. The current native/C++ geometric mean is 0.94x.
 
-### Phase 7A: Canonical Compiled REPL
+### Phase 7A: Canonical Compiled REPL (complete)
 
-Rebuild the no-argument shell now, before the remaining native-runtime work, as
-a client of the same optimized artifact pipeline used by `build` and `run`.
-The REPL is an interactive compiler driver and execution environment, not a
-target backend and never an evaluator-specific semantic implementation.
+The no-argument shell is now an interactive compiler driver over the sole
+optimized artifact pipeline. It implements transactional declarations,
+redefinition rollback, hidden strict Stage-R expression entries, project-aware
+load/reload/reset, exact result types, and generation-namespaced LLVM modules.
 
-1. Represent the session as an immutable chain of checked module deltas.
-   Accepted declarations, imports, fixities, and redefinitions receive normal
-   source provenance and fresh semantic identities. Until Phase 14 supplies
-   serialized incremental interfaces, the driver may rebuild the accumulated
-   synthetic session module while reusing standard-library and dependency
-   caches.
-2. Parse a submitted expression once, install it as a hidden typed session
-   declaration, and require strict closed Stage-R before requesting an
-   artifact. Never call the type-level `evalCLMPure` evaluator for runtime
-   execution and never lower Surface directly to executable core.
-3. Build every submission through artifact planning, reachability,
-   specialization, shared effect lowering, verify/optimize/verify, the frozen
-   native provider, LIR, LLVM, and the native toolchain. Existing optimization
-   controls may disable registered optimizations for diagnosis, but may not
-   bypass verification or the provider boundary.
-4. Execute the initial artifact in a disposable local worker process. Capture
-   structured result metadata, program stdout/stderr, exit status, timeout,
-   interruption, and crash diagnostics without allowing user code to corrupt
-   the compiler session. In-process LLVM JIT/shared-library loading is a later
-   latency optimization after ownership, ABI, and dynamic artifact lifetimes
-   are production-safe; it is not required for the canonical REPL rebuild.
-5. Support persistent declarations and imports, multiline input, project
-   discovery, load/reload, type/kind/declaration inspection, history/reset,
-   compiler feedback controls, and expression execution. Effectful expressions
-   execute only when their checked rows can be discharged by the selected
-   target context.
-6. Define result presentation without changing language semantics: use existing
-   checked display evidence when available and otherwise report the exact type
-   with a typed opaque-value fallback. Do not add an implicit conversion or
-   target-specific display rule to the language.
-7. Emit the same registered pass events, timings, diagnostics, optimization
-   remarks, color policy, JSON Lines, and SARIF data as batch compilation.
-   Interactive recovery may retain the last valid session after a rejected
-   submission, but no invalid declaration enters a compiled artifact.
+A persistent out-of-process LLVM ORC worker loads those modules through a
+versioned data-only protocol. It captures output and timing while isolating the
+compiler from generated-code faults. Startup/handshake failure uses the same
+module through an isolated AOT correctness fallback. A request that has begun
+execution is never replayed. Crashes, timeouts, and Ctrl-C discard the worker
+while preserving the checked session.
+
+The release toolchain pins LLVM 22.1.8 and ships the worker, Clang, LLD,
+runtime bitcode, compiler runtime archive, platform link interface, and private
+dynamic-library closure. Schema-3 manifests are platform/architecture checked
+and relocatable. Clean-environment release tests prove ORC and AOT operation
+after moving the installation prefix, without host compiler tools or SDKs.
+
+The full architecture, failure semantics, and packaging contract is in
+[ReplDesign.md](ReplDesign.md).
 
 #### REPL acceptance gate
 
@@ -1074,23 +1066,21 @@ These run through all phases and do not get deferred to a cleanup phase.
 Phases 0 through 6 are complete. The highest-value sequence is now:
 
 1. reconcile the Phase 7 executable acceptance matrix in
-   `tests/conformance/catalog.json`, including REPL transcript fixtures,
-   ownership aliasing, closures, dynamic class dispatch, recursive handlers,
-   long-running allocation, and sanitizer cases;
-2. implement Phase 7A, the canonical compiled REPL over disposable native
-   workers, while retaining the existing inspection and feedback commands;
-3. close vector-literal parity and add handler-specialized recursive workers or
+   `tests/conformance/catalog.json`, including ownership aliasing, closures,
+   dynamic class dispatch, recursive handlers, long-running allocation, and
+   sanitizer cases; the separate compiled-REPL and release gates are complete;
+2. close vector-literal parity and add handler-specialized recursive workers or
    equivalent runtime effect frames for `lexical-effect-recursion`;
-4. stabilize the closure ABI and complete portable class-method/super dispatch;
-5. extend the declarative provider plan with ownership/layout facts, then
+3. stabilize the closure ABI and complete portable class-method/super dispatch;
+4. extend the declarative provider plan with ownership/layout facts, then
    implement verified Perceus drop/reuse, borrow inference, mutable write
    barriers, foreign lifetimes, and soak/sanitizer gates;
-6. preserve source traces through specialization and strengthen target-aware
+5. preserve source traces through specialization and strengthen target-aware
    reachability so provider-introduced externs can be pruned safely;
-7. continue measured native optimization, prioritizing the Phase 7 ownership
+6. continue measured native optimization, prioritizing the Phase 7 ownership
    and constructor-reuse foundation behind Towers; retain correctness and
    `--fp-contract=off` as the baseline;
-8. complete the Phase 7 LLVM semantic gate before starting explicit laziness in
+7. complete the Phase 7 LLVM semantic gate before starting explicit laziness in
    Phase 8 or the abstract target graph in Phase 9.
 
 The complete surface-language conformance catalog is the main acceptance gate

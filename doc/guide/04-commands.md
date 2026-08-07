@@ -176,7 +176,7 @@ tulam check --product tests
 ```
 
 Use `check` frequently. It gives the shortest feedback loop and does not invoke
-the native host toolchain.
+the compiler-shipped native toolchain.
 
 ## `run`
 
@@ -335,15 +335,30 @@ tulam build path/to/file.tl --output ./program
 A positional argument ending in `.tl` selects a file. A positional name such as
 `app` selects a project product. The distinction is intentional.
 
-## The front-end shell
+## The compiled shell
 
-Running `tulam` with no command opens the front-end shell. It can load and check
-files and inspect declarations. Interactive expression execution is
-intentionally disabled until it can be rebuilt as a client of the same
-canonical compiled-artifact pipeline used by `run` and `build`.
+Running `tulam` with no command opens the canonical compiled shell. It loads the
+standard library and, when present, the nearest project's selected product and
+profile. Declarations persist after successful checking; expressions compile
+through the same RuntimeCore and native-provider path used by `run` and `build`.
 
-For application development, prefer the batch and project commands in this
-chapter. They exercise the path that defines valid compiled programs.
+```text
+function twice(x:Int) : Int = x * 2
+twice(21)
+:type twice
+:worker
+:reset
+```
+
+The expression prints `42`. Invalid declarations are rolled back, so the last
+valid session remains usable. `:{` and `:}` delimit multiline input; `:load`,
+`:reload`, and `:reset` preserve normal project/module rules. Native code runs
+in an isolated LLVM ORC worker. A crash or Ctrl-C discards that worker while
+retaining the checked session.
+
+Use `--verbosity trace --diagnostic-detail detailed` to see every canonical
+artifact pass for an expression. See [Canonical Compiled REPL](../ReplDesign.md)
+for architecture and failure behavior.
 
 ## Useful feedback options
 

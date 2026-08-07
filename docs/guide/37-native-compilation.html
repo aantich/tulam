@@ -179,8 +179,9 @@ code span.wa { color: #da4453; } /* Warning */</style>
 → shared effect lowering
 → verify → optimize → verify
 → native LIR → LLVM
-→ clang++ and runtime</code></pre>
+→ compiler-shipped clang++/LLD and runtime bitcode</code></pre>
 <p>There is no Surface-to-backend fallback. The provider receives an immutable closed program with exact entries, signatures, call intent, evidence, layouts, and origins.</p>
+<p>The released compiler carries its pinned LLVM worker, Clang, LLD, runtime artifact, compiler runtime archive, and private shared libraries. Native builds do not search the host <code>PATH</code> or require an installed LLVM SDK. The no-argument shell shares this pipeline through LLVM emission, then loads a namespaced module in an isolated out-of-process ORC worker.</p>
 <h2 id="optimizations">Optimizations</h2>
 <p>The shared RuntimeCore pipeline includes safe eta reduction, inlining, constant folding, known-constructor simplification, and dead-code elimination. Native lowering can specialize, unbox, scalar-replace, and use intrinsics only while preserving the canonical semantics.</p>
 <h2 id="build-controls">Build controls</h2>
@@ -197,7 +198,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <p>Do not benchmark compilation when a runner promises execution-only timing, infer language semantics from today’s object layout, or use a native-only intrinsic where a portable algebra already expresses the operation.</p>
 <h2 id="recap">Recap</h2>
 <p>Native compilation closes typing and evidence before lowering, optimizes one verified runtime core, and hands an environment-free artifact to LLVM. Future providers must enter at the same boundary.</p>
-<p>Further details: <a href="https://github.com/aantich/tulam/blob/main/doc/CodegenDesign.md">Codegen Design</a> and <a href="https://github.com/aantich/tulam/blob/main/doc/backends/LLVMBackendDesign.md">LLVM Backend Design</a>.</p>
+<p>Further details: <a href="https://github.com/aantich/tulam/blob/main/doc/CodegenDesign.md">Codegen Design</a>, <a href="https://github.com/aantich/tulam/blob/main/doc/ReplDesign.md">Compiled REPL</a>, and <a href="https://github.com/aantich/tulam/blob/main/doc/backends/LLVMBackendDesign.md">LLVM Backend Design</a>.</p>
     <nav class="docs-chapter-nav" aria-label="Chapter navigation">
       <a class="previous" href="36-diagnostics-and-testing.html"><span>Previous</span><strong>Diagnostics and testing</strong></a>
       <a class="next" href="a-syntax-at-a-glance.html"><span>Next</span><strong>Syntax at a glance</strong></a>

@@ -16,27 +16,29 @@ import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict -- trying state monad transformer to maintain state
 import State
 import Control.Monad (zipWithM_, void, when, forM_, unless)
-import Data.List (intercalate, partition, sort, sortBy, isPrefixOf)
+import Data.List (intercalate, sort, sortBy, isPrefixOf)
 
 import qualified Data.Text.IO as T (readFile)
 import qualified Data.Text as T
 import qualified Data.Text.Lazy as TL
 
 import Surface
-import Pipeline
-import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness, terminationCheckPass, positivityCheckPass, coverageCheckPass)
-import TypeCheck (typeCheckPass, typeAnnotatePass)
-import TypeElaborate (typeElaboratePass)
 import CLM (pprSummary)
 import ElabCore (ElabLambda(..), validateStageRExpr)
 import Logs
 import Util.PrettyPrinting as TC
-import ModuleSystem (loadModuleTree, loadFileQuiet, loadResolvedModules, baseModulePath, preludeModulePath, runModulePasses, extractDependencies, resolveModulePath, extractModulePath)
+import ModuleSystem
+  ( loadModuleTree, loadFileQuiet, loadResolvedModules, resolveAllDeps
+  , runParseOnly, extractModuleKey, baseModulePath, runModulePasses
+  )
 import Project
 import qualified Data.Set as Set
 import Interface (cacheVersion, toCachePath, ensureCacheDir)
 import CLMOptimize (allCLMPasses, CLMOptPass(..))
-import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), NativeDebugInfo(..), defaultNativeConfig)
+import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), NativeDebugInfo(..), NativeJITDisplay(..), defaultNativeConfig)
+import Compiler.REPL
+import Compiler.JITWorker (JITWorkerFailure(..))
+import Compiler.Toolchain (discoverToolchainBundle, toolchainLLVMVersion, toolchainRoot)
 
 import Text.Pretty.Simple (pPrint, pShow)
 
@@ -62,33 +64,33 @@ logDetail :: String -> IntState ()
 logDetail = logAt Verbose
 
 processNew :: T.Text -> IntState ()
-processNew line = do
-    res <- runRegisteredPass (PassId "parse") (parseToplevel line)
-    case res of
-        Right _ -> do
-            logDetail "Parsed one top-level expression."
-            emitDiagnosticNow $ addHelp
-              "Use a source file with `tulam check`, `tulam build`, or `tulam run`; interactive execution will be rebuilt on the canonical artifact pipeline."
-              (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError
-                GeneralDiagnostic SourceInteractive
-                "interactive evaluation is unavailable"
-                "Interactive execution is disabled until it is rebuilt over closed Stage-R and RuntimeCore.")
-        Left err -> do
-            -- it's not a top level expression, trying interactive expression
-            res1 <- runRegisteredPass (PassId "parse") (parseExpr line)
-            case res1 of
-                Left err1 -> emitDiagnosticNow $
-                    addNote ("Top-level parse attempt: " ++ show err) $
-                    addHelp "Enter a complete declaration or expression using the surface syntax in LanguageReference.md." $
-                    mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
-                      (parseErrorSourceInfo err1) "could not parse interactive input"
-                      (parseErrorMessage err1)
-                Right _ -> emitDiagnosticNow $ addHelp
-                    "Use a source file with `tulam run`; interactive execution will be rebuilt as a client of the canonical artifact pipeline."
-                    (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError
-                      GeneralDiagnostic SourceInteractive
-                      "interactive evaluation is unavailable"
-                      "Interactive expression execution is unavailable while it is rebuilt on the canonical artifact pipeline.")
+processNew source = do
+    result <- submitReplInput source
+    case result of
+      Left diagnostic -> emitDiagnosticNow diagnostic
+      Right (ReplDeclarations names) -> do
+        let description = case names of
+              [] -> "Accepted declaration."
+              _ -> "Accepted: " ++ intercalate ", " names
+        emitCompilerEvent Normal stageDriver EventSummary "repl-declaration"
+          description Nothing [("declarations", show (length names))]
+      Right ReplValue
+        { replStandardOutput = standardOutput
+        , replStandardError = standardError
+        , replValueType = resultType
+        , replValueDisplay = display
+        , replLoadedModuleCount = moduleCount
+        , replExecutionMicros = elapsed
+        } -> do
+          unless (Prelude.null standardOutput) (liftIO $ putStr standardOutput)
+          unless (Prelude.null standardError) (liftIO $ hPutStrLn stderr standardError)
+          case display of
+            JITPrintedResult -> pure ()
+            JITUnitResult -> liftIO $ putStrLn "()"
+            JITOpaqueResult -> liftIO $ putStrLn ("<value : " ++ ppr resultType ++ ">")
+          emitCompilerEvent Verbose stageNativeRuntime EventSummary "repl-execution"
+            ("executed in " ++ show elapsed ++ " us") Nothing
+            [("workerModules", show moduleCount), ("resultType", ppr resultType)]
 
 
 showHelp :: IO ()
@@ -98,6 +100,12 @@ showHelp = do
     putStrLn ":q[uit]           -- quit"
     putStrLn ":a[ll]            -- list everything that was parsed, -d - in core format"
     putStrLn ":l[oad] <name>    -- load and check file <name>"
+    putStrLn ":r[eload]         -- reload user files into a fresh checked session"
+    putStrLn ":t[ype] <expr>    -- infer and check an expression type"
+    putStrLn ":kind <type>      -- infer the universe/kind of a type expression"
+    putStrLn ":{ ... :}         -- enter multiline declarations or expressions"
+    putStrLn ":reset            -- reset declarations and restart the JIT worker"
+    putStrLn ":worker           -- show persistent ORC worker status"
     putStrLn ":s[et] <command>  -- set environment and feedback controls"
     putStrLn ":s diagnostic-detail concise|normal|detailed|explain"
     putStrLn ":s verbosity silent|errors|warnings|normal|verbose|trace"
@@ -429,11 +437,31 @@ prettyInstanceKey key = case break (== '\0') key of
 
 processCommand :: [String] -> IntState ()
 processCommand (":help":_) = liftIO showHelp
-processCommand (":quit":_) = liftIO $ putStrLn "Goodbye." >> exitSuccess
+processCommand (":quit":_) = do
+    shutdownReplWorker
+    liftIO $ putStrLn "Goodbye." >> exitSuccess
 processCommand (":load":[]) = emitDiagnosticNow $
     addHelp "Use :load <file>." (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError
       GeneralDiagnostic SourceInteractive "missing file for :load" "No source file was provided.")
 processCommand (":load":file:_) = loadFileNew file
+processCommand (":reload":_) = reloadReplSession
+processCommand (":type":expression) = processTypeQuery "type" expression
+processCommand (":kind":expression) = processTypeQuery "kind" expression
+processCommand (":reset":_) = resetReplSession
+processCommand (":worker":"restart":_) = do
+    shutdownReplWorker
+    liftIO $ putStrLn "JIT worker stopped; the next expression will start a fresh worker."
+processCommand (":worker":_) = do
+    status <- replWorkerStatus
+    state <- get
+    case status of
+      Left failure -> liftIO $ putStrLn ("JIT worker unavailable: " ++ show failure)
+      Right 0 -> case replWorker state of
+        Nothing -> liftIO $ putStrLn
+          "JIT worker: not started (starts lazily on first expression)"
+        Just _ -> liftIO $ putStrLn "JIT worker: running, no modules loaded"
+      Right count -> liftIO $ putStrLn $
+        "JIT worker: running, " ++ show count ++ " module generation(s) loaded"
 processCommand (":set":s:xs) = processSet s xs
 processCommand (":compile":"native":args) = compileNativeCmd args False
 processCommand (":compile":"native-ir":args) = compileNativeCmd args True
@@ -576,11 +604,58 @@ processCommand (":h":_) = processCommand [":help"]
 processCommand (":a":"-d":_) = processCommand [":all","-d"]
 processCommand (":a":_) = processCommand [":all"]
 processCommand (":l":xs) = processCommand (":load":xs)
+processCommand (":r":xs) = processCommand (":reload":xs)
+processCommand (":t":xs) = processCommand (":type":xs)
 processCommand (":i":xs) = processCommand (":info":xs)
 processCommand (":s":xs) = processCommand (":set":xs)
 processCommand (":e":xs) = processCommand (":env":xs)
 
 processCommand _ = liftIO $ putStrLn "Unknown command. Type :h[elp] to show available list."
+
+processTypeQuery :: String -> [String] -> IntState ()
+processTypeQuery label expression
+  | Prelude.null expression = liftIO $ putStrLn ("Usage: :" ++ label ++ " <expression>")
+  | otherwise = do
+      result <- typeReplInput (T.pack (unwords expression))
+      case result of
+        Left diagnostic -> emitDiagnosticNow diagnostic
+        Right resultType -> liftIO $ putStrLn (ppr resultType)
+
+resetReplSession :: IntState ()
+resetReplSession = do
+    old <- get
+    shutdownReplWorker
+    fresh <- liftIO initializeInterpreter
+    let reset = fresh
+          { currentFlags = currentFlags old
+          , replCompilerRoot = replCompilerRoot old
+          , replNoStdlib = replNoStdlib old
+          , replToolchainBundle = replToolchainBundle old
+          , replProjectModules = replProjectModules old
+          , replProjectSourceRoots = replProjectSourceRoots old
+          , replProjectLabel = replProjectLabel old
+          }
+    put reset
+    case (replNoStdlib old, replCompilerRoot old) of
+      (True, _) -> pure ()
+      (False, Just root) -> loadModuleTree (root </> "lib" </> "Base.tl")
+      (False, Nothing) -> loadModuleTree baseModulePath
+    reloadReplProject
+    liftIO $ putStrLn "Session reset."
+
+reloadReplSession :: IntState ()
+reloadReplSession = do
+    files <- gets replLoadedFiles
+    resetReplSession
+    mapM_ loadFileNew files
+    liftIO $ putStrLn ("Reloaded " ++ show (length files) ++ " user file(s).")
+
+reloadReplProject :: IntState ()
+reloadReplProject = do
+    state <- get
+    unless (Prelude.null (replProjectModules state)) $ do
+      put state { libSearchPaths = replProjectSourceRoots state ++ libSearchPaths state }
+      loadResolvedModules (replProjectModules state)
 
 printCompilerReport :: IntState ()
 printCompilerReport = do
@@ -873,295 +948,203 @@ setOptPass nm val = do
     updatePass _ _ f                   = f
 
 loadFileNew :: String -> IntState ()
-loadFileNew nm = do
-    -- Check if module is already loaded (skip re-compilation)
-    st0Pre <- get
-    let modKey0 = filePathToModuleKey nm
-        loaded0 = loadedModules (currentModuleEnv st0Pre)
-    if Map.member modKey0 loaded0
-      then logProgress $ "Module already loaded: " ++ nm
-      else loadFileNewImpl nm
+loadFileNew nm = void (loadFileAttempt nm)
 
-loadFileNewImpl :: String -> IntState ()
-loadFileNewImpl nm = do
-    -- Entry-module loading is transactional. A failed declaration must not
-    -- remain visible in the shell, and a later corrected load starts with fresh
-    -- per-compilation failure state.
-    loadSnapshot <- get
-    modify (\s -> s { tcErrorCount = 0, compilationBlocked = Nothing })
-    logProgress $ "Loading file: " ++ nm
-    -- Add the file's directory AND its parent to search paths so imports resolve.
-    -- The parent is needed for module-qualified imports: if loading P05/Main.tl
-    -- with `import P05.Stack`, the parent directory is where P05/Stack.tl lives.
-    let fileDir = takeDirectory nm
-        parentDir = takeDirectory fileDir
-    st0 <- get
-    let paths = libSearchPaths st0
-    when (fileDir /= "" && fileDir `notElem` paths) $
-        modify (\s -> s { libSearchPaths = fileDir : libSearchPaths s })
-    when (parentDir /= "" && parentDir /= fileDir && parentDir `notElem` paths) $
-        modify (\s -> s { libSearchPaths = parentDir : libSearchPaths s })
-    fileText <- liftIO (T.readFile nm)
-    -- Save and clear parsedModule so we only parse/check THIS file's expressions
-    stPre <- get
-    let prevParsedModule = parsedModule stPre
-    let srcs = Map.insert nm fileText (loadedSources stPre)
-    put $ stPre { parsedModule = []
-                , currentSource = fileText
-                , currentSourceFile = nm
-                , loadedSources = srcs
-                }
-    emitDetailedCompilerEvent stageModule EventProgress nm
-      ("compiling entry module source " ++ nm) Nothing [("source", nm)]
-    res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
-    st <- get
-    put $ st { currentSource = fileText, currentSourceFile = nm }
-    -- liftIO $ print st
-    case res of
-        Left err -> do
-            modify (\s -> s { parsedModule = prevParsedModule })
-            modify (\s -> s { tcErrorCount = tcErrorCount s + 1
-                             , compilationBlocked = Just ("parse failed in " ++ nm) })
-            emitDiagnosticNow $ addHelp "Correct the highlighted syntax and run the command again."
-              (mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
-                (parseErrorSourceInfo err) "could not parse source file"
-                (parseErrorMessage err))
-        Right exprs -> do
-                -- Save this module's parsedModule BEFORE loading deps
-                -- (dep loading adds to parsedModule via loadFileQuiet)
-                st1 <- get
-                let thisModuleOnly = parsedModule st1
-                let deps = extractDependencies exprs
-                emitDetailedCompilerEvent stageModule EventSummary nm
-                  ("parsed entry module " ++ nm) Nothing
-                  [("source", nm)
-                  , ("declarations", show (Prelude.length thisModuleOnly))
-                  , ("imports", show (Prelude.length deps))]
-                when (not (Prelude.null deps)) $ do
-                    let searchPaths = libSearchPaths st1
-                    depFiles <- liftIO $ mapM (resolveModulePath searchPaths) deps
-                    let validDeps = [(d, fp) | (d, Just fp) <- zip deps depFiles]
-                    forM_ validDeps $ \(depPath, depFile) -> do
-                        let depKey = intercalate "." depPath
-                        loaded <- gets (loadedModules . currentModuleEnv)
-                        when (not (Map.member depKey loaded)) $ do
-                            emitDetailedCompilerEvent stageModule EventProgress depKey
-                              ("compiling imported module " ++ depKey) Nothing
-                              [("source", depFile), ("importedBy", nm)]
-                            loadFileQuiet depFile
-                -- Restore parsedModule to ONLY this module's expressions for passes
-                modify (\s -> s { parsedModule = thisModuleOnly
-                                , currentSource = fileText
-                                , currentSourceFile = nm })
-                timedPass (PassId "desugar.surface") afterparserPass
-                flushLogs
-                timedPass (PassId "desugar.strings") stringLiteralDesugarPass
-                flushLogs
-                timedPass (PassId "desugar.actions") actionDesugarPass
-                flushLogs
-                timedPass (PassId "environment.build") buildEnvPass
-                flushLogs
-                timedPass (PassId "desugar.records") recordDesugarPass
-                flushLogs
-                timedPass (PassId "cases.optimize") caseOptimizationPass
-                timedPass (PassId "safety.sealed") checkSealedExhaustiveness
-                -- T1.2: run positivity + coverage checks in the shell load path
-                -- too (previously only runModulePasses did this). They share the
-                -- tcErrorCount counter with the TC, and the halt check below
-                -- picks up their PolicyError diagnostics.
-                timedPass (PassId "safety.positivity") positivityCheckPass
-                timedPass (PassId "safety.coverage") coverageCheckPass
-                flushLogs
-                -- T1.2: if safety passes (positivity/coverage) emitted errors
-                -- under PolicyError, halt before the type checker runs. The
-                -- file is still registered as "loaded" so the user can inspect
-                -- the error in the shell; the rest of the pipeline is skipped.
-                stSafety <- get
-                let safetyErrs = tcErrorCount stSafety
-                    safetyStrict = strictTypes (currentFlags stSafety)
-                    phase1Blocked = compilationBlocked stSafety
-                if safetyStrict && (safetyErrs > 0 || phase1Blocked /= Nothing)
-                  then do
-                    when (phase1Blocked == Nothing) $
-                      modify (\s -> s { compilationBlocked = Just
-                          ("safety checks failed in " ++ nm) })
-                    compilerMsg Errors $ "[environment] compilation blocked in " ++ nm
-                        ++ maybe (": " ++ show safetyErrs ++ " safety error(s)")
-                          (": " ++) phase1Blocked
-                        ++ "; halting before type checking (strict mode)."
-                    flushLogs
-                  else do
-                    -- Check if all imported modules are loaded; defer TC if not
-                    stPreTC <- get
-                    let importedKeys = [intercalate "." d | d <- deps]
-                        loadedKeys = loadedModules (currentModuleEnv stPreTC)
-                        missingKeys = [k | k <- importedKeys, not (Map.member k loadedKeys)]
-                        thisModuleParsed = parsedModule stPreTC
-                    if Prelude.null missingKeys
-                      then void $ runCurrentModulePhase2 nm
-                      else do
-                        logProgress $ "  Deferring type check: imports not yet loaded: " ++ intercalate ", " missingKeys
-                        modify (\s -> s { deferredTCModules =
-                            (nm, thisModuleParsed, missingKeys) : deferredTCModules s })
-                -- Restore accumulated parsedModule (this module's + previous)
-                stAfterPasses <- get
-                let allParsed = parsedModule stAfterPasses ++ prevParsedModule
-                put $ stAfterPasses { parsedModule = allParsed }
-                -- Register this module so subsequent loads don't re-load it
-                let modPath = extractModulePath exprs
-                    modKey = case modPath of
-                        [] -> nm
-                        path -> intercalate "." path
-                stFinal <- get
-                let menv = currentModuleEnv stFinal
-                    newNames = allEnvNames (currentEnvironment stFinal)
-                    entry = ModuleEnv modPath newNames Set.empty [] [] Map.empty
-                    menv' = menv { loadedModules = Map.insert modKey entry (loadedModules menv) }
-                    moduleSucceeded = tcErrorCount stFinal == 0
-                        && compilationBlocked stFinal == Nothing
-                if moduleSucceeded
-                  then do
-                    put $ stFinal { currentModuleEnv = menv' }
-                    -- Run deferred TC for any modules whose deps are now all loaded.
-                    runDeferredTC
-                  else do
-                    -- Keep the diagnostics and failure status, but restore all
-                    -- semantic compiler state from before this load.
-                    put $ loadSnapshot
-                      { currentFlags = currentFlags stFinal
-                      , currentSource = currentSource stFinal
-                      , currentSourceFile = currentSourceFile stFinal
-                      , loadedSources = loadedSources stFinal
-                      , tcErrorCount = tcErrorCount stFinal
-                      , compilationBlocked = compilationBlocked stFinal
-                      , diagnosticBuffer = diagnosticBuffer stFinal
-                      }
-                -- showAllLogsWSource
-                -- clearAllLogs
-                -- mod <- get >>= \s -> pure (parsedModule s)
-                -- liftIO (mapM_ (\(ex,_) -> (putStrLn . show) ex ) mod )
-
-
--- | Run deferred type checking for modules whose imports are now all loaded.
--- Uses a fixpoint loop: newly registered modules may unblock other deferred modules.
-runDeferredTC :: IntState ()
-runDeferredTC = do
-    st <- get
-    let deferred = deferredTCModules st
-        loaded = loadedModules (currentModuleEnv st)
-        (ready, stillDeferred) = partition
-            (\(_, _, missing) -> Prelude.all (`Map.member` loaded) missing)
-            deferred
-    put $ st { deferredTCModules = stillDeferred }
-    forM_ ready $ \(modNm, modParsed, _) -> do
-        logProgress $ "  Running deferred type check: " ++ modNm
-        -- Temporarily set parsedModule to this module's expressions
-        stBefore <- get
-        let prevPM = parsedModule stBefore
-        put $ stBefore { parsedModule = modParsed }
-        compiled <- runCurrentModulePhase2 modNm
-        -- Restore parsedModule
-        modify (\s -> s { parsedModule = prevPM })
-        -- Register module so other deferred modules can proceed
-        when compiled $ registerModuleByPath modNm
-    -- Fixpoint: re-check if newly registered modules unblock others
-    st' <- get
-    when (not (Prelude.null ready) && not (Prelude.null (deferredTCModules st'))) $
-        runDeferredTC
-
--- | Run type checking and downstream CLM passes for the current parsed module.
--- In strict mode, no code generation is allowed after a type error.
-runCurrentModulePhase2 :: String -> IntState Bool
-runCurrentModulePhase2 modNm = do
-    stStart <- get
-    let sourceText = case Map.lookup modNm (loadedSources stStart) of
-          Just text -> text
-          Nothing -> currentSource stStart
-    put $ stStart { tcErrorCount = 0
-                  , currentSource = sourceText
-                  , currentSourceFile = modNm
-                  }
-    -- Conversion transparency must be established before annotation and type
-    -- checking so definitional equality can unfold current-module functions.
-    timedPass (PassId "safety.termination") terminationCheckPass
-    flushLogs
-    timedPass (PassId "types.annotate") typeAnnotatePass
-    timedPass (PassId "types.check") typeCheckPass
-    flushLogs
-    st <- get
-    let errs = tcErrorCount st
-        shouldHalt = strictTypes (currentFlags st)
-          && (errs > 0 || compilationBlocked st /= Nothing)
-    if shouldHalt
+-- | Transactionally compile a source graph and report whether it committed.
+-- Interactive callers retain their prior checked session on failure; batch
+-- callers use the result to preserve a nonzero process status after rollback.
+loadFileAttempt :: String -> IntState Bool
+loadFileAttempt nm = do
+    exists <- liftIO (doesFileExist nm)
+    if not exists
       then do
-        modify (\s -> s { compilationBlocked = Just
-            (show errs ++ " type error(s) in " ++ modNm) })
-        compilerMsg Errors $ "[TC] " ++ show errs ++ " type error(s) in " ++ modNm
-            ++ ". Halting before artifact planning (strict mode)."
-        flushLogs
+        emitDiagnosticNow $ addHelp "Check the path and run :load again."
+          (mkDiagnostic "TLC-CLI-0001" stageDriver SeverityError GeneralDiagnostic
+            SourceInteractive "source file does not exist" nm)
         pure False
       else do
-        timedPass (PassId "types.elaborate") typeElaboratePass
-        flushLogs
-        completed <- get
-        let env = currentEnvironment completed
-        emitDetailedCompilerEvent stageModule EventSummary modNm
-          ("checked and elaborated module " ++ modNm ++ " successfully") Nothing
-          [("source", modNm)
-          , ("errors", "0")
-          , ("environmentTypedFunctions", show (Map.size (topLambdasR env)))]
-        pure True
-
--- | Register a module in loadedModules by its file path.
--- Extracts the module key from the file path and registers it.
-registerModuleByPath :: String -> IntState ()
-registerModuleByPath nm = do
-    st <- get
-    let modKey = filePathToModuleKey nm
-        menv = currentModuleEnv st
-        newNames = allEnvNames (currentEnvironment st)
-        entry = ModuleEnv [] newNames Set.empty [] [] Map.empty
-        menv' = menv { loadedModules = Map.insert modKey entry (loadedModules menv) }
-    put $ st { currentModuleEnv = menv' }
-
--- | Convert a file path to a module key.
--- e.g. "lib/Reflection.tl" -> "Reflection", "lib/Instances/Nat.tl" -> "Instances.Nat"
-filePathToModuleKey :: String -> String
-filePathToModuleKey path =
-    let stripped = stripPrefix "lib/" path
-        noExt = stripSuffix ".tl" stripped
-    in Prelude.map (\c -> if c == '/' then '.' else c) noExt
+        snapshot <- get
+        let fileDir = takeDirectory nm
+            parentDir = takeDirectory fileDir
+            withPath path paths
+              | Prelude.null path || path == "." || path `elem` paths = paths
+              | otherwise = path : paths
+            searchPaths = withPath parentDir
+              (withPath fileDir (libSearchPaths snapshot))
+            loaded = Set.fromList (Map.keys (loadedModules (currentModuleEnv snapshot)))
+        fileText <- liftIO (T.readFile nm)
+        parsed <- liftIO (runParseOnly fileText nm)
+        case parsed of
+          Right expressions -> do
+            let entryKey = maybe nm id (extractModuleKey expressions)
+            if Set.member entryKey loaded
+              then logProgress ("Module already loaded: " ++ nm) >> pure True
+              else do
+                plan <- liftIO (resolveAllDeps searchPaths loaded [nm])
+                compileTransactional snapshot searchPaths
+                  (if Prelude.null plan then [(entryKey, nm)] else plan)
+          Left _ -> compileTransactional snapshot searchPaths [(nm, nm)]
   where
-    stripPrefix pfx s = if pfx `isPrefixOf` s then drop (length pfx) s else s
-    stripSuffix sfx s =
-        let rs = reverse s
-            rsfx = reverse sfx
-        in if rsfx `isPrefixOf` rs then reverse (drop (length sfx) rs) else s
+    compileTransactional snapshot searchPaths plan = do
+      put snapshot
+        { libSearchPaths = searchPaths
+        , tcErrorCount = 0
+        , compilationBlocked = Nothing
+        }
+      logProgress $ "Loading file: " ++ nm
+      loadResolvedModules plan
+      attempted <- get
+      if tcErrorCount attempted == 0 && compilationBlocked attempted == Nothing
+        then do
+          put attempted
+            { tcErrorCount = tcErrorCount snapshot
+            , compilationBlocked = compilationBlocked snapshot
+            , replLoadedFiles = if nm `elem` replLoadedFiles attempted
+                then replLoadedFiles attempted else replLoadedFiles attempted ++ [nm]
+            }
+          pure True
+        else do
+          put snapshot
+            { currentFlags = currentFlags attempted
+            , diagnosticBuffer = diagnosticBuffer attempted
+            }
+          pure False
 
 -- Haskeline loop stacked into 3-monad stack
 loop :: InputTState ()
-loop = do
+loop = handleInterrupt (outputStrLn "Interrupted." >> loop) $ withInterrupt $ do
         minput <- getInputLine  (TC.as [TC.bold] "λtulam. ")
         case minput of
-            Nothing -> outputStrLn "Goodbye."
+            Nothing -> lift shutdownReplWorker >> outputStrLn "Goodbye."
             Just input -> case input of
                 [] -> loop  -- empty line, just continue
+                ":{" -> collectMultiline [] >>= \source ->
+                  lift (processNew source) >> loop
                 -- if starts with ":" - then it's a command
                 (':':_) -> lift (processCommand (words input)) >> loop
                 -- otherwise parsing our language input
                 _ -> lift (processNew $ T.pack input) >> loop
 
-runFrontEndShell :: Bool -> InputTState ()
-runFrontEndShell noStdlib = do
+collectMultiline :: [String] -> InputTState T.Text
+collectMultiline linesSoFar = do
+    next <- getInputLine (TC.as [TC.dim] "     | ")
+    case next of
+      Nothing -> pure (T.unlines (Prelude.map T.pack (reverse linesSoFar)))
+      Just ":}" -> pure (T.unlines (Prelude.map T.pack (reverse linesSoFar)))
+      Just line -> collectMultiline (line : linesSoFar)
+
+runFrontEndShell :: DriverOptions -> InputTState ()
+runFrontEndShell options = do
+    let noStdlib = driverNoStdlib options
+    rootResult <- liftIO discoverTulamRoot
+    case rootResult of
+      Right root -> lift $ modify (\state -> state
+        { replCompilerRoot = Just root
+        , replNoStdlib = noStdlib
+        , libSearchPaths = [root </> "lib"]
+        })
+      Left issue -> lift $ emitDiagnosticNow $
+        mkDiagnostic (projectProblemCode issue) stageDriver SeverityError
+          ToolchainDiagnostic SourceInteractive (projectProblemTitle issue)
+          (projectProblemMessage issue)
+    bundleResult <- liftIO discoverToolchainBundle
+    case bundleResult of
+      Right bundle -> do
+        lift $ modify (\state -> state { replToolchainBundle = Just bundle })
+        lift $ emitCompilerEvent Verbose stageToolchain EventCache "toolchain"
+          ("found compiler-shipped LLVM " ++ toolchainLLVMVersion bundle)
+          Nothing [("root", toolchainRoot bundle)]
+      Left problem -> lift $ emitCompilerEvent Warnings stageToolchain EventSummary
+        "toolchain" ("native execution unavailable: " ++ problem) Nothing []
     if noStdlib
         then do
             liftIO $ putStrLn "Skipping standard library (--nostdlib)."
-            liftIO $ putStrLn "Ready."
         else do
             liftIO $ putStrLn "Loading standard library..."
-            lift $ loadModuleTree baseModulePath
-            liftIO $ putStrLn "Ready."
+            state <- lift get
+            case replCompilerRoot state of
+              Just root -> lift $ loadModuleTree (root </> "lib" </> "Base.tl")
+              Nothing -> lift $ loadModuleTree baseModulePath
+            case replCompilerRoot state of
+              Just root -> lift $ configureReplProject options root
+              Nothing -> pure ()
+    liftIO $ putStrLn "Ready."
     loop
+
+configureReplProject :: DriverOptions -> FilePath -> IntState ()
+configureReplProject options compilerRoot = do
+    snapshot <- get
+    discovered <- runRegisteredPass (PassId "project.discover") $
+      liftIO (discoverProjectManifest (driverProjectPath options))
+    case discovered of
+      Left issue
+        | driverProjectPath options == Nothing -> pure ()
+        | otherwise -> reportProblem snapshot issue
+      Right projectPath -> do
+        flags <- currentFlags <$> get
+        loaded <- runRegisteredPass (PassId "project.manifest") $
+          liftIO (loadProjectManifest flags compilerRoot projectPath)
+        case loaded of
+          Left issue -> reportProblem snapshot issue
+          Right manifest -> do
+            let config = projectConfig manifest
+            case (selectProduct config (driverProduct options),
+                  selectProfile config (driverProfile options)) of
+              (Left issue, _) -> reportProblem snapshot issue
+              (_, Left issue) -> reportProblem snapshot issue
+              (Right product, Right profile) -> do
+                planned <- runRegisteredPass (PassId "project.resolve") $
+                  liftIO (resolveProjectBuild flags compilerRoot manifest product profile
+                    (driverOffline options))
+                case planned of
+                  Left issue -> reportProblem snapshot issue
+                  Right plan -> installPlan snapshot config plan
+  where
+    reportProblem snapshot issue = do
+      let source = if Prelude.null (projectProblemPath issue)
+            then SourceInteractive
+            else SourceInfo 0 0 (projectProblemPath issue) ""
+      emitDiagnosticNow $ mkDiagnostic (projectProblemCode issue) stageProject
+        SeverityError GeneralDiagnostic source (projectProblemTitle issue)
+        (projectProblemMessage issue)
+      attempted <- get
+      put snapshot { diagnosticBuffer = diagnosticBuffer attempted }
+
+    installPlan snapshot config plan = do
+      let profile = planProfile plan
+          profileFP = case profileFPContract profile of
+            ProjectFPContractOff -> FPContractOff
+            ProjectFPContractFast -> FPContractFast
+          selectedFP = if driverFPContractOverride options
+            then driverFPContract options else profileFP
+          flags = (currentFlags snapshot)
+            { optSettings = optimizationFlags (profileOptimization profile)
+            , fpContractMode = selectedFP
+            }
+          modules =
+            [(projectModuleName sourceModule, projectModulePath sourceModule)
+            | sourceModule <- planModules plan]
+          label = projectName config ++ ":" ++ productName (planProduct plan)
+      put snapshot
+        { currentFlags = flags
+        , libSearchPaths = planSourceRoots plan ++ libSearchPaths snapshot
+        , tcErrorCount = 0
+        , compilationBlocked = Nothing
+        }
+      loadResolvedModules modules
+      attempted <- get
+      if tcErrorCount attempted == 0 && compilationBlocked attempted == Nothing
+        then do
+          put attempted
+            { replProjectModules = modules
+            , replProjectSourceRoots = planSourceRoots plan
+            , replProjectLabel = Just label
+            }
+          emitCompilerEvent Normal stageProject EventSummary "repl-project"
+            ("loaded project " ++ label) Nothing
+            [("modules", show (Prelude.length modules))
+            , ("profile", profileName profile)]
+        else put snapshot { diagnosticBuffer = diagnosticBuffer attempted }
 
 data DriverMode
     = DriverShell
@@ -1241,7 +1224,7 @@ runDriver options
         state <- configuredState options
         greetings
         runIntState (runInputT defaultSettings {historyFile=Just "./.tulam_history"}
-          (runFrontEndShell (driverNoStdlib options))) state
+          (runFrontEndShell options)) state
       DriverProject command requested -> runProjectCommand options command
         (driverProduct options `orElse` requested)
       mode -> runBatch options mode
@@ -1455,7 +1438,6 @@ compileProjectNative options command compilerRoot plan selectedFP entry compiled
           { ncOptLevel = optimization
           , ncEntryPoint = Just entryName
           , ncOutputPath = output
-          , ncRuntimePath = compilerRoot </> "runtime" </> "LLVM" </> "tlm_runtime.cpp"
           , ncFPContract = selectedFP
           , ncDebugInfo = debugInfo
           }
@@ -1568,9 +1550,10 @@ batchAction options mode = do
           let nativeLoaded = Map.member "Backend.LLVM.Native"
                 (loadedModules (currentModuleEnv state))
           unless nativeLoaded $ loadFileQuiet "lib/Backend/LLVM/Native.tl"
-        loadFileNew sourceFile
+        loadedOK <- loadFileAttempt sourceFile
         state <- get
-        let frontOK = tcErrorCount state == 0 && compilationBlocked state == Nothing
+        let frontOK = loadedOK && tcErrorCount state == 0
+              && compilationBlocked state == Nothing
         if not frontOK then pure False else case mode of
           DriverCheck _ -> do
             emitCompilerEvent Normal stageDriver EventSummary "check"

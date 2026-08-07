@@ -139,7 +139,7 @@ repeats the strict front end, then:
 4. lowers effects through the shared pipeline;
 5. verifies, optimizes, and verifies that artifact again;
 6. asks the LLVM native provider to emit LLVM;
-7. invokes `clang++`; and
+7. invokes the compiler-shipped Clang and LLD; and
 8. runs the resulting executable.
 
 The default temporary executable path for a single-file build is
