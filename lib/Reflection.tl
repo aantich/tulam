@@ -1,88 +1,66 @@
-/// Reflection intrinsics and structural helpers.
+/// Typed semantic reflection and compile-time data-code transformation.
 ///
-/// Provides runtime access to constructor structure: tag indices, names,
-/// field access, and constructor enumeration. Also provides structural
-/// implementations of Eq, Ord, Show, and Hashable used by derive blocks.
+/// TypeRep, TypeCode, and DataCode describe target-neutral checked semantics.
+/// They never expose object offsets, ABI details, or target instructions.
+/// Layout reflection belongs to a selected target provider, not this module.
 module Reflection;
 import Core;
-import Algebra;
-import Repr;
 
-// ============================================================================
-// Reflection intrinsics
-// ============================================================================
+/// An unforgeable semantic witness for the checked type a.
+primitive TypeRep(a:Type);
 
-/// Constructor tag index (0-based). Primitives return 0.
-function tag(x:a) : Int = intrinsic;
+/// A universe- and scope-indexed semantic type description.
+primitive TypeCode(context:Type, level:Nat);
 
-/// Constructor name as a string. Primitives return their type name.
-function tagName(x:a) : String = intrinsic;
+/// A transformable description of a transparent data declaration.
+primitive DataCode(context:Type, level:Nat);
 
-/// Number of fields in the constructor application. Primitives return 0.
-function arity(x:a) : Int = intrinsic;
+/// A target-neutral classification of a checked nominal type.
+primitive TypeView(context:Type, level:Nat);
 
-/// Get the i-th field of a constructor value (0-indexed).
-function field(x:a, i:Int) : b = intrinsic;
+/// The transparent n-ary constructor telescope of a data declaration.
+primitive DataShape(context:Type, level:Nat);
 
-/// Number of constructors in a sum type.
-function numConstructors(typeName:String) : Int = intrinsic;
+/// Runtime reflection is explicit and separate from compile-time TypeRep.
+primitive RuntimeTypeRep(a:Type);
 
-/// Create a nullary constructor value by type name and tag index.
-function constructorByIndex(typeName:String, i:Int) : a = intrinsic;
+type DeriveError =
+    DeriveUnsupported * message:String
+  + DeriveMissingEvidence * message:String
+  + DeriveOpaqueType * message:String
+  + DeriveInvalidCode * message:String;
 
-// ============================================================================
-// Structural helpers (used by derive blocks)
-// ============================================================================
+/// Compiler-handled derivation capability. Every operation must disappear
+/// before RuntimeCore is verified.
+effect Derivation = {
+    function requireEvidence(goal:Type) : goal;
+    function rejectDerivation(error:DeriveError) : Unit
+};
 
-/// Structural equality: compare constructor tags, then all fields recursively.
-function structuralEq(x:a, y:a) : Bool =
-    if tag(x) != tag(y) then False
-    else eqFields(x, y, fromRepr(arity(x)));
+/// Checked semantic reflection. In ordinary expressions the type is inferred
+/// from a representative value; computed declarations also accept reflect(T)
+/// for a checked type term T without constructing a value.
+function reflect(item:a) : TypeRep(a) = intrinsic;
+function typeCode(rep:TypeRep(a)) : TypeCode(Unit, Z) = intrinsic;
+function typeView(rep:TypeRep(a)) : TypeView(Unit, Z) = intrinsic;
+function dataShape(rep:TypeRep(a)) : DataShape(Unit, Z) = intrinsic;
+function dataCode(rep:TypeRep(a)) : DataCode(Unit, Z) = intrinsic;
 
-/// Compare fields counting down from remaining to Z.
-function eqFields(x:a, y:a, remaining:Nat) : Bool = match
-    | x, y, Z -> True
-    | x, y, Succ(r) ->
-        let i = arity(x) - toRepr(remaining) in
-        if field(x, i) == field(y, i) then eqFields(x, y, r)
-        else False;
+/// Total DataCode transformations understood by the compile-time kernel.
+function renameDataType(code:DataCode(c, l), name:String) : DataCode(c, l) = intrinsic;
+function renameConstructor(code:DataCode(c, l), oldName:String, newName:String) : DataCode(c, l) = intrinsic;
+function dropConstructor(code:DataCode(c, l), name:String) : DataCode(c, l) = intrinsic;
+function addNullaryConstructor(code:DataCode(c, l), name:String) : DataCode(c, l) = intrinsic;
+function replaceFieldType(code:DataCode(c, l), constructorName:String,
+                          fieldName:String, replacement:TypeCode(c, l))
+    : DataCode(c, l) = intrinsic;
 
-/// Structural ordering: compare constructor tags first, then fields lexicographically.
-function structuralCompare(x:a, y:a) : Ordering =
-    if tag(x) < tag(y) then LessThan
-    else if tag(x) > tag(y) then GreaterThan
-    else compareFields(x, y, fromRepr(arity(x)));
+/// Explicit runtime metadata requests. This is semantic metadata, not layout.
+function runtimeTypeRep(item:a) : RuntimeTypeRep(a) = intrinsic;
+function runtimeTypeName(rep:RuntimeTypeRep(a)) : String = intrinsic;
 
-/// Compare fields lexicographically, counting down.
-function compareFields(x:a, y:a, remaining:Nat) : Ordering = match
-    | x, y, Z -> Equal
-    | x, y, Succ(r) ->
-        let i = arity(x) - toRepr(remaining) in
-        match compare(field(x, i), field(y, i))
-        | Equal -> compareFields(x, y, r)
-        | result -> result;
-
-/// Structural show: constructor name followed by fields in parentheses.
-function structuralShow(x:a) : String =
-    if arity(x) == 0 then tagName(x)
-    else tagName(x) <> "(" <> showFields(x, fromRepr(arity(x))) <> ")";
-
-/// Show fields comma-separated, counting down.
-function showFields(x:a, remaining:Nat) : String = match
-    | x, Succ(Z) ->
-        let i = arity(x) - 1 in
-        show(field(x, i))
-    | x, Succ(r) ->
-        let i = arity(x) - toRepr(remaining) in
-        show(field(x, i)) <> ", " <> showFields(x, r);
-
-/// Structural hash: combine constructor tag with field hashes.
-function structuralHash(x:a) : Int =
-    hashFields(x, tag(x) * 31, fromRepr(arity(x)));
-
-/// Hash fields, counting down.
-function hashFields(x:a, acc:Int, remaining:Nat) : Int = match
-    | x, acc, Z -> acc
-    | x, acc, Succ(r) ->
-        let i = arity(x) - toRepr(remaining) in
-        hashFields(x, acc * 31 + hash(field(x, i)), r);
+/// Compiler-only structural plan primitives used by algebra-owned recipes.
+function structuralEq(rep:TypeRep(a), x:a, y:a) : Bool = intrinsic;
+function structuralCompare(rep:TypeRep(a), x:a, y:a) : Ordering = intrinsic;
+function structuralShow(rep:TypeRep(a), x:a) : String = intrinsic;
+function structuralHash(rep:TypeRep(a), x:a) : Int = intrinsic;

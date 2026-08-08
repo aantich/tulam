@@ -28,13 +28,13 @@ import Control.Monad.Trans.Class (lift)
 import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
 import Data.Hashable (Hashable)
-import Data.List (isPrefixOf)
+import Data.List (isPrefixOf, sort)
 import qualified Data.Set as Set
 import Data.Set (Set)
 
 import CLM
 import EffectCore
-import Surface (ConsTag(..), Expr(..), Name, litTypeName)
+import Surface (ConsTag(..), Expr(..), Literal(..), Name, litTypeName)
 
 type EffectProviderMap = HashMap EffectOperationId CLMLam
 
@@ -60,6 +60,14 @@ data LowerContext = LowerContext
   , lowerFunction :: Name
   , lowerCallStack :: [Name]
   , lowerHandlerDepth :: !Int
+  , lowerRecursiveWorker :: Maybe RecursiveWorker
+  , lowerRecursiveAbort :: Maybe Name
+  }
+
+data RecursiveWorker = RecursiveWorker
+  { recursiveWorkerSelf :: Name
+  , recursiveWorkerTags :: HashMap Name Int
+  , recursiveWorkerReturn :: Maybe (Name, CLMExpr)
   }
 
 type LowerM = StateT Int (Either EffectLoweringError)
@@ -84,6 +92,8 @@ lowerEffectProgram policy providers program =
           , lowerFunction = functionName
           , lowerCallStack = [functionName]
           , lowerHandlerDepth = 0
+          , lowerRecursiveWorker = Nothing
+          , lowerRecursiveAbort = Nothing
           } lambda)
         0
   in traverseWithKeyEither lowerOne program
@@ -118,6 +128,8 @@ lowerEffectProgramFrom roots policy providers program =
                 , lowerFunction = functionName
                 , lowerCallStack = [functionName]
                 , lowerHandlerDepth = 0
+                , lowerRecursiveWorker = Nothing
+                , lowerRecursiveAbort = Nothing
                 } lambda)
               0
             let seen' = Set.insert functionName seen
@@ -198,6 +210,7 @@ directLowerExpr context expression = case expression of
     <$> directLowerExpr context value
     <*> directLowerExpr context valueType
   CLMARRAY values -> CLMARRAY <$> mapM (directLowerExpr context) values
+  CLMVECTOR values -> CLMVECTOR <$> mapM (directLowerExpr context) values
   CLMMCALL receiver methodName arguments -> CLMMCALL
     <$> directLowerExpr context receiver <*> pure methodName
     <*> mapM (directLowerExpr context) arguments
@@ -294,6 +307,9 @@ reifyExpr context expression continuation = case expression of
   CLMARRAY values ->
     reifyList context values (continuation . CLMARRAY)
 
+  CLMVECTOR values ->
+    reifyList context values (continuation . CLMVECTOR)
+
   CLMMCALL receiver methodName arguments ->
     reifyExpr context receiver $ \loweredReceiver ->
       reifyList context arguments $ \loweredArguments ->
@@ -331,10 +347,13 @@ reifyExpr context expression continuation = case expression of
     reifyExpr context value (continuation . CLMRESUME)
 
   CLMHANDLE bodyExpr handler -> do
-    bodyTree <- reifyExpr
-      context { lowerHandlerDepth = lowerHandlerDepth context + 1 }
-      bodyExpr identityContinuation
-    handled <- interpretHandler context handler bodyTree
+    worker <- prepareRecursiveWorker context handler bodyExpr
+    let handledContext = context
+          { lowerHandlerDepth = lowerHandlerDepth context + 1
+          , lowerRecursiveWorker = fmap fst worker
+          }
+    bodyTree <- reifyExpr handledContext bodyExpr identityContinuation
+    handled <- interpretHandler context handler worker bodyTree
     reifyExpr context handled continuation
 
   CLMENSURE bodyExpr finalizer -> do
@@ -351,30 +370,86 @@ reifyLambda context continuation = mapLambdaBodiesM
 reifyApplication :: LowerContext -> CLMExpr -> [CLMExpr] -> Continuation
                  -> LowerM CLMExpr
 reifyApplication context loweredHead loweredArguments continuation =
-  case loweredHead of
+  case callableHead loweredHead of
     CLMLAM lambda -> reifyAppliedLambda context lambda loweredArguments continuation
     CLMID functionName
       | Set.member functionName (lowerEffectful context)
       , Just lambda <- Map.lookup functionName (lowerProgram context) ->
-          -- Outside a lexical handler, a target provider can discharge the
-          -- callee's requests in the callee itself. Preserve the direct call
-          -- so ordinary effectful code keeps its normal target ABI and hot
-          -- loops do not become trees of runtime continuation closures.
-          if lowerHandlerDepth context == 0
-            then continuation (CLMAPP loweredHead loweredArguments)
-          else if functionName `Prelude.elem` lowerCallStack context
-            then case lowerUnhandledPolicy context of
-              PreserveUnhandledEffects ->
-                continuation (CLMAPP loweredHead loweredArguments)
-              RejectUnhandledEffects ->
-                failLowering (RecursiveEffectfulCall
-                  (lowerFunction context) functionName)
-            else do
-              hygienicLambda <- freshenExpandedLambda lambda
-              reifyAppliedLambda
-                context { lowerCallStack = functionName : lowerCallStack context }
-                hygienicLambda loweredArguments continuation
+          case lowerRecursiveWorker context of
+            Just worker
+              | Just functionTag <- Map.lookup functionName
+                    (recursiveWorkerTags worker)
+              , not (Prelude.any (isStaticCallableArgument context)
+                    loweredArguments)
+              , Prelude.length loweredArguments == lambdaArity lambda ->
+                  reifyWorkerApplication context worker functionTag lambda
+                    loweredArguments continuation
+            _ -> expandNamedEffectfulCall context loweredHead loweredArguments
+              continuation functionName lambda
     _ -> continuation (CLMAPP loweredHead loweredArguments)
+  where
+    -- RuntimeCore keeps checked type annotations around callable values.
+    -- They are metadata, not an opaque call boundary: lexical handlers still
+    -- need to see and selectively expand the referenced effectful function.
+    callableHead (CLMTYPED value _) = callableHead value
+    callableHead value = value
+
+expandNamedEffectfulCall
+  :: LowerContext -> CLMExpr -> [CLMExpr] -> Continuation -> Name -> CLMLam
+  -> LowerM CLMExpr
+expandNamedEffectfulCall context loweredHead loweredArguments continuation
+    functionName lambda =
+  -- Outside a lexical handler, a target provider can discharge the callee's
+  -- requests in the callee itself. Preserve the direct call so ordinary
+  -- effectful code keeps its normal target ABI.
+  if lowerHandlerDepth context == 0
+    then continuation (CLMAPP loweredHead loweredArguments)
+  else if functionName `Prelude.elem` lowerCallStack context
+    then case lowerUnhandledPolicy context of
+      PreserveUnhandledEffects ->
+        continuation (CLMAPP loweredHead loweredArguments)
+      RejectUnhandledEffects ->
+        failLowering (RecursiveEffectfulCall
+          (lowerFunction context) functionName)
+    else do
+      hygienicLambda <- freshenExpandedLambda lambda
+      reifyAppliedLambda
+        context { lowerCallStack = functionName : lowerCallStack context }
+        hygienicLambda loweredArguments continuation
+
+reifyWorkerApplication
+  :: LowerContext -> RecursiveWorker -> Int -> CLMLam -> [CLMExpr] -> Continuation
+  -> LowerM CLMExpr
+reifyWorkerApplication context worker functionTag lambda arguments continuation = do
+  resultName <- freshName "worker_result"
+  let resultType = maybe CLMEMPTY id (lambdaResultCLMType lambda)
+  continuationBody <- continuation (CLMID resultName)
+  successBody <- case lowerRecursiveAbort context of
+    Just _ -> pure continuationBody
+    Nothing -> applyWorkerReturn context worker continuationBody
+  abortArgument <- case lowerRecursiveAbort context of
+    Just abortName -> pure (CLMID abortName)
+    Nothing -> do
+      abortResultName <- freshName "worker_abort_result"
+      pure (CLMLAM (CLMLam [(abortResultName, resultType)]
+        (CLMID abortResultName)))
+  let payload = CLMTUPLE [(Nothing, argument) | argument <- arguments]
+      continuationValue = CLMLAM (CLMLam [(resultName, resultType)]
+        successBody)
+  pure (CLMAPP (CLMID (recursiveWorkerSelf worker))
+    [ CLMLIT (LInt functionTag)
+    , payload
+    , continuationValue
+    , abortArgument
+    ])
+
+applyWorkerReturn
+  :: LowerContext -> RecursiveWorker -> CLMExpr -> LowerM CLMExpr
+applyWorkerReturn context worker value = case recursiveWorkerReturn worker of
+  Nothing -> pure value
+  Just (binder, bodyExpr) ->
+    reifyExpr context (betaReduceCLM (binder, value) bodyExpr)
+      identityContinuation
 
 -- A named effectful helper is expanded into the caller so its requests can
 -- capture the caller continuation. Alpha-renaming every callee-local lambda
@@ -424,6 +499,7 @@ freshenNestedBinders expression = case expression of
   CLMTYPED value valueType -> CLMTYPED
     <$> freshenNestedBinders value <*> freshenNestedBinders valueType
   CLMARRAY values -> CLMARRAY <$> mapM freshenNestedBinders values
+  CLMVECTOR values -> CLMVECTOR <$> mapM freshenNestedBinders values
   CLMMCALL receiver methodName arguments -> CLMMCALL
     <$> freshenNestedBinders receiver <*> pure methodName
     <*> mapM freshenNestedBinders arguments
@@ -548,9 +624,11 @@ specializeCallableArguments
 specializeCallableArguments context lambda arguments =
   let pairs = Prelude.zip (lambdaBindersList lambda) arguments
       staticPairs = [(fst binder, argument) |
-        (binder, argument) <- pairs, isStaticCallable argument]
+        (binder, argument) <- pairs,
+        isStaticCallableArgument context argument]
       retainedPairs = [(binder, argument) |
-        (binder, argument) <- pairs, not (isStaticCallable argument)]
+        (binder, argument) <- pairs,
+        not (isStaticCallableArgument context argument)]
       specialized = Prelude.foldl specialize lambda staticPairs
       retainedLambda = replaceLambdaBinders
         (Prelude.map fst retainedPairs) specialized
@@ -558,10 +636,14 @@ specializeCallableArguments context lambda arguments =
   where
     specialize current (binder, argument) =
       mapLambdaBodies (betaReduceCLM (binder, argument)) current
-    isStaticCallable CLMLAM{} = True
-    isStaticCallable (CLMID name) = Map.member name (lowerProgram context)
-    isStaticCallable (CLMTYPED value _) = isStaticCallable value
-    isStaticCallable _ = False
+
+isStaticCallableArgument :: LowerContext -> CLMExpr -> Bool
+isStaticCallableArgument _ CLMLAM{} = True
+isStaticCallableArgument context (CLMID name) =
+  Map.member name (lowerProgram context)
+isStaticCallableArgument context (CLMTYPED value _) =
+  isStaticCallableArgument context value
+isStaticCallableArgument _ _ = False
 
 lambdaBindersList :: CLMLam -> [CLMVar]
 lambdaBindersList (CLMLam binders _) = binders
@@ -649,6 +731,10 @@ reifyChecks context = go []
 reifySequence :: LowerContext -> [CLMExpr] -> Continuation -> LowerM CLMExpr
 reifySequence _ [] continuation = continuation CLMEMPTY
 reifySequence context [value] continuation = reifyExpr context value continuation
+reifySequence context (CLMBIND binder value:rest) continuation =
+  reifyExpr context value $ \loweredValue -> do
+    loweredRest <- reifySequence context rest continuation
+    pure (CLMPROG [CLMBIND binder loweredValue, loweredRest])
 reifySequence context (value:rest) continuation =
   reifyExpr context value (\_ -> reifySequence context rest continuation)
 
@@ -657,21 +743,146 @@ composeRequestContinuation context requestContinuation continuation =
   mapLambdaBodiesM (\bodyExpr -> reifyExpr context bodyExpr continuation)
     requestContinuation
 
+-- | Build one local dispatcher closure for the effectful named-call graph
+-- beneath a lexical handler. The worker transports calls as a selector plus a
+-- flat n-tuple payload plus explicit success and abort continuations. Abortive
+-- clauses select the abort channel and bypass every pending success
+-- continuation.
+prepareRecursiveWorker
+  :: LowerContext -> CLMHandler -> CLMExpr
+  -> LowerM (Maybe (RecursiveWorker, CLMLam))
+prepareRecursiveWorker context handler bodyExpr = do
+  let functionNames = recursiveWorkerFunctions context bodyExpr
+  if Prelude.null functionNames
+    then pure Nothing
+    else do
+      selfName <- freshName "worker_self"
+      selectorName <- freshName "worker_selector"
+      payloadName <- freshName "worker_payload"
+      continuationName <- freshName "worker_continuation"
+      abortName <- freshName "worker_abort"
+      choiceName <- freshName "worker_choice"
+      let tags = Map.fromList (Prelude.zip functionNames [0..])
+          worker = RecursiveWorker selfName tags (clmHandlerReturn handler)
+          workerContext = context
+            { lowerHandlerDepth = lowerHandlerDepth context + 1
+            , lowerRecursiveWorker = Just worker
+            , lowerRecursiveAbort = Just abortName
+            }
+      alternatives <- mapM
+        (buildWorkerAlternative workerContext handler payloadName
+          continuationName choiceName tags) functionNames
+      let dispatch = CLMAPP
+            (CLMLAM (CLMLamCases [(choiceName, CLMID "Int")] alternatives))
+            [CLMID selectorName]
+          workerLambda = CLMLam
+            [ (selectorName, CLMID "Int")
+            , (payloadName, CLMEMPTY)
+            , (continuationName, CLMEMPTY)
+            , (abortName, CLMEMPTY)
+            ] dispatch
+      pure (Just (worker, workerLambda))
+
+buildWorkerAlternative
+  :: LowerContext -> CLMHandler -> Name -> Name -> Name
+  -> HashMap Name Int -> Name -> LowerM CLMExpr
+buildWorkerAlternative context handler payloadName continuationName choiceName
+    tags functionName =
+  case (Map.lookup functionName tags,
+        Map.lookup functionName (lowerProgram context)) of
+    (Just functionTag, Just sourceLambda) -> do
+      lambda <- freshenExpandedLambda sourceLambda
+      let arguments =
+            [ CLMTYPED (CLMFieldAccess ("", index) (CLMID payloadName))
+                binderType
+            | (index, (_, binderType)) <-
+                Prelude.zip [0..] (lambdaBindersList lambda)
+            ]
+          continueWith value = pure
+            (CLMAPP (CLMID continuationName) [value])
+      branchTree <- reifyAppliedLambda context lambda arguments continueWith
+      interpreted <- interpretHandlerCoreWith False context handler branchTree
+      pure (CLMCASE
+        [CLMCheckLit (LInt functionTag) (CLMID choiceName)]
+        interpreted)
+    _ -> failLowering (RecursiveEffectfulCall
+      (lowerFunction context) functionName)
+
+recursiveWorkerFunctions :: LowerContext -> CLMExpr -> [Name]
+recursiveWorkerFunctions context bodyExpr = sort (Set.toList (go Set.empty seeds))
+  where
+    seeds = workerExpressionDirectCalls bodyExpr
+    go seen [] = seen
+    go seen (functionName:rest)
+      | Set.member functionName seen = go seen rest
+      | not (Set.member functionName (lowerEffectful context)) = go seen rest
+      | otherwise = case Map.lookup functionName (lowerProgram context) of
+          Nothing -> go seen rest
+          Just lambda -> go (Set.insert functionName seen)
+            (workerLambdaDirectCalls lambda ++ rest)
+
+-- A nested lexical handler owns the calls in its body. Including those calls
+-- in the enclosing handler's recursive dispatcher would manufacture dead
+-- alternatives whose requests are outside the enclosing handler's effect.
+workerExpressionDirectCalls :: CLMExpr -> [Name]
+workerExpressionDirectCalls expression = case expression of
+  CLMHANDLE{} -> []
+  CLMAPP headExpr arguments ->
+    callableName headExpr
+      ++ Prelude.concatMap workerExpressionDirectCalls arguments
+  CLMLAM lambda -> workerLambdaDirectCalls lambda
+  _ -> Prelude.concatMap workerExpressionDirectCalls
+    (expressionChildren expression)
+  where
+    callableName (CLMID functionName) = [functionName]
+    callableName (CLMTYPED value _) = callableName value
+    callableName value = workerExpressionDirectCalls value
+
+workerLambdaDirectCalls :: CLMLam -> [Name]
+workerLambdaDirectCalls = concatLambdaBodies workerExpressionDirectCalls
+
+expressionDirectCalls :: CLMExpr -> [Name]
+expressionDirectCalls expression = case expression of
+  CLMAPP (CLMID functionName) arguments ->
+    functionName : Prelude.concatMap expressionDirectCalls arguments
+  CLMLAM lambda -> lambdaDirectCalls lambda
+  _ -> Prelude.concatMap expressionDirectCalls (expressionChildren expression)
+
+lambdaResultCLMType :: CLMLam -> Maybe CLMExpr
+lambdaResultCLMType lambda = case lambda of
+  CLMLam binders bodyExpr -> expressionRuntimeType
+    (Map.fromList binders) bodyExpr
+  CLMLamCases{} -> sharedCaseResultType lambda
+
 -- | Interpret one lexical deep handler.  Normal returns use the optional return
 -- arm.  An operation arm itself is outside the handler; only an explicit
 -- resumption reinstalls it around the captured continuation.
-interpretHandler :: LowerContext -> CLMHandler -> CLMExpr -> LowerM CLMExpr
-interpretHandler context handler bodyTree = do
-  interpreted <- interpretHandlerCore context handler bodyTree
+interpretHandler
+  :: LowerContext -> CLMHandler -> Maybe (RecursiveWorker, CLMLam) -> CLMExpr
+  -> LowerM CLMExpr
+interpretHandler context handler worker bodyTree = do
+  interpreted <- case worker of
+    Nothing -> interpretHandlerCore context handler bodyTree
+    Just _ -> interpretHandlerCoreWith False context handler bodyTree
   withFinalizer <- case clmHandlerFinally handler of
     Nothing -> pure interpreted
     Just finalizer -> do
       loweredFinalizer <- reifyExpr context finalizer identityContinuation
       pure (CLMENSURE interpreted loweredFinalizer)
-  pure (bindHandlerLets handler withFinalizer)
+  let withWorker = case worker of
+        Nothing -> withFinalizer
+        Just (workerInfo, workerLambda) -> CLMPROG
+          [ CLMBIND (recursiveWorkerSelf workerInfo) (CLMLAM workerLambda)
+          , withFinalizer
+          ]
+  pure (bindHandlerLets handler withWorker)
 
 interpretHandlerCore :: LowerContext -> CLMHandler -> CLMExpr -> LowerM CLMExpr
-interpretHandlerCore context handler = go
+interpretHandlerCore = interpretHandlerCoreWith True
+
+interpretHandlerCoreWith
+  :: Bool -> LowerContext -> CLMHandler -> CLMExpr -> LowerM CLMExpr
+interpretHandlerCoreWith applyReturn context handler = go
   where
     go expression = case expression of
       CLMREQUEST request arguments requestContinuation
@@ -689,6 +900,19 @@ interpretHandlerCore context handler = go
         lambda' <- mapLambdaBodiesM go lambda
         pure (CLMAPP (CLMLAM lambda') arguments')
 
+      CLMBIND binder value -> CLMBIND binder <$>
+        interpretHandlerCoreWith False context handler value
+
+      CLMPROG values -> case values of
+        [] -> if applyReturn
+          then applyHandlerReturn context handler (CLMPROG [])
+          else pure (CLMPROG [])
+        _ -> do
+          prefix <- mapM (interpretHandlerCoreWith False context handler)
+            (Prelude.init values)
+          result <- go (Prelude.last values)
+          pure (CLMPROG (prefix ++ [result]))
+
       application@(CLMAPP headExpr arguments)
         | hasReifiedRequest application -> do
             headExpr' <- interpretStrictOperand headExpr
@@ -701,12 +925,16 @@ interpretHandlerCore context handler = go
 
       CLMCASE checks bodyExpr -> CLMCASE checks <$> go bodyExpr
 
+      CLMTYPED value valueType -> CLMTYPED <$> go value <*> pure valueType
+
       CLMENSURE bodyExpr finalizer ->
         CLMENSURE <$> go bodyExpr <*> go finalizer
 
       CLMRESUME{} -> failLowering (EscapedResumption (clmHandlerName handler))
 
-      _ -> applyHandlerReturn context handler expression
+      _ -> if applyReturn
+        then applyHandlerReturn context handler expression
+        else pure expression
 
     -- Shared continuation composition can place a reified request beneath an
     -- administrative immediate-lambda argument. Inspect only arguments that
@@ -756,7 +984,12 @@ interpretHandlerCore context handler = go
               else failLowering (InvalidHandlerOperation
                 (clmHandlerName handler) (requestOperation request)
                 "operation implementation is not callable")
-          expandResumptions context handler requestContinuation clause
+          expanded <- expandResumptions applyReturn context handler
+            requestContinuation clause
+          case (clmHandlerMode handler, lowerRecursiveAbort context) of
+            (ResumptionAbort, Just abortName) ->
+              pure (CLMAPP (CLMID abortName) [expanded])
+            _ -> pure expanded
 
 requestMatches :: CLMHandler -> EffectRequest -> Bool
 requestMatches handler request =
@@ -783,13 +1016,14 @@ applyHandlerReturn context handler value = case clmHandlerReturn handler of
   Just (binder, bodyExpr) ->
     reifyExpr context (betaReduceCLM (binder, value) bodyExpr) identityContinuation
 
-expandResumptions :: LowerContext -> CLMHandler -> CLMLam -> CLMExpr -> LowerM CLMExpr
-expandResumptions context handler requestContinuation = expand
+expandResumptions
+  :: Bool -> LowerContext -> CLMHandler -> CLMLam -> CLMExpr -> LowerM CLMExpr
+expandResumptions applyReturn context handler requestContinuation = expand
   where
     expand expression = case expression of
       CLMRESUME value -> do
         let resumed = applyCLMLam requestContinuation [value]
-        interpretHandlerCore context handler resumed
+        interpretHandlerCoreWith applyReturn context handler resumed
       CLMLAM lambda -> CLMLAM <$> mapLambdaBodiesM expand lambda
       CLMBIND binder value -> CLMBIND binder <$> expand value
       CLMAPP headExpr arguments -> CLMAPP <$> expand headExpr <*> mapM expand arguments
@@ -802,6 +1036,7 @@ expandResumptions context handler requestContinuation = expand
       CLMPROG values -> CLMPROG <$> mapM expand values
       CLMTYPED value valueType -> CLMTYPED <$> expand value <*> expand valueType
       CLMARRAY values -> CLMARRAY <$> mapM expand values
+      CLMVECTOR values -> CLMVECTOR <$> mapM expand values
       CLMMCALL receiver methodName arguments ->
         CLMMCALL <$> expand receiver <*> pure methodName <*> mapM expand arguments
       CLMSCALL receiver methodName arguments ->
@@ -863,6 +1098,8 @@ resolveProviders context active expression = case expression of
 
   CLMLAM lambda -> CLMLAM <$>
     mapLambdaBodiesM (resolveProviders context active) lambda
+  CLMBIND binder value -> CLMBIND binder <$>
+    resolveProviders context active value
   CLMAPP headExpr arguments -> CLMAPP
     <$> resolvePotentialRequest headExpr
     <*> mapM resolvePotentialRequest arguments
@@ -872,10 +1109,31 @@ resolveProviders context active expression = case expression of
   CLMPAP headExpr arguments -> CLMPAP
     <$> resolvePotentialRequest headExpr
     <*> mapM resolvePotentialRequest arguments
+  CLMCON tag values -> CLMCON tag <$> mapM resolvePotentialRequest values
+  CLMTUPLE fields -> CLMTUPLE <$>
+    mapM (mapFieldValue resolvePotentialRequest) fields
+  CLMFieldAccess field value ->
+    CLMFieldAccess field <$> resolvePotentialRequest value
   CLMCASE checks bodyExpr ->
     CLMCASE
       <$> mapM (mapCheckValue resolveLatent) checks
       <*> resolveProviders context active bodyExpr
+  CLMPROG values -> CLMPROG <$> mapM resolvePotentialRequest values
+  CLMTYPED value valueType -> CLMTYPED
+    <$> resolveProviders context active value
+    <*> pure valueType
+  CLMARRAY values -> CLMARRAY <$> mapM resolvePotentialRequest values
+  CLMVECTOR values -> CLMVECTOR <$> mapM resolvePotentialRequest values
+  CLMMCALL receiver methodName arguments -> CLMMCALL
+    <$> resolvePotentialRequest receiver <*> pure methodName
+    <*> mapM resolvePotentialRequest arguments
+  CLMSCALL receiver methodName arguments -> CLMSCALL
+    <$> resolvePotentialRequest receiver <*> pure methodName
+    <*> mapM resolvePotentialRequest arguments
+  CLMNEW className arguments ->
+    CLMNEW className <$> mapM resolvePotentialRequest arguments
+  CLMEFFECT request arguments -> CLMEFFECT request <$>
+    mapM resolvePotentialRequest arguments
   CLMENSURE bodyExpr finalizer -> CLMENSURE
     <$> resolveProviders context active bodyExpr
     <*> resolveProviders context active finalizer
@@ -1054,6 +1312,7 @@ expressionChildren expression = case expression of
   CLMPROG values -> values
   CLMTYPED value valueType -> [value, valueType]
   CLMARRAY values -> values
+  CLMVECTOR values -> values
   CLMMCALL receiver _ arguments -> receiver : arguments
   CLMSCALL receiver _ arguments -> receiver : arguments
   CLMNEW _ arguments -> arguments

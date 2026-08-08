@@ -6,9 +6,9 @@
 /// Layer order:
 ///   0. Prelude      — primitive type declarations (loaded separately)
 ///   1. Core         — algebraic data types + combinators
-///   2. Algebra      — core algebraic structures (typeclasses)
-///   3. Repr         — representation mappings (Nat as Int, etc.)
-///   4. Reflection   — runtime type introspection + structural helpers
+///   2. Reflection   — typed semantic reflection, data codes, derive plans
+///   3. Algebra      — core algebraic structures (typeclasses)
+///   4. Repr         — representation mappings (Nat as Int, etc.)
 ///   5. String       — string algebras (StringOps, StringExt, StringLike)
 ///   6. Morphism     — type conversion patterns
 ///   7. Instances    — algebra instances for all types

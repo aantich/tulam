@@ -256,7 +256,7 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 | `tests/conformance/future/` | Normative valid programs blocked by named implementation phases |
 | `tests/conformance/negative/` | Programs that the normative language must reject |
 | `tests/programs/BCTest_Core.tl` | 120 assertions across 27 sections |
-| `tests/programs/P01-P42_*.tl` | Individual and phase source-conformance programs |
+| `tests/programs/P01-P70_*.tl` | Individual and phase source-conformance programs |
 | `tests/programs/neg/` | Programs that must be rejected by static checking |
 | `tests/programs/gaps/` | Well-typed programs documenting known implementation gaps |
 | `tests/projects/` | Multi-module project, dependency, lockfile, and invalid-project fixtures |
@@ -277,6 +277,8 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
   → Pass 0: After-parser desugaring (BinaryOp→App, IfThenElse→match, LetIn→lambda, etc.)
   → Pass 1: Environment Building (types, constructors, lambdas, primitives, instances, intrinsics)
+  → Computed DataCode materialization + target-neutral semantic type descriptors
+  → Algebra-owned derive expansion + inferred evidence requirements
   → Pass 2: Case Optimization (beta reduction, pattern expansion)
   → Pass 2.1/2.2/2.3: Positivity, Termination, Coverage checks
   → Pass 3: Type Checking (bidirectional type checker with row polymorphism, strict by default)
@@ -317,11 +319,14 @@ verification/optimization pipeline.
 | `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
 | `src/Compiler/RuntimeCore.hs` | Immutable canonical executable core: exact entry points, CLM bodies, checked runtime signatures, origins, validation, and reference discovery. |
 | `src/Compiler/RuntimePipeline.hs` | Shared pure verify→optimize→verify pipeline over one closed runtime-core artifact. |
+| `src/Compiler/SemanticType.hs` | Target-neutral semantic type descriptors plus scope-safe `TypeCode`, `TypeView`, `DataShape`, and `DataCode`; contains no target layout. |
+| `src/Compiler/TypeComputation.hs` | Bounded pure kernel for computed `DataCode` declarations; materializes ordinary data before static checking. |
+| `src/Compiler/Derivation.hs` | Algebra-owned procedural derivation over semantic descriptors, including structural plan expansion and inferred field evidence. |
 | `src/Compiler/REPL.hs` | Transactional interactive declarations and expressions over the canonical native artifact pipeline. |
 | `src/Compiler/JITProtocol.hs` | Versioned data-only compiler/worker JSON Lines contract. |
 | `src/Compiler/JITWorker.hs` | Crash-isolated persistent ORC worker client, timeout, and lifecycle handling. |
 | `src/Compiler/Toolchain.hs` | Compiler-shipped LLVM toolchain manifest discovery and validation. |
-| `src/Compiler/TargetProvider.hs` | Generic immutable target-provider plan: stable target/type/operation identities plus checked representation and operation associations. |
+| `src/Compiler/TargetProvider.hs` | Generic immutable target-provider plan: stable target/type/operation identities, checked representation/operation associations, and provider-only `LayoutRep`. |
 | `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). |
 | `src/Project.hs` | Restricted manifest evaluation, project discovery/validation, module/package graph planning, pinned dependency acquisition, hashing, and lockfiles. |
 | `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core and a checked `ProviderPlan`; `NativeProvider.hs` is the environment-free provider boundary; `CLMToLIR.hs`, `LIRToLLVM.hs`, and `NativeCompile.hs` lower and emit/link the artifact. `lib/Backend/LLVM/Native.tl` owns Tulam-to-LLVM representation and operation associations; Haskell owns the closed LLVM vocabulary and encoding. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
@@ -370,6 +375,7 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - `doc/SigmaDesign.md` — Sigma types & telescopes: dependent pairs, existentials, relationship to existing systems
 - `doc/SigmaCoreChanges.md` — Sigma types: detailed CLM and TypeChecker changes required
 - `doc/PrimitiveDesign.md` — primitive types, intrinsics, repr, SIMD, and abstract bulk computation
+- `doc/ReflectionDesign.md` — typed semantic reflection, scope-safe data codes, procedural derivation, runtime metadata, and the target-layout boundary
 - `doc/RecordDesign.md` — Record system design (nominal, structural, spread, functions-as-fields)
 - `doc/LanguageReference.md` — Full language reference documentation
 - `doc/backends/LLVMBackendDesign.md` — LLVM native code backend: evaluation strategy, memory representation, Perceus RC, monomorphization, unboxing, defunctionalization, SIMD. 1700-line comprehensive design with comparison tables vs GHC/OCaml/MLton/Lean/Koka/Rust.
@@ -378,20 +384,21 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 
 ### Data Files
 
-- `lib/` — Consolidated standard library (13 files). Compiler commands load all modules from here via `loadModuleTree "lib/Base.tl"`.
+- `lib/` — Consolidated library tree (38 `.tl` files): 37 modules are loaded through `loadModuleTree "lib/Base.tl"`; `lib/Tulam/Build/V1.tl` is the separate project-manifest schema.
   - `lib/Prelude.tl` — Primitive type declarations only (Int, Float64, String, Char, Int8-64, UInt8-64, Float32, Byte, Array). Loaded first.
   - `lib/Core.tl` — Pure algebraic data types: Bool, Unit, Ordering, Nat, Maybe, Either, List, Pair, NonEmpty, Tree, combinators (id, const, compose, flip, apply). No algebra imports.
   - `lib/Algebra.tl` — All algebra definitions: Semigroup, Monoid, Group, Additive, Multiplicative, Ring, Field, Floating, Absolute, Bits, StringOps, Eq, Ord, Show, Bounded, Enum, Hashable, Lattice, StringExt, StringLike.
   - `lib/Morphism.tl` — Multi-type structures: Convertible, Embed, Iso.
-  - `lib/Instances.tl` — ALL instance declarations: reflection intrinsics, Core type instances, numeric intrinsic instances, Show/Bounded/Enum/Hashable/Lattice instances, numeric conversions.
+  - `lib/Instances.tl` — Umbrella module re-exporting the type-, numeric-, conversion-, utility-, and categorical-instance submodules under `lib/Instances/`.
   - `lib/Categorical.tl` — Category theory: Category, Arrow, Functor, Applicative, Monad + instances for Maybe/List.
   - `lib/Collection.tl` — Container algebras: Foldable, Sized, Searchable, Filterable, Buildable, Indexable, Traversable, Sortable, Zippable, Sliceable + Array instances.
+  - `lib/Reflection.tl` — Typed compile-time semantic reflection/data codes, derivation capability, explicit runtime semantic metadata, and structural derive plan primitives.
   - `lib/Effect.tl` — Effect declarations and handlers: Console, FileIO, Exception, State.
   - `lib/Mutable.tl` — Mutable references: Ref, MutArray.
   - `lib/SIMD.tl` — SIMD vector types and Lane algebra.
   - `lib/Repr.tl` — Representation mappings: Nat as Int.
   - `lib/Str.tl` — Str type: UTF-8 encoded immutable strings, codec, algebra instances, StringLike, FromString.
-  - `lib/Base.tl` — Umbrella module that re-exports all 11 submodules.
+  - `lib/Base.tl` — Umbrella module that re-exports the complete standard library and native provider overlay.
 - `parsertests.tl` — Parser test cases.
 
 ## Language Conventions
@@ -425,6 +432,9 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - Two type parser contexts: `concreteType` (full, with `+`/`*` as operators), `fieldType` (stops at bare `+`/`*` which are separators in type defs).
 - `ClassName.new(args)` = construction. `obj.method(args)` = method call (dynamic dispatch). `obj.field` = field access.
 - `class`, `abstract`, `sealed`, `implements`, `override`, `final`, `static`, `super` are reserved words.
+- `implements` creates class-owned algebra evidence from matching explicit methods and structure defaults; it never silently derives. Structural class behavior uses an explicit `instance Algebra(SealedLeaf) = derive`.
+- Typed reflection is target-neutral: `TypeRep`, `TypeCode`, `TypeView`, `DataShape`, and `DataCode` are compile-time-only; `RuntimeTypeRep` exposes semantic runtime identity; provider `LayoutRep` is not surface reflection.
+- `type Generated(a:Type) = schema(dataCode(reflect(Source(a))));` declares computed data. The pure compile-time expression must return matching scope/universe-indexed `DataCode` and materializes before ordinary checking.
 - `infixl N (op);` / `infixr N (op);` / `infix N (op);` = operator fixity declarations. N is precedence 0-9. Default for unknown ops is `infixl 9`. `infixl`, `infixr`, `infix` are reserved words.
 - `fn(x) = expr` = anonymous lambda (ML-style). Mirrors named function syntax: `fn(x:Int, y:Int) : Int = x + y`. Supports `fn(x) = match | pat -> body` for pattern matching. `fn` is a **reserved word**.
 - `let { x = 1; f(n:Int) : Int = n * 2; y = f(x) } in body` = multi-binding let block with semicolon-separated declarations. Supports simple bindings (`x = 1`), bare local functions (`f(n) = expr`), and explicit local functions (`function f(n) = expr`). Sequential scoping — later bindings see earlier ones. Desugars to nested `let...in`. Single-binding `let x = expr in body` unchanged.

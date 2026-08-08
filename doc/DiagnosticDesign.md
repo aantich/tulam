@@ -123,6 +123,15 @@ Origins flow through Surface, closed Stage-R, RuntimeCore, target IR, LLVM
 debug maps, and runtime stack frames. A pass must not silently replace a known
 origin with `SourceInteractive`.
 
+`RuntimeCoreProgram.runtimeOrigins` carries the complete Stage-R `ElabOrigin`,
+not only its primary `SourceInfo`. Creating a specialized declaration appends a
+deterministic child semantic identity while preserving the original source.
+Verification and target-lowering diagnostics use that source as their primary
+location and retain the specialization chain as structured notes. Optimization
+may remove code but must not rewrite the surviving declaration's origin chain.
+Exact expression ranges, LLVM PC maps, and runtime stacks remain later layers
+over this declaration-level contract.
+
 Until exact expression ranges are migrated, declaration-level point locations
 are valid foundation data. Backends must accept richer spans without changing
 their public diagnostic contracts.
@@ -208,6 +217,22 @@ Safety diagnostics name the declaration, failed property, policy, and relevant
 recursive or constructor path. Type diagnostics carry inferred and expected
 types as structured facts, identify the operation that imposed the expectation,
 and show candidate evidence or instance rejection reasons in detailed mode.
+
+Typed-reflection diagnostics identify the reflected semantic declaration,
+visibility/opacity boundary, code context and universe, invalid constructor or
+field transform, and computed declaration name/arity expectation. Derivation
+diagnostics identify the algebra, target type, recipe member, traversed
+constructor/field path, generated evidence goal, candidates, and whether the
+goal was closed, inferred from the instance head, ambiguous, or escaping.
+Residual compile-time reflection or `Derivation` operations at RuntimeCore are
+compiler invariant failures with their complete generated-origin chain.
+
+The registered public code families are `TLC-REFLECT-0001` (unavailable
+semantic shape), `TLC-REFLECT-0002` (invalid code computation or transform),
+`TLC-DERIVE-0001` (recipe rejection or ineligible target),
+`TLC-DERIVE-0002` (evidence obligations), and `TLC-DERIVE-0003` (malformed or
+residual compile-time operations). These codes are stable even when diagnostic
+wording and structured notes improve.
 
 ## 9. Elaboration and Middle End
 

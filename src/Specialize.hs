@@ -1,5 +1,6 @@
 {-# LANGUAGE OverloadedStrings #-}
--- | Type specialization pass: creates concrete copies of generic instance functions.
+-- | Type specialization pass: creates concrete copies of generic reachable
+-- functions and instance functions.
 --
 -- Runs AFTER monomorphization (dispatch resolution) and BEFORE CLM conversion.
 -- The monomorphizer resolves `show(42)` → `show\0Int(42)`, but generic instances
@@ -57,8 +58,10 @@ specializeLambdas debug targetName env userFuncs instFuncs =
         allInstances = Map.union instFuncs (instanceLambdasByRep ElabLambdaRep env)
         initState = SpecState
             { ssSpecialized = Map.empty
+            , ssSpecializedFunctions = Map.empty
             , ssVisited = HSet.empty
             , ssAllInstances = allInstances
+            , ssAllFunctions = userFuncs
             , ssTInstances = tInstances
             , ssHandlerOps = handlerOps
             , ssEnv = env
@@ -69,15 +72,17 @@ specializeLambdas debug targetName env userFuncs instFuncs =
         finalState = fixpoint 0 50 initState (Map.union userFuncs instFuncs)
         -- Rewrite call sites: replace generic instance calls with specialized versions
         -- where the concrete type args match
+        allFunctions = Map.union (ssSpecializedFunctions finalState) userFuncs
         rewriter = rewriteCallSitesWithSpec (ssDebug initState) (ssEnv initState)
-                     (ssAllInstances finalState)
+                     (ssAllInstances finalState) allFunctions
         userFuncs' = Map.map rewriter userFuncs
         instFuncs' = Map.map rewriter instFuncs
+        specFuncs = Map.map rewriter (ssSpecializedFunctions finalState)
         -- Also rewrite within the new specialized instances themselves
         specInsts = Map.map rewriter (ssSpecialized finalState)
         -- Merge specialized instances into the instance set
         allInsts = Map.union specInsts instFuncs'
-    in (userFuncs', allInsts)
+    in (Map.union specFuncs userFuncs', allInsts)
 
 -- ============================================================================
 -- Specialization State
@@ -85,13 +90,27 @@ specializeLambdas debug targetName env userFuncs instFuncs =
 
 data SpecState = SpecState
     { ssSpecialized  :: HashMap Name Lambda   -- newly created specialized instances
+    , ssSpecializedFunctions :: HashMap Name Lambda
     , ssVisited      :: HashSet Name          -- spec keys already processed (cycle detection)
     , ssAllInstances :: HashMap Name Lambda   -- all instance lambdas for lookup
+    , ssAllFunctions :: HashMap Name Lambda   -- reachable generic functions
     , ssTInstances   :: HashMap Name Lambda   -- target instances
     , ssHandlerOps   :: HashMap Name Lambda   -- handler ops
     , ssEnv          :: Environment
     , ssDebug        :: Bool
     , ssTargetName   :: Name
+    }
+
+data SpecializationKind
+    = SpecializeInstance
+    | SpecializeFunction
+    deriving (Eq, Show)
+
+data SpecCandidate = SpecCandidate
+    { candidateKind :: SpecializationKind
+    , candidateKey :: Name
+    , candidateSource :: Name
+    , candidateSubstitution :: HashMap Name Expr
     }
 
 -- ============================================================================
@@ -108,39 +127,69 @@ fixpoint round maxRounds st allFuncs
         let -- Collect specialization candidates from all function bodies
             candidates = concatMap (collectSpecCandidates st) (Map.toList allFuncs)
             -- Filter out already-visited
-            newCandidates = filter (\(specKey, _, _) -> not (HSet.member specKey (ssVisited st))) candidates
+            newCandidates = filter
+                (not . (`HSet.member` ssVisited st) . candidateKey) candidates
         in if null newCandidates
             then dbg (ssDebug st) ("specialization complete after " ++ show round ++ " round(s), "
                      ++ show (Map.size (ssSpecialized st)) ++ " specialized instances") st
             else
                 let st' = foldl specializeOne st newCandidates
                     -- Add newly created instances to the scan set for next round
-                    newFuncs = Map.union (ssSpecialized st') allFuncs
+                    newFuncs = Map.unions
+                        [ ssSpecialized st'
+                        , ssSpecializedFunctions st'
+                        , allFuncs
+                        ]
                 in fixpoint (round + 1) maxRounds st' newFuncs
 
 -- | Specialize one candidate: clone instance body, substitute type args, re-resolve.
-specializeOne :: SpecState -> (Name, Name, HashMap Name Expr) -> SpecState
-specializeOne st (specKey, instKey, typeSubst) =
-    case Map.lookup instKey (ssAllInstances st) of
-        Nothing -> st  -- instance not found (shouldn't happen)
-        Just instLam ->
+specializeOne :: SpecState -> SpecCandidate -> SpecState
+specializeOne st candidate =
+    case sourceLambda of
+        Nothing -> st
+        Just source ->
             let debug = ssDebug st
-                -- Substitute type variables in the instance body
-                substBody = substituteTypeVarsInExpr typeSubst (body instLam)
-                -- Build type env from the substituted params
-                substParams = map (substituteTypeVarsInVar typeSubst) (params instLam)
+                typeSubst = candidateSubstitution candidate
+                substBody = substituteTypeVarsInExpr typeSubst (body source)
+                substParams = map (substituteTypeVarsInVar typeSubst) (params source)
+                substResult = applyTypeSubst typeSubst (lamType source)
                 typeEnv = buildTypeEnvFromParams substParams
-                -- Re-run dispatch resolution on the substituted body
-                resolved = resolveImplicitCalls debug MonoFull (ssEnv st) (ssTInstances st)
-                             (ssHandlerOps st) typeEnv Nothing substBody
-                -- Create the specialized lambda
-                specLam = instLam { lamName = specKey, body = resolved, params = substParams }
-            in dbg debug ("specialized " ++ instKey ++ " → " ++ specKey
-                         ++ " subst=" ++ show (Map.toList typeSubst)) $
-               st { ssSpecialized = Map.insert specKey specLam (ssSpecialized st)
-                  , ssVisited = HSet.insert specKey (ssVisited st)
-                  , ssAllInstances = Map.insert specKey specLam (ssAllInstances st)
-                  }
+                resolved = resolveImplicitCalls debug MonoFull (ssEnv st)
+                    (ssTInstances st) (ssHandlerOps st) typeEnv
+                    (exprToTypeName' substResult) substBody
+                -- Keep the canonical lambda name so CompileDriver can recover
+                -- its checked Stage-R body; the map key owns specialization
+                -- identity and specializeElabLambdaTypes closes its types.
+                specialized = source
+                    { body = resolved
+                    , params = substParams
+                    , lamType = substResult
+                    }
+                specKey = candidateKey candidate
+                visited = HSet.insert specKey (ssVisited st)
+            in dbg debug ("specialized " ++ candidateSource candidate ++ " → "
+                    ++ specKey ++ " subst=" ++ show (Map.toList typeSubst)) $
+                case candidateKind candidate of
+                  SpecializeInstance -> st
+                    { ssSpecialized = Map.insert specKey specialized
+                        (ssSpecialized st)
+                    , ssVisited = visited
+                    , ssAllInstances = Map.insert specKey specialized
+                        (ssAllInstances st)
+                    }
+                  SpecializeFunction -> st
+                    { ssSpecializedFunctions = Map.insert specKey specialized
+                        (ssSpecializedFunctions st)
+                    , ssVisited = visited
+                    , ssAllFunctions = Map.insert specKey specialized
+                        (ssAllFunctions st)
+                    }
+  where
+    sourceLambda = case candidateKind candidate of
+      SpecializeInstance -> Map.lookup (candidateSource candidate)
+        (ssAllInstances st)
+      SpecializeFunction -> Map.lookup (candidateSource candidate)
+        (ssAllFunctions st)
 
 -- ============================================================================
 -- Candidate Collection
@@ -148,23 +197,33 @@ specializeOne st (specKey, instKey, typeSubst) =
 
 -- | Scan a function body for calls to instance keys that need specialization.
 -- Returns (specKey, instanceKey, typeSubst) triples.
-collectSpecCandidates :: SpecState -> (Name, Lambda) -> [(Name, Name, HashMap Name Expr)]
+collectSpecCandidates :: SpecState -> (Name, Lambda) -> [SpecCandidate]
 collectSpecCandidates st (funcName, lam) =
     let typeEnv = buildTypeEnvFromParams (params lam)
         result = collectFromExpr st typeEnv (body lam)
     in dbg (ssDebug st && not (null result)) ("scanning " ++ funcName ++ " found " ++ show (length result) ++ " candidates") result
 
-collectFromExpr :: SpecState -> HashMap Name Name -> Expr -> [(Name, Name, HashMap Name Expr)]
+collectFromExpr :: SpecState -> HashMap Name Name -> Expr -> [SpecCandidate]
 collectFromExpr st typeEnv expr = case expr of
-    -- The key case: call to an instance function
+    -- Instance calls and ordinary generic functions share the same fixed-point
+    -- specialization engine but remain in distinct artifact namespaces.
     App (Id funcName) args ->
-        let isInstKey = '\0' `elem` funcName
-            selfCandidates = if isInstKey
-                then dbg (ssDebug st) ("scan call " ++ show funcName ++ " (instKey=" ++ show isInstKey ++ ", args=" ++ show (length args) ++ ")") $
-                     checkCallSite st typeEnv funcName args
-                else []
+        let selfCandidates
+              | '\0' `elem` funcName =
+                  dbg (ssDebug st) ("scan instance call " ++ show funcName
+                    ++ " (args=" ++ show (length args) ++ ")") $
+                    checkCallSite st typeEnv funcName args
+              | otherwise = checkFunctionCallSite st typeEnv funcName args
             childCandidates = concatMap (collectFromExpr st typeEnv) args
         in selfCandidates ++ childCandidates
+
+    App function args | Just funcName <- typedCalleeName function ->
+        let selfCandidates
+              | '\0' `elem` funcName = checkCallSite st typeEnv funcName args
+              | otherwise = checkFunctionCallSite st typeEnv funcName args
+        in selfCandidates
+          ++ collectFromExpr st typeEnv function
+          ++ concatMap (collectFromExpr st typeEnv) args
 
     -- Desugared let-in: extend type env
     App (Function lam) args ->
@@ -198,7 +257,7 @@ collectFromExpr st typeEnv expr = case expr of
     ArrayLit es -> concatMap (collectFromExpr st typeEnv) es
     _ -> []
 
-collectFromActionStmt :: SpecState -> HashMap Name Name -> ActionStmt -> [(Name, Name, HashMap Name Expr)]
+collectFromActionStmt :: SpecState -> HashMap Name Name -> ActionStmt -> [SpecCandidate]
 collectFromActionStmt st typeEnv (ActionExpr e) = collectFromExpr st typeEnv e
 collectFromActionStmt st typeEnv (ActionBind _ e) = collectFromExpr st typeEnv e
 collectFromActionStmt st typeEnv (ActionLet _ e) = collectFromExpr st typeEnv e
@@ -208,7 +267,7 @@ collectFromActionStmt st typeEnv (ActionLet _ e) = collectFromExpr st typeEnv e
 --   1. The callee is an instance key (contains \0)
 --   2. The instance Lambda has implicit (type) params
 --   3. We can infer concrete type args from the actual arguments
-checkCallSite :: SpecState -> HashMap Name Name -> Name -> [Expr] -> [(Name, Name, HashMap Name Expr)]
+checkCallSite :: SpecState -> HashMap Name Name -> Name -> [Expr] -> [SpecCandidate]
 checkCallSite st typeEnv funcName args
     | '\0' `notElem` funcName = []  -- not an instance key
     | otherwise =
@@ -217,29 +276,118 @@ checkCallSite st typeEnv funcName args
                 dbg (ssDebug st) ("candidate " ++ show funcName ++ " — instance not found in allInstances ("
                     ++ show (length (Map.keys (ssAllInstances st))) ++ " keys)") []
             Just instLam ->
-                let implicitParams = filter isImplicitVar (params instLam)
-                    valueParams = filter (not . isImplicitVar) (params instLam)
+                let variables = genericTypeVariables instLam
+                    valueParams = sourceValueParams instLam
                     debug = ssDebug st
-                in if null implicitParams
-                    then dbg debug ("candidate " ++ show funcName ++ " — found but no implicit params"
-                        ++ ", params=" ++ show (map (\v -> (name v, show (typ v))) (params instLam))) []
-                    else
-                        -- Try to extract concrete types from call site args
-                        case inferTypeSubst (ssEnv st) typeEnv implicitParams valueParams args of
-                            Nothing ->
-                                dbg debug ("candidate " ++ funcName ++ " — could not infer type subst"
-                                    ++ ", implParams=" ++ show (map name implicitParams)
-                                    ++ ", valParams=" ++ show (map (\v -> (name v, show (typ v))) valueParams)
-                                    ++ ", argCount=" ++ show (length args)) []
-                            Just typeSubst ->
-                                let specTypes = map (\v -> case Map.lookup (name v) typeSubst of
-                                        Just (Id n) -> n
-                                        Just (App (Id n) _) -> n
-                                        _ -> "?") implicitParams
-                                    specKey = mkSpecKey funcName specTypes
-                                in if HSet.member specKey (ssVisited st) || Map.member specKey (ssAllInstances st)
-                                    then dbg debug ("candidate " ++ funcName ++ " → " ++ specKey ++ " already exists") []
-                                    else [(specKey, funcName, typeSubst)]
+                in if null variables
+                    then dbg debug ("candidate " ++ show funcName
+                        ++ " — found but has no free type variables") []
+                    else case inferFunctionTypeSubst (ssEnv st) typeEnv variables
+                            valueParams args of
+                        Nothing ->
+                            dbg debug ("candidate " ++ funcName
+                                ++ " — could not infer type substitution"
+                                ++ ", variables=" ++ show variables
+                                ++ ", valueParams="
+                                ++ show (map (\v -> (name v, show (typ v))) valueParams)
+                                ++ ", argCount=" ++ show (length args)) []
+                        Just typeSubst ->
+                            let specTypes =
+                                  [ semanticTypeKey (fromMaybe (Id variable)
+                                      (Map.lookup variable typeSubst))
+                                  | variable <- variables
+                                  ]
+                                specKey = mkSpecKey funcName specTypes
+                            in if HSet.member specKey (ssVisited st)
+                                  || Map.member specKey (ssAllInstances st)
+                                then dbg debug ("candidate " ++ funcName ++ " → "
+                                    ++ specKey ++ " already exists") []
+                                else [SpecCandidate SpecializeInstance specKey
+                                    funcName typeSubst]
+
+-- | Specialize an ordinary reachable function when its flat parameter
+-- telescope contains free type variables that a concrete call site closes.
+-- This is required for representation-sensitive polymorphism such as explicit
+-- runtime type reflection, and is also the native provider's general
+-- monomorphization path for mixed machine representations.
+checkFunctionCallSite :: SpecState -> HashMap Name Name -> Name -> [Expr]
+                      -> [SpecCandidate]
+checkFunctionCallSite st typeEnv functionName arguments =
+    case Map.lookup functionName (ssAllFunctions st) of
+      Nothing -> []
+      Just functionLambda ->
+        let variables = genericTypeVariables functionLambda
+        in if null variables
+          then []
+          else case inferFunctionTypeSubst (ssEnv st) typeEnv variables
+                  (runtimeParams functionLambda) arguments of
+            Nothing -> []
+            Just substitution ->
+              let labels =
+                    [ semanticTypeKey (fromMaybe (Id variable)
+                        (Map.lookup variable substitution))
+                    | variable <- variables
+                    ]
+                  specKey = mkSpecKey functionName labels
+              in if HSet.member specKey (ssVisited st)
+                    || Map.member specKey (ssAllFunctions st)
+                  then []
+                  else [SpecCandidate SpecializeFunction specKey functionName
+                    substitution]
+  where
+    runtimeParams = sourceValueParams
+
+genericTypeVariables :: Lambda -> [Name]
+genericTypeVariables lambda = stableNub
+    (concatMap (typeVariablesIn . typ) (params lambda)
+      ++ typeVariablesIn (lamType lambda))
+  where
+    stableNub = foldl (\seen item ->
+      if item `elem` seen then seen else seen ++ [item]) []
+    typeVariablesIn expression = case expression of
+      Id variable | isTypeVariableName variable -> [variable]
+      App function arguments -> typeVariablesIn function
+        ++ concatMap typeVariablesIn arguments
+      Pi binder domain codomain -> typeVariablesIn domain
+        ++ filter (/= fromMaybe "" binder) (typeVariablesIn codomain)
+      Sigma binder domain codomain -> typeVariablesIn domain
+        ++ filter (/= fromMaybe "" binder) (typeVariablesIn codomain)
+      Telescope fields -> concatMap (typeVariablesIn . snd) fields
+      RecordType fields _ -> concatMap (typeVariablesIn . snd) fields
+      EffType row resultType -> typeVariablesIn row ++ typeVariablesIn resultType
+      RowExtend _ fieldType tailRow -> typeVariablesIn fieldType
+        ++ typeVariablesIn tailRow
+      Typed _ annotation -> typeVariablesIn annotation
+      LevelConstrained _ inner -> typeVariablesIn inner
+      _ -> []
+    isTypeVariableName [] = False
+    isTypeVariableName (first:_) = first >= 'a' && first <= 'z'
+
+inferFunctionTypeSubst :: Environment -> HashMap Name Name -> [Name] -> [Var]
+                       -> [Expr] -> Maybe (HashMap Name Expr)
+inferFunctionTypeSubst env typeEnv variables parameters arguments = do
+    let variableSet = HSet.fromList variables
+        bindings = catMaybes
+          [ inferExprTypeExpr env typeEnv argument >>=
+              unifyTypes variableSet (typ parameter)
+          | (parameter, argument) <- zip parameters arguments
+          ]
+        substitution = foldl (Map.unionWith const) Map.empty bindings
+    if all (`Map.member` substitution) variables
+      && all closedType (Map.elems substitution)
+      then Just substitution
+      else Nothing
+  where
+    closedType expression = case expression of
+      Id name -> not (isLowerName name)
+      App function arguments -> closedType function && all closedType arguments
+      Telescope fields -> all (closedType . snd) fields
+      RecordType fields _ -> all (closedType . snd) fields
+      Typed _ annotation -> closedType annotation
+      LevelConstrained _ inner -> closedType inner
+      _ -> True
+    isLowerName [] = False
+    isLowerName (first:_) = first >= 'a' && first <= 'z'
 
 -- ============================================================================
 -- Type Inference at Call Sites
@@ -394,31 +542,45 @@ substituteTypeVarsInExpr subst = go
 -- | Rewrite call sites in a Lambda to use specialized instances.
 -- For each call like `App (Id "show\0List") [arg]`, checks if a specialized
 -- version exists for the concrete arg types and rewrites to use it.
-rewriteCallSitesWithSpec :: Bool -> Environment -> HashMap Name Lambda -> Lambda -> Lambda
-rewriteCallSitesWithSpec debug env allInstances lam =
+rewriteCallSitesWithSpec :: Bool -> Environment -> HashMap Name Lambda
+                         -> HashMap Name Lambda -> Lambda -> Lambda
+rewriteCallSitesWithSpec debug env allInstances allFunctions lam =
     let typeEnv = buildTypeEnvFromParams (params lam)
-    in lam { body = rewriteExpr debug env allInstances typeEnv (body lam) }
+    in lam { body = rewriteExpr debug env allInstances allFunctions typeEnv
+        (body lam) }
 
-rewriteExpr :: Bool -> Environment -> HashMap Name Lambda -> HashMap Name Name -> Expr -> Expr
-rewriteExpr debug env allInstances typeEnv = go
+rewriteExpr :: Bool -> Environment -> HashMap Name Lambda -> HashMap Name Lambda
+            -> HashMap Name Name -> Expr -> Expr
+rewriteExpr debug env allInstances allFunctions typeEnv = go
   where
     go expr = case expr of
-        App (Id funcName) args
-            | '\0' `elem` funcName ->
-                let args' = map go args
-                in case tryRewrite funcName args' of
-                    Just newExpr -> newExpr
-                    Nothing -> App (Id funcName) args'
+        App (Id funcName) args ->
+            let args' = map go args
+                rewritten
+                  | '\0' `elem` funcName = tryRewrite funcName args'
+                  | otherwise = tryRewriteFunction funcName args'
+            in case rewritten of
+                Just newExpr -> newExpr
+                Nothing -> App (Id funcName) args'
+        App function args | Just funcName <- typedCalleeName function ->
+            let args' = map go args
+            in case if '\0' `elem` funcName
+                then tryRewrite funcName args'
+                else tryRewriteFunction funcName args' of
+              Just newExpr -> newExpr
+              Nothing -> App (go function) args'
         App (Function lam) args ->
             let args' = map go args
                 paramEnv = buildTypeEnvFromParams (params lam)
                 innerEnv = Map.union paramEnv typeEnv
-                body' = rewriteExpr debug env allInstances innerEnv (body lam)
+                body' = rewriteExpr debug env allInstances allFunctions innerEnv
+                    (body lam)
             in App (Function (lam { body = body' })) args'
         App f args -> App (go f) (map go args)
         Function lam ->
             let innerEnv = Map.union (buildTypeEnvFromParams (params lam)) typeEnv
-                body' = rewriteExpr debug env allInstances innerEnv (body lam)
+                body' = rewriteExpr debug env allInstances allFunctions innerEnv
+                    (body lam)
             in Function (lam { body = body' })
         LetIn binds bodyExpr -> LetIn (map (\(v, e) -> (v, go e)) binds) (go bodyExpr)
         ExpandedCase checks bodyExpr si ->
@@ -446,21 +608,46 @@ rewriteExpr debug env allInstances typeEnv = go
         case Map.lookup funcName allInstances of
             Nothing -> Nothing
             Just instLam ->
-                let implParams = filter isImplicitVar (params instLam)
-                    valParams = filter (not . isImplicitVar) (params instLam)
-                in if null implParams then Nothing
-                   else case inferTypeSubst env typeEnv implParams valParams args' of
+                let variables = genericTypeVariables instLam
+                    valParams = sourceValueParams instLam
+                in if null variables then Nothing
+                   else case inferFunctionTypeSubst env typeEnv variables
+                            valParams args' of
                        Nothing -> Nothing
                        Just typeSubst ->
-                           let specTypes = map (\v -> case Map.lookup (name v) typeSubst of
-                                   Just (Id n) -> n
-                                   Just (App (Id n) _) -> n
-                                   _ -> "?") implParams
+                           let specTypes =
+                                 [ semanticTypeKey (fromMaybe (Id variable)
+                                     (Map.lookup variable typeSubst))
+                                 | variable <- variables
+                                 ]
                                specKey = mkSpecKey funcName specTypes
                            in if Map.member specKey allInstances
                                then dbg debug ("rewrite " ++ funcName ++ " → " ++ specKey) $
                                     Just (App (Id specKey) args')
                                else Nothing
+
+    tryRewriteFunction functionName arguments =
+      case Map.lookup functionName allFunctions of
+        Nothing -> Nothing
+        Just functionLambda ->
+          let variables = genericTypeVariables functionLambda
+              valueParams = filter (not . isImplicitVar) (params functionLambda)
+          in if null variables
+            then Nothing
+            else case inferFunctionTypeSubst env typeEnv variables valueParams
+                    arguments of
+              Nothing -> Nothing
+              Just substitution ->
+                let labels =
+                      [ semanticTypeKey (fromMaybe (Id variable)
+                          (Map.lookup variable substitution))
+                      | variable <- variables
+                      ]
+                    specKey = mkSpecKey functionName labels
+                in if Map.member specKey allFunctions
+                  then dbg debug ("rewrite " ++ functionName ++ " → " ++ specKey) $
+                    Just (App (Id specKey) arguments)
+                  else Nothing
 
 -- ============================================================================
 -- Instance Key Parsing and Construction
@@ -518,6 +705,20 @@ exprToTypeName' (Id n)
 exprToTypeName' (App (Id n) _)
     | not (null n) && head n >= 'A' && head n <= 'Z' = Just n
 exprToTypeName' _ = Nothing
+
+typedCalleeName :: Expr -> Maybe Name
+typedCalleeName expression = case expression of
+  Id name -> Just name
+  Typed inner _ -> typedCalleeName inner
+  LevelConstrained _ inner -> typedCalleeName inner
+  _ -> Nothing
+
+-- Checked `requires` constraints are represented by leading evidence
+-- parameters in planning lambdas. They are not source call arguments and must
+-- not participate in concrete type inference or specialization matching.
+sourceValueParams :: Lambda -> [Var]
+sourceValueParams lambda = Prelude.drop (Prelude.length (lamRequires lambda))
+  (filter (not . isImplicitVar) (params lambda))
 
 -- | Build handler ops map (mirrors Monomorphize.buildHandlerOpsMap).
 buildHandlerOpsMapForSpec :: Name -> Environment -> HashMap Name Lambda

@@ -106,6 +106,7 @@
 <ul>
 <li><code>Prelude</code> declares primitive machine types.</li>
 <li><code>Core</code> provides <code>Bool</code>, <code>Unit</code>, <code>Nat</code>, <code>Maybe</code>, <code>Either</code>, <code>List</code>, tuples and common combinators.</li>
+<li><code>Reflection</code> provides typed compile-time semantic reflection and data-code transformation, algebra derivation plans, and explicit runtime semantic type identity. It does not expose target layout.</li>
 <li><code>Algebra</code> defines numeric, equality, ordering, display, bounded, enumeration, hashing, lattice, and string-related algebras.</li>
 <li><code>Morphism</code> defines relationships such as conversions, embeddings, and isomorphisms.</li>
 <li><code>Instances</code> supplies the standard evidence implementations.</li>
@@ -119,7 +120,7 @@
 <h2 id="effects-and-mutable-facilities">Effects and mutable facilities</h2>
 <p><code>Effect</code> declares console, file, exception, state, and sequencing contracts plus standard handlers. <code>Mutable</code> supplies explicit references and mutable arrays. Effects remain visible in function types.</p>
 <h2 id="representation-strings-simd-and-mathematics">Representation, strings, SIMD, and mathematics</h2>
-<p><code>Repr</code> contains representation mappings; string modules distinguish primitive and UTF-8-oriented abstractions; <code>SIMD</code> defines vector and lane facilities. Mathematical modules cover numeric, linear algebra, statistics, transforms, optimization, and random APIs as their implementations mature.</p>
+<p><code>Repr</code> contains representation mappings and is separate from semantic reflection; string modules distinguish primitive and UTF-8-oriented abstractions; <code>SIMD</code> defines vector and lane facilities. Mathematical modules cover numeric, linear algebra, statistics, transforms, optimization, and random APIs as their implementations mature.</p>
 <h2 id="backend-layer">Backend layer</h2>
 <p><code>Backend.LLVM.Native</code> supplies current native intrinsics and handlers. Programs should depend on portable contracts where possible and leave provider selection to target refinement.</p>
 <h2 id="navigating-the-library">Navigating the library</h2>

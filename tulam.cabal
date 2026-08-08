@@ -5,7 +5,7 @@ cabal-version: 1.12
 -- see: https://github.com/sol/hpack
 
 name:           tulam
-version:        0.9.30
+version:        0.9.31
 description:    Please see the README on GitHub at <https://github.com/githubuser/fool#readme>
 homepage:       https://github.com/githubuser/fool#readme
 bug-reports:    https://github.com/githubuser/fool/issues
@@ -39,16 +39,19 @@ library
       CLM
       CLMOptimize
       CompileDriver
+      Compiler.Derivation
       Compiler.Diagnostic
       Compiler.JITProtocol
       Compiler.JITWorker
       Compiler.REPL
       Compiler.RuntimeCore
       Compiler.RuntimePipeline
+      Compiler.SemanticType
       Compiler.Source
       Compiler.Stage
       Compiler.TargetProvider
       Compiler.Toolchain
+      Compiler.TypeComputation
       EffectCore
       EffectLowering
       ElabCore

@@ -33,6 +33,7 @@ import Control.Monad.Trans.State.Strict (get, modify)
 
 import Surface
 import State
+import Compiler.SemanticType
 
 -- | Type environment for elaboration: maps variable names to their full type expressions.
 type ElabEnv = HashMap Name Expr
@@ -503,10 +504,22 @@ elaborateActionStmt env elabEnv (ActionLet n e) = ActionLet n (elaborateExpr env
 -- actual arg types against the constructor's parameter types.
 -- E.g., Cons(1, Nil) → List(Int): match h:a against Int → {a=Int}, apply to List(a).
 resolveConstructorType :: Environment -> Lambda -> [Expr] -> Maybe Expr
-resolveConstructorType _env consLam args' =
+resolveConstructorType env consLam args' =
     let implParams = filter isImplicitVar (params consLam)
         valParams = filter (not . isImplicitVar) (params consLam)
-        typeVarNames = HSet.fromList (map name implParams)
+        -- Constructor lambdas retain one flat runtime telescope and therefore
+        -- do not grow compiler-invented hidden binders. Recover the owning
+        -- declaration's type parameters from checked semantic metadata.
+        descriptorParams = case resultTypeHead (lamType consLam) of
+            Just owner -> case Map.lookup owner (semanticTypes env) of
+                Just descriptor ->
+                    [ parameterName
+                    | SemanticField (Just parameterName) _ _ _ <-
+                        semanticTypeParameters descriptor
+                    ]
+                Nothing -> []
+            Nothing -> []
+        typeVarNames = HSet.fromList (map name implParams ++ descriptorParams)
         -- Match each (value param type, actual arg type) to extract bindings
         bindings = catMaybes
             [ case typeOfExpr arg of
@@ -517,6 +530,13 @@ resolveConstructorType _env consLam args' =
         subst = foldl (Map.unionWith const) Map.empty bindings
         resultType = applyTypeSubst subst (lamType consLam)
     in validType resultType
+  where
+    resultTypeHead expression = case expression of
+        Id owner -> Just owner
+        App (Id owner) _ -> Just owner
+        Typed _ annotation -> resultTypeHead annotation
+        LevelConstrained _ inner -> resultTypeHead inner
+        _ -> Nothing
 
 -- | Resolve the return type of a function/instance call.
 -- If the function has implicit params, try to substitute them from arg types.

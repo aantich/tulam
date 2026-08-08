@@ -141,6 +141,13 @@ an artifact executed elsewhere. Both still describe one target profile.
 provides coherent `Representation(a,r)` evidence built on `Iso` or `Embed`.
 Target blocks may qualify representation choices.
 
+After semantic checking, each provider freezes an internal `LayoutRep` keyed by
+semantic type identity and specialization. It records provider storage for
+values and results plus aggregate/ABI facts. `LayoutRep` is not `TypeRep`:
+portable reflection, computed data, and derivation cannot observe it. A target
+may expose an explicit expert diagnostics API for layout, but that API is
+target-qualified and does not alter semantic typing.
+
 ### 4.5 Transfer bridges
 
 Movement between handles is directional and potentially effectful:
@@ -423,11 +430,12 @@ For every placed reachable declaration, the planner:
 3. enumerates permitted target profiles from the build/deployment set;
 4. rejects profiles without required evidence;
 5. selects target variants, handlers, and representations;
-6. plans transfers between adjacent target regions;
-7. estimates cost using provider models and available shape information;
-8. forms independently compilable regions;
-9. emits artifact requests and runtime dispatch metadata;
-10. verifies that every hard policy has at least one valid realization.
+6. freezes `LayoutRep` entries and validates every reachable operation ABI;
+7. plans transfers between adjacent target regions;
+8. estimates cost using provider models and available shape information;
+9. forms independently compilable regions;
+10. emits artifact requests and runtime dispatch metadata;
+11. verifies that every hard policy has at least one valid realization.
 
 ### 8.3 Artifact production
 
@@ -793,6 +801,10 @@ PlacementMetadata
 TargetVariant
   canonicalId, profilePattern, elaboratedBody,
   requiredEvidence, effectContract, reprContract
+
+LayoutRep
+  semanticTypeId, specialization, valueStorage, resultStorage,
+  retainedFieldMap, alignment, aggregateABI
 
 TargetRegion
   canonicalNodes, profile, selectedVariants,

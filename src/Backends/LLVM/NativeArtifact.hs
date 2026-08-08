@@ -7,6 +7,7 @@
 module Backends.LLVM.NativeArtifact
   ( NativeArtifact(..)
   , buildNativeArtifact
+  , computeNullaryAsNull
   ) where
 
 import qualified Data.HashMap.Strict as Map
@@ -28,7 +29,13 @@ import Compiler.TargetProvider (TargetProviderPlan(..))
 import EffectCore (EffectOperationId(..))
 import EffectLowering
 import ElabCore (ElabBinder(..), ElabLambda(..))
-import ElabMetadata (Relevance(..), binderRelevance)
+import ElabMetadata
+  ( ElabOrigin(..)
+  , Relevance(..)
+  , SemanticId(..)
+  , binderRelevance
+  , rootOrigin
+  )
 import ElabToCLM
 import Logs
 import Monomorphize (buildHandlerOpsMap)
@@ -54,8 +61,15 @@ buildNativeArtifact env compilerState requestedEntries = do
   planned <- runRegisteredPass (PassId "target.plan") $ do
     let result = planNativeArtifact env compilerState requestedEntries
     digest <- liftIO $ evaluate (nativePlanDigest result)
+    let planFields = case result of
+          Right (_, plan, _, _) ->
+            [ ("functions", show (Map.keys (cpFunctions plan)))
+            , ("instances", show (Map.keys (cpInstances plan)))
+            ]
+          Left _ -> []
     emitCompilerEvent Trace stageTargetPlanning EventSummary "native-artifact-plan"
-      "forced native artifact plan" Nothing [("digest", show digest)]
+      "forced native artifact plan" Nothing
+      (("digest", show digest) : planFields)
     pure result
   case planned of
     Left diagnostic -> pure (Left diagnostic)
@@ -88,14 +102,18 @@ planNativeArtifact env compilerState requestedEntries = do
         (monomorphLevel flags) (specLevel flags) env compilerState
       targetInstanceMap = fromMaybe Map.empty
         (Map.lookup nativeTarget (targetInstances env))
-      missingProviders = missingIntrinsicProviders env allTargetExterns
+      missingProviderDetails = missingIntrinsicProviders env allTargetExterns
         targetInstanceMap requestedEntries plan
+      missingProviders = map fst missingProviderDetails
 
   if not (null missingProviders)
     then Left $ artifactDiagnostic "TLC-TARGET-0003" stageTargetPlanning
       TargetDiagnostic "intrinsic provider is unavailable"
       ("The native target has no provider for:\n"
-        ++ unlines (map ("  - " ++) missingProviders))
+        ++ unlines
+          [ "  - " ++ requirement ++ providerOriginSuffix origins
+          | (requirement, origins) <- missingProviderDetails
+          ])
     else if not (null (cpStageRIssues plan))
       then Left $ artifactDiagnostic "TLC-ELAB-0001" stageElaboration
         StaticDiagnostic "typed IR boundary failed"
@@ -196,11 +214,22 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
           pure result
 
       loweredEffects <- runRegisteredPass (PassId "effects.elaborate") $ do
+        emitCompilerEvent Trace stageEffects EventSummary "effect-lowering-input"
+          "captured artifact-local runtime core before effect lowering" Nothing
+          [ ("roots", show (cpEntryPoints plan))
+          , ("functionCount", show (Map.size coreBeforeEffects))
+          ]
         let result = lowerEffectProgramFrom (cpEntryPoints plan)
               RejectUnhandledEffects closedEffectProviders coreBeforeEffects
         digest <- liftIO $ evaluate (effectLoweringDigest result)
         emitCompilerEvent Trace stageEffects EventSummary "effect-lowering"
-          "forced effect-lowered runtime core" Nothing [("digest", show digest)]
+          "forced effect-lowered runtime core" Nothing
+          ([ ("digest", show digest) ] ++ case result of
+            Left _ -> [("status", "failed")]
+            Right functions ->
+              [ ("status", "lowered")
+              , ("functionCount", show (Map.size functions))
+              ])
         pure result
       case loweredEffects of
         Left problem -> pure $ Left $ artifactDiagnostic "TLC-EFFECT-0006" stageEffects
@@ -216,7 +245,8 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
               | (name, signature) <- Map.toList allSignatures
               ]
             originMap = Map.fromList
-              [ (name, lamSrcInfo signature)
+              [ (name, maybe (rootOrigin (lamSrcInfo signature)) elabLamOrigin
+                    (Map.lookup name allStageRSignatures))
               | (name, signature) <- Map.toList allSignatures
               ]
             unoptimizedCore = RuntimeCoreProgram
@@ -246,7 +276,7 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
 
           if not (null stageRProblems)
             then pure $ Left (runtimeProblemsDiagnostic
-              "Stage-R artifact boundary failed" Nothing stageRProblems)
+              "Stage-R artifact boundary failed" Nothing originMap stageRProblems)
             else do
               let nativePolicy = closedRuntimeCorePolicy
                     { runtimeMaxRetainedFields = Just 255 }
@@ -256,28 +286,27 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                 Left failure -> pure $ Left $ runtimeProblemsDiagnostic
                   "runtime-core verification failed"
                   (Just (pipelineFailureCheckpoint failure))
+                  originMap
                   (pipelineFailureProblems failure)
                 Right pipeline -> do
                   let closedCore = pipelineRuntimeCore pipeline
                       finalReferences = runtimeCoreReferences closedCore
-                      neededExterns = Map.filterWithKey
-                        (\name _ -> Set.member name finalReferences)
-                        allTargetExterns
                       classLayouts = Map.fromList
                         [ (className,
                             (cmTag metadata, length (cmAllFields metadata)))
                         | (className, metadata) <- Map.toList (classDecls env)
                         ]
-                      freezeResult = buildLLVMProviderPlan nativeTarget
-                        (instanceLambdas env) targetInstanceMap neededExterns
+                      freezeResult = restrictLLVMProviderPlan finalReferences <$>
+                        buildLLVMProviderPlan nativeTarget
+                          (instanceLambdas env) targetInstanceMap allTargetExterns
                   providerResult <- runRegisteredPass (PassId "provider.freeze") $ do
                     digest <- liftIO $ evaluate (providerPlanDigest freezeResult)
                     emitCompilerEvent Trace stageProvider EventSummary "provider-plan"
                       "froze native declarative provider plan" Nothing
                       (providerPlanEventFields freezeResult ++ [("digest", show digest)])
                     pure freezeResult
-                  pure $ case providerResult of
-                    Left providerProblems -> Left $ artifactDiagnostic
+                  case providerResult of
+                    Left providerProblems -> pure $ Left $ artifactDiagnostic
                       "TLC-TARGET-0004" stageProvider TargetDiagnostic
                       "invalid native provider contract"
                       (unlines
@@ -285,10 +314,18 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                             ++ llvmProviderProblemDetail problem
                         | problem <- providerProblems
                         ])
-                    Right providerPlan -> Right NativeArtifact
-                      { nativeArtifactCore = closedCore
+                    Right providerPlan -> do
+                      let nullaryConstructors = computeNullaryAsNull env
+                      emitCompilerEvent Trace stageTargetPlanning EventSummary
+                        "constructor-layout" "froze native constructor layout"
+                        Nothing
+                        [ ("nullaryAsNull", show (Set.toList nullaryConstructors))
+                        , ("nullaryAsNullCount", show (Set.size nullaryConstructors))
+                        ]
+                      pure $ Right $ NativeArtifact
+                        { nativeArtifactCore = closedCore
                       , nativeArtifactProviderPlan = providerPlan
-                      , nativeArtifactNullaryConstructors = computeNullaryAsNull env
+                      , nativeArtifactNullaryConstructors = nullaryConstructors
                       , nativeArtifactClassLayouts = classLayouts
                       , nativeArtifactOptimizationResults =
                           pipelineOptimizationResults pipeline
@@ -492,17 +529,45 @@ missingIntrinsicProviders
   -> Map.HashMap Name Lambda
   -> [Name]
   -> CompilationPlan
-  -> [Name]
-missingIntrinsicProviders env targetExts targetInsts roots plan = nub
-  [ requirement
-  | requirement <- requirements
-  , hasIntrinsicDeclaration requirement
-  , not (hasTargetProvider requirement)
+  -> [(Name, [String])]
+missingIntrinsicProviders env targetExts targetInsts roots plan =
+  [ (requirement, requirementOrigins requirement)
+  | requirement <- nub
+      [ candidate
+      | candidate <- requirements
+      , hasIntrinsicDeclaration candidate
+      , not (hasTargetProvider candidate)
+      ]
   ]
   where
-    planned = Map.elems (cpFunctions plan) ++ Map.elems (cpInstances plan)
+    plannedEntries = Map.toList (cpFunctions plan) ++ Map.toList (cpInstances plan)
+    planned = map snd plannedEntries
     requirements = roots ++ Map.keys (cpInstances plan)
       ++ concatMap (collectLambdaRefs env) planned
+    requirementOrigins requirement = nub $
+      [ "entry root" | requirement `elem` roots ]
+      ++ [ "planned instance" | Map.member requirement (cpInstances plan) ]
+      ++
+      [ "referenced by " ++ owner
+      | (owner, declaration) <- plannedEntries
+      , requirement `elem` collectLambdaRefs env declaration
+      ]
+      ++
+      [ "selected by checked Stage-R in " ++ owner
+      | (owner, declaration) <-
+          Map.toList (cpFunctionsR plan) ++ Map.toList (cpInstancesR plan)
+      , requirement `elem` collectStageRInstanceRefs nativeTarget env declaration
+      ]
+      ++
+      [ "selected by reachable Stage-R in " ++ owner
+      | owner <- fromMaybe [] (Map.lookup requirement (cpInstanceRootOrigins plan))
+      ]
+      ++
+      [ "selected by source Stage-R in " ++ owner
+      | owner <- Map.keys (cpFunctions plan)
+      , Just declaration <- [Map.lookup owner (topLambdasR env)]
+      , requirement `elem` collectStageRInstanceRefs nativeTarget env declaration
+      ]
     hasIntrinsicDeclaration requirement =
       maybe False isIntrinsicWrapper (lookupLambda requirement env)
         || any isMatchingIntrinsicInstance (Map.toList (instanceLambdas env))
@@ -527,13 +592,17 @@ missingIntrinsicProviders env targetExts targetInsts roots plan = nub
       _ -> False
     isPrefixOf prefix value = take (length prefix) value == prefix
 
+providerOriginSuffix :: [String] -> String
+providerOriginSuffix [] = ""
+providerOriginSuffix origins = " (" ++ intercalate ", " origins ++ ")"
+
 computeNullaryAsNull :: Environment -> Set.HashSet Name
 computeNullaryAsNull env = Set.fromList $ concatMap findNullConstructor $
   Map.elems groupedByType
   where
     constructorInfo =
       [ (typeName (lamType signature), constructorName,
-          null (filter (not . isImplicitVar) (params signature)))
+          null (filter isRuntimeVar (params signature)))
       | (constructorName, (signature, _tag)) <- Map.toList (constructors env)
       ]
     groupedByType = foldl'
@@ -558,17 +627,34 @@ artifactDiagnostic code stage category title detail =
 runtimeProblemsDiagnostic
   :: String
   -> Maybe RuntimePipelineCheckpoint
+  -> Map.HashMap Name ElabOrigin
   -> [RuntimeCoreProblem]
   -> Diagnostic
-runtimeProblemsDiagnostic title checkpoint problems = artifactDiagnostic
-  "TLC-CLM-0001" stageCLM StaticDiagnostic title $
-    maybe "" (\value -> "checkpoint: " ++ show value ++ "\n") checkpoint
-    ++ unlines
-      [ "  - " ++ runtimeProblemOwner problem ++ ": "
-          ++ runtimeProblemSummary problem ++ " ("
-          ++ runtimeProblemDetail problem ++ ")"
-      | problem <- problems
-      ]
+runtimeProblemsDiagnostic title checkpoint origins problems =
+  let firstOwner = case problems of
+        firstProblem:_ -> runtimeProblemOwner firstProblem
+        [] -> ""
+      primaryOrigin = Map.lookupDefault (rootOrigin SourceInteractive)
+        firstOwner origins
+      details = maybe "" (\value -> "checkpoint: " ++ show value ++ "\n") checkpoint
+        ++ unlines
+          [ "  - " ++ runtimeProblemOwner problem ++ ": "
+              ++ runtimeProblemSummary problem ++ " ("
+              ++ runtimeProblemDetail problem ++ ")"
+          | problem <- problems
+          ]
+      diagnostic = mkDiagnostic "TLC-CLM-0001" stageCLM SeverityError
+        StaticDiagnostic (originSource primaryOrigin) title details
+  in diagnostic
+      { diagnosticTarget = Just nativeTarget
+      , diagnosticNotes = originTraceNotes primaryOrigin
+      }
+
+originTraceNotes :: ElabOrigin -> [String]
+originTraceNotes origin = case originChain origin of
+  [] -> []
+  chain -> ["Stage-R origin chain: " ++ intercalate " -> "
+    (map semanticIdText chain)]
 
 evidenceDiagnostic :: [EvidencePlanIssue] -> Diagnostic
 evidenceDiagnostic [] = artifactDiagnostic "TLC-INTERNAL-0001" stageInternal

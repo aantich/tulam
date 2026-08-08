@@ -22,6 +22,7 @@ module CompileDriver
     , computeReachableSet
     , collectSurfaceRefs
     , collectLambdaRefs
+    , collectStageRInstanceRefs
     , collectExternRefs
     , buildOriginMap
     ) where
@@ -63,6 +64,7 @@ data CompilationPlan = CompilationPlan
     , cpUnresolved   :: [Name]              -- ^ Unresolved implicit dispatch after mono (should be empty)
     , cpStageRIssues :: [String]            -- ^ Missing/opaque typed IR for reachable functions
     , cpEvidenceIssues :: [EvidencePlanIssue] -- ^ Typed evidence failures caught before lowering
+    , cpInstanceRootOrigins :: HashMap Name [Name] -- ^ Stage-R declarations selecting each instance root
     } deriving (Show)
 
 data EvidencePlanIssue = EvidencePlanIssue
@@ -122,14 +124,17 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             , Just lam <- [lookupInstanceLambdaByKeyRep ElabLambdaRep k env]
             ]
 
-        stageRInstanceRoots = nub $ Prelude.concat
-            [ collectStageRInstanceRefs targetName env rlam
-            | key <- Map.keys reachableLams
-            , Just rlam <- [Map.lookup key (topLambdasR env)]
+        candidateStageRInstanceRootOrigins = Map.fromListWith mergeOwners
+            [ (instanceKey, [owner])
+            | owner <- Map.keys reachableLams
+            , Just rlam <- [Map.lookup owner (topLambdasR env)]
+            , instanceKey <- collectStageRInstanceRefs targetName env rlam
             ]
+        candidateStageRInstanceRoots = Map.keys candidateStageRInstanceRootOrigins
+        mergeOwners newer older = nub (older ++ newer)
         stageRReachableInsts = Map.fromList
             [ (key, lam)
-            | key <- stageRInstanceRoots
+            | key <- candidateStageRInstanceRoots
             , Just lam <- [lookupInstanceLambdaByKeyRep ElabLambdaRep key env]
             ]
         reachableInstsWithStageR = Map.union reachableInsts stageRReachableInsts
@@ -146,13 +151,39 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             SpecFull -> specializeLambdas debug targetName env monoLams monoInsts
 
         -- Pre-monomorphization reachability conservatively discovers every
-        -- candidate instance for a semantic method.  Once calls have concrete
-        -- keys, keep only the transitive instance closure those functions
-        -- actually reference.  Sending unrelated generic templates to a
-        -- backend reintroduces unresolved dispatch that is not part of the
-        -- requested program.
-        (usedLams, usedInsts) = pruneCompilationClosure env
-          (planningRoots ++ stageRInstanceRoots) specLams specInsts
+        -- candidate instance for a semantic method. Once calls have concrete
+        -- keys, close over Stage-R-only evidence from declarations that remain
+        -- reachable; never promote roots found in discarded candidates.
+        (usedLams, usedInsts, stageRInstanceRootOrigins) =
+          closeSpecializedClosure HSet.empty Map.empty
+        closeSpecializedClosure knownStageRRoots knownOrigins =
+          let closureRoots = planningRoots ++ HSet.toList knownStageRRoots
+                ++ Map.keys knownOrigins
+              (closedLams, closedInsts) = pruneCompilationClosure env
+                closureRoots specLams specInsts
+              closedEntries = Map.toList closedLams ++ Map.toList closedInsts
+              discoveredStageRRoots = HSet.fromList
+                [ referencedName
+                | item <- closedEntries
+                , Just stageRLambda <- [stageRFor item]
+                , referencedName <- collectStageRArtifactRefs
+                    (Map.union specLams specInsts) stageRLambda
+                ]
+              discoveredOrigins = Map.fromListWith mergeOwners
+                [ (instanceKey, [owner])
+                | item@(owner, _) <- closedEntries
+                , Just stageRLambda <- [stageRFor item]
+                , instanceKey <- collectStageRInstanceRefs
+                    targetName env stageRLambda
+                ]
+              nextStageRRoots = HSet.union knownStageRRoots
+                discoveredStageRRoots
+              nextOrigins = Map.unionWith mergeOwners
+                knownOrigins discoveredOrigins
+          in if nextStageRRoots == knownStageRRoots
+                && Map.keysSet nextOrigins == Map.keysSet knownOrigins
+              then (closedLams, closedInsts, nextOrigins)
+              else closeSpecializedClosure nextStageRRoots nextOrigins
 
         -- Phase B: Collect extern refs from specialized bodies
         targetExts = case Map.lookup targetName (targetExterns env) of
@@ -200,11 +231,15 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             | otherwise = case stageRFor item of
                 Nothing -> []
                 Just rlam -> prefixIssues key rlam
-        stageRFor (key, lam) = specializeElabLambdaTypes env key lam <$> baseStageR
+        stageRFor (key, lam) =
+          rewriteStageRFunctionCalls (Map.union specLams specInsts)
+            . specializeElabLambdaTypes env key lam <$> baseStageR
           where
             baseStageR = case lookupStageR key of
               Just rlam -> Just rlam
-              Nothing -> lookupStageR (lamName lam)
+              Nothing -> case specializationSourceName key >>= lookupStageR of
+                Just rlam -> Just rlam
+                Nothing -> lookupStageR (lamName lam)
         prefixIssues key rlam =
             [key ++ ": " ++ issue | issue <- validateStageRExpr (elabLamBody rlam)]
         isRuntimeInstance lam = body lam /= Intrinsic
@@ -213,9 +248,14 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             Just rlam -> Just rlam
             Nothing -> Map.lookup n (instanceLambdasR env)
 
+        -- Generic semantic wrappers (for example Eq.==(a)) are planning
+        -- scaffolding, not executable declarations. Checking them here would
+        -- reject their intentionally open obligations even after every call
+        -- site had selected closed evidence. Validate exactly the Stage-R
+        -- closure admitted to the artifact instead.
         evidenceIssues = nub $ Prelude.concat
             [ collectEvidenceIssuesR targetName env key rlam
-            | item@(key, _) <- Map.toList usedLams ++ Map.toList usedInsts
+            | item@(key, _) <- Map.toList compiledFuncs ++ Map.toList usedInsts
             , Just rlam <- [stageRFor item]
             ]
 
@@ -244,7 +284,184 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
         , cpUnresolved   = unresolved
         , cpStageRIssues = stageRIssues
         , cpEvidenceIssues = evidenceIssues
+        , cpInstanceRootOrigins = stageRInstanceRootOrigins
         }
+
+-- | Recover the checked declaration that owns a compiler-generated
+-- specialization. The suffix is an artifact identity; every preceding NUL
+-- component remains part of the canonical instance key.
+specializationSourceName :: Name -> Maybe Name
+specializationSourceName = go []
+  where
+    go _ [] = Nothing
+    go reversed ('\0':'$':_) = Just (Prelude.reverse reversed)
+    go reversed (character:rest) = go (character:reversed) rest
+
+-- | Project artifact-planning specialization decisions onto checked Stage-R.
+-- Specialize still uses typed Surface lambdas to discover concrete clones, but
+-- target lowering consumes only this rewritten immutable Stage-R graph. No
+-- expression is re-elaborated and no Surface body can supply runtime meaning.
+rewriteStageRFunctionCalls :: HashMap Name Lambda -> ElabLambda -> ElabLambda
+rewriteStageRFunctionCalls plannedFunctions lambda = lambda
+  { elabLamBody = rewrite (elabLamBody lambda) }
+  where
+    specializations = Map.fromListWith (++)
+      [ (baseName, [(specializedName, specializedLambda)])
+      | (specializedName, specializedLambda) <- Map.toList plannedFunctions
+      , Just baseName <- [specializationSourceName specializedName]
+      ]
+
+    rewrite expression = case expression of
+      EAnn value ty -> EAnn (rewrite value) ty
+      ELam binders bodyExpr ty -> ELam binders (rewrite bodyExpr) ty
+      EAction binders bodyExpr ty -> EAction binders (rewrite bodyExpr) ty
+      ELet bindings bodyExpr -> ELet
+        [(binder, rewrite value) | (binder, value) <- bindings]
+        (rewrite bodyExpr)
+      EProject field value ty -> EProject field (rewrite value) ty
+      EIf condition yes no ty -> EIf (rewrite condition) (rewrite yes)
+        (rewrite no) ty
+      ECase alternatives ty -> ECase (Prelude.map rewriteAlternative alternatives) ty
+      EPatternGuard check value -> EPatternGuard check (rewrite value)
+      ECall callId origin kind headExpr arguments layout retTy ->
+        let rewrittenHead = rewrite headExpr
+            rewrittenArguments = Prelude.map rewriteArgument arguments
+            selectedSpecialization = case kind of
+              DirectCall -> elabHeadName rewrittenHead >>=
+                (\baseName -> selectSpecialization baseName rewrittenArguments)
+              EvidenceCall InstanceWitness{witnessKey = selectedKey} ->
+                selectSpecialization selectedKey rewrittenArguments
+              _ -> Nothing
+            selectedHead = case kind of
+              DirectCall -> maybe rewrittenHead
+                (\specializedName -> renameHead origin specializedName rewrittenHead)
+                selectedSpecialization
+              _ -> rewrittenHead
+            selectedKind = case (kind, selectedSpecialization) of
+              (EvidenceCall witness@InstanceWitness{}, Just specializedName) ->
+                EvidenceCall (witness { witnessKey = specializedName })
+              _ -> kind
+        in ECall callId origin selectedKind selectedHead rewrittenArguments layout retTy
+      EArray values ty -> EArray (Prelude.map rewrite values) ty
+      EList values -> EList (Prelude.map rewrite values)
+      EVector values -> EVector (Prelude.map rewrite values)
+      ETuple fields layout ty -> ETuple (Prelude.map rewriteField fields) layout ty
+      EConstructor tag fields layout ty -> EConstructor tag
+        (Prelude.map rewriteField fields) layout ty
+      EExistentialPack witnesses hidden payload layout ty -> EExistentialPack
+        witnesses hidden (rewrite payload) layout ty
+      EExistentialUnpack hidden binder package bodyExpr layout ty ->
+        EExistentialUnpack hidden binder (rewrite package) (rewrite bodyExpr)
+          layout ty
+      ESequence values -> ESequence (Prelude.map rewrite values)
+      EBinding variable value -> EBinding variable (rewrite value)
+      EUnary operator value ty -> EUnary operator (rewrite value) ty
+      EBinary operator left right ty -> EBinary operator (rewrite left)
+        (rewrite right) ty
+      EReprCast value targetTy ty -> EReprCast (rewrite value) targetTy ty
+      ECoerce value fromTy toTy -> ECoerce (rewrite value) fromTy toTy
+      ERecordConstruct recordName fields ty -> ERecordConstruct recordName
+        [(fieldName, rewrite value) | (fieldName, value) <- fields] ty
+      ERecordUpdate base fields ty -> ERecordUpdate (rewrite base)
+        [(fieldName, rewrite value) | (fieldName, value) <- fields] ty
+      ERecordPattern recordName fields -> ERecordPattern recordName
+        [(fieldName, rewrite value) | (fieldName, value) <- fields]
+      EHandleWith bodyExpr handler ty -> EHandleWith (rewrite bodyExpr)
+        (rewrite handler) ty
+      EActionBlock statements ty -> EActionBlock
+        (Prelude.map rewriteStatement statements) ty
+      ETargetSwitch branches ty -> ETargetSwitch
+        [(target, rewrite value) | (target, value) <- branches] ty
+      EOverrideCall headExpr overrides arguments layout retTy -> EOverrideCall
+        (rewrite headExpr)
+        [(label, rewrite value) | (label, value) <- overrides]
+        (Prelude.map rewriteArgument arguments) layout retTy
+      other -> other
+
+    rewriteArgument argument = argument
+      { elabArgExpr = rewrite (elabArgExpr argument) }
+    rewriteField field = field
+      { elabFieldValue = rewrite (elabFieldValue field) }
+    rewriteAlternative alternative = alternative
+      { elabAltChecks = Prelude.map rewrite (elabAltChecks alternative)
+      , elabAltBody = rewrite (elabAltBody alternative)
+      }
+    rewriteStatement statement = case statement of
+      EActionBind binderName value -> EActionBind binderName (rewrite value)
+      EActionLet binderName value -> EActionLet binderName (rewrite value)
+      EActionExpr value -> EActionExpr (rewrite value)
+
+    selectSpecialization baseName arguments = do
+      candidates <- Map.lookup baseName specializations
+      let argumentTypes =
+            [ stripType (preferExprType argument)
+            | argument <- arguments
+            , EM.binderRelevance (elabBinderInfo (elabArgBinder argument)) == EM.Runtime
+            ]
+      fst <$> Maybe.listToMaybe
+        [ candidate
+        | candidate@(_, candidateLambda) <- candidates
+        , let parameterTypes = Prelude.map (stripType . typ)
+                (Prelude.drop (Prelude.length (lamRequires candidateLambda))
+                  (Prelude.filter isRuntimeVar (params candidateLambda)))
+        , parameterTypes == argumentTypes
+        ]
+
+    preferExprType argument = case elabExpressionType (elabArgExpr argument) of
+      UNDEFINED -> elabBinderType (elabArgBinder argument)
+      actual -> actual
+
+    elabExpressionType expression = case expression of
+      EAnn _ ty -> ty
+      EProject _ _ ty -> ty
+      EIf _ _ _ ty -> ty
+      ECase _ ty -> ty
+      ECall _ _ _ _ _ _ ty -> ty
+      EArray _ ty -> ty
+      ETuple _ _ ty -> ty
+      EConstructor _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialUnpack _ _ _ _ _ ty -> ty
+      EUnary _ _ ty -> ty
+      EBinary _ _ _ ty -> ty
+      EReprCast _ _ ty -> ty
+      ECoerce _ _ toTy -> toTy
+      ERecordConstruct _ _ ty -> ty
+      ERecordUpdate _ _ ty -> ty
+      EHandleWith _ _ ty -> ty
+      EActionBlock _ ty -> ty
+      ETargetSwitch _ ty -> ty
+      EOverrideCall _ _ _ _ ty -> ty
+      ELit literal -> case literal of
+        LInt _ -> Id "Int"
+        LFloat _ -> Id "Float64"
+        LString _ -> Id "String"
+        LChar _ -> Id "Char"
+        _ -> UNDEFINED
+      _ -> UNDEFINED
+
+    stripType expression = case expression of
+      Typed _ annotation -> stripType annotation
+      LevelConstrained _ inner -> stripType inner
+      other -> other
+
+    elabHeadName expression = case expression of
+      EGlobal ref -> Just (elabRefName ref)
+      EAnn inner _ -> elabHeadName inner
+      _ -> Nothing
+
+    renameHead callOrigin specializedName expression = case expression of
+      EGlobal ref ->
+        let specializedId = EM.mkSemanticId EM.CallSiteIdentity
+              (Just (elabRefId ref)) (EM.originSource callOrigin)
+              specializedName 0
+        in EGlobal ref
+          { elabRefId = specializedId
+          , elabRefName = specializedName
+          , elabRefOrigin = EM.childOrigin (elabRefOrigin ref) specializedId
+          }
+      EAnn inner ty -> EAnn (renameHead callOrigin specializedName inner) ty
+      other -> other
 
 -- | Compute the transitive closure of names reachable from entry points.
 -- Uses selected target refinements when available.
@@ -364,6 +581,67 @@ pruneCompilationClosure env roots funcs insts =
                 refs = collectLambdaRefs env lam
             in visit seenF seenI' (refs ++ rest)
         | otherwise = visit seenF seenI rest
+
+-- | Collect executable artifact identities from the authoritative rewritten
+-- Stage-R graph. Surface reachability remains useful before specialization,
+-- but it cannot decide the final artifact closure: elaboration can expose
+-- direct calls and specialization can replace evidence with generated keys
+-- that are not present in the Surface body.
+collectStageRArtifactRefs :: HashMap Name Lambda -> ElabLambda -> [Name]
+collectStageRArtifactRefs planned lam = nub (go (elabLamBody lam))
+  where
+    admit name = [name | Map.member name planned]
+
+    go expression = case expression of
+      EVar _ -> []
+      EGlobal ref -> admit (elabRefName ref)
+      EAnn value _ -> go value
+      ELam _ bodyExpr _ -> go bodyExpr
+      EAction _ bodyExpr _ -> go bodyExpr
+      ELet bindings bodyExpr -> Prelude.concatMap (go . snd) bindings
+        ++ go bodyExpr
+      EProject _ value _ -> go value
+      EIf condition yes no _ -> go condition ++ go yes ++ go no
+      ECase alternatives _ -> Prelude.concatMap goAlternative alternatives
+      EPatternGuard _ value -> go value
+      ECall _ _ kind headExpr arguments _ _ ->
+        witnessRef kind ++ go headExpr
+          ++ Prelude.concatMap (go . elabArgExpr) arguments
+      EArray values _ -> Prelude.concatMap go values
+      EList values -> Prelude.concatMap go values
+      EVector values -> Prelude.concatMap go values
+      ETuple fields _ _ -> Prelude.concatMap (go . elabFieldValue) fields
+      EConstructor _ fields _ _ -> Prelude.concatMap (go . elabFieldValue) fields
+      EExistentialPack _ _ payload _ _ -> go payload
+      EExistentialUnpack _ _ package bodyExpr _ _ -> go package ++ go bodyExpr
+      ESequence values -> Prelude.concatMap go values
+      EBinding _ value -> go value
+      EUnary _ value _ -> go value
+      EBinary _ left right _ -> go left ++ go right
+      EReprCast value _ _ -> go value
+      ECoerce value _ _ -> go value
+      ERecordConstruct _ fields _ -> Prelude.concatMap (go . snd) fields
+      ERecordUpdate base fields _ -> go base
+        ++ Prelude.concatMap (go . snd) fields
+      ERecordPattern _ fields -> Prelude.concatMap (go . snd) fields
+      EHandleWith bodyExpr handlerExpr _ -> go bodyExpr ++ go handlerExpr
+      EActionBlock statements _ -> Prelude.concatMap goStatement statements
+      ETargetSwitch branches _ -> Prelude.concatMap (go . snd) branches
+      EOverrideCall headExpr overrides arguments _ _ -> go headExpr
+        ++ Prelude.concatMap (go . snd) overrides
+        ++ Prelude.concatMap (go . elabArgExpr) arguments
+      _ -> []
+
+    witnessRef (EvidenceCall witness@InstanceWitness{}) =
+      admit (witnessKey witness)
+    witnessRef _ = []
+
+    goAlternative alternative =
+      Prelude.concatMap go (elabAltChecks alternative) ++ go (elabAltBody alternative)
+    goStatement statement = case statement of
+      EActionBind _ value -> go value
+      EActionLet _ value -> go value
+      EActionExpr value -> go value
 
 -- | Find all instance keys in a map that are for a given function name.
 -- Instance keys are "funcName\0type1\0type2", so we check the prefix.
@@ -754,9 +1032,24 @@ collectStageRInstanceRefs targetName env lam = nub (go (elabLamBody lam))
 
 collectEvidenceIssuesR :: Name -> Environment -> Name -> ElabLambda
                        -> [EvidencePlanIssue]
-collectEvidenceIssuesR _targetName env owner lam = go (elabLamBody lam)
+collectEvidenceIssuesR targetName env owner lam = go (elabLamBody lam)
   where
     issue origin failure = EvidencePlanIssue owner (EM.originSource origin) failure
+
+    targetProviderMap = Maybe.fromMaybe Map.empty
+      (Map.lookup targetName (targetInstances env))
+
+    exactProviderExists obligation requestedTypes methodName =
+      let requestedNames = Prelude.map semanticTypeKey requestedTypes
+          obligationNames = oblTypeArgs obligation
+          candidateTypeNames = nub [requestedNames, obligationNames]
+          candidateKeys =
+            [ mkInstanceKey methodName typeNames (oblTag obligation)
+            | typeNames <- candidateTypeNames
+            , not (Prelude.null typeNames)
+            ]
+      in Prelude.any (\key -> Map.member key targetProviderMap
+            || Map.member key (instanceLambdas env)) candidateKeys
 
     lexicalBinders = elabLamBinders lam ++ collectLexicalBinders (elabLamBody lam)
 
@@ -884,8 +1177,11 @@ collectEvidenceIssuesR _targetName env owner lam = go (elabLamBody lam)
     classify origin obligation requestedTypes requiredMethods =
       case resolveEvidence (oblClass obligation) requestedTypes
              (oblTag obligation) env of
-        EvidenceMissing -> [issue origin (EvidenceFailure EvidenceNotFound
-          obligation requestedTypes [])]
+        EvidenceMissing
+          | Prelude.all (exactProviderExists obligation requestedTypes)
+              requiredMethods -> []
+          | otherwise -> [issue origin (EvidenceFailure EvidenceNotFound
+              obligation requestedTypes [])]
         EvidenceAmbiguous candidates -> [issue origin (EvidenceFailure
           EvidenceResolutionAmbiguous obligation requestedTypes
           (Prelude.map (evidenceHeadText . matchedEvidence) candidates))]
@@ -896,6 +1192,7 @@ collectEvidenceIssuesR _targetName env owner lam = go (elabLamBody lam)
                  [evidenceHeadText declaration])
              | methodName <- requiredMethods
              , methodName `Prelude.notElem` evidenceMethods declaration
+             , not (exactProviderExists obligation requestedTypes methodName)
              ]
 
     materialized origin headExpr arguments retTy =
@@ -957,7 +1254,10 @@ collectEvidenceIssuesR _targetName env owner lam = go (elabLamBody lam)
       EPatternGuard _ value -> go value
       ECall _ origin kind headExpr arguments _ retTy ->
         let self = case kind of
-              EvidenceFailureCall failure -> [issue origin failure]
+              EvidenceFailureCall failure ->
+                let obligation = evidenceFailureObligation failure
+                in classify origin obligation
+                    (evidenceFailureTypes failure) [oblMethod obligation]
               SemanticCall obligation -> classify origin obligation
                 (Prelude.map Id (oblTypeArgs obligation)) [oblMethod obligation]
               DirectCall -> materialized origin headExpr arguments retTy

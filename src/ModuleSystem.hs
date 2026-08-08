@@ -396,6 +396,13 @@ sliceModuleEnvironment exprs keepNames env =
         , targetInstances = sliceTargetMap ownedInstances (targetInstances env)
         , targetHandlers = sliceTargetMap ownedHandlers (targetHandlers env)
         , targetExterns = sliceTargetMap ownedExterns (targetExterns env)
+        -- Evidence heads are keyed by structure (Eq\0Int), while method
+        -- implementations are keyed by member (==\0Int). Preserve ownership
+        -- from the source instance declarations rather than guessing from
+        -- public names.
+        , evidenceDecls = Map.filterWithKey
+            (\evidenceKey _ -> Set.member evidenceKey ownedEvidenceHeads)
+            (evidenceDecls env)
         }
   where
     targetBlocks = [(target, declarations) | TargetBlock target declarations <- exprs]
@@ -415,6 +422,13 @@ sliceModuleEnvironment exprs keepNames env =
             [funcName | ExternFunc funcName _ _ _ <- declarations])
         | (target, declarations) <- targetBlocks
         ]
+    ownedEvidenceHeads = Set.fromList
+        [ mkEvidenceHeadKey structureName typeArgs tag
+        | declaration <- exprs
+        , Instance structureName tag typeArgs _ _ <- publicDeclaration declaration
+        ]
+    publicDeclaration (PrivateDecl _) = []
+    publicDeclaration declaration = [declaration]
     instanceKeys declarations =
         [ mkInstanceKey methodName (Prelude.map semanticTypeKey typeArgs) tag
         | Instance _ tag typeArgs implementations _ <- declarations

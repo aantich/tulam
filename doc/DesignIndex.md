@@ -67,6 +67,7 @@ documentation in authority order.
 | [ClassDesign.md](ClassDesign.md) | Classes, nominal subtyping, native object mapping |
 | [EffectDesign.md](EffectDesign.md) | Row effects and qualified handlers |
 | [PrimitiveDesign.md](PrimitiveDesign.md) | Primitive values, intrinsics, representations, bulk computation |
+| [ReflectionDesign.md](ReflectionDesign.md) | Typed semantic reflection, data codes, procedural derivation, runtime metadata |
 | [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
 | [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
 | [ProjectDesign.md](ProjectDesign.md) | Project discovery, manifest schema, products, dependencies, lockfiles, and project CLI |
@@ -93,6 +94,8 @@ must use the normative surface language and terminology above:
   [AppleInteropDesign.md](AppleInteropDesign.md): foreign-platform integration.
 - [CollectionDesign.md](CollectionDesign.md): collection algebra contracts and
   validated law inventory.
+- [ReflectionDesign.md](ReflectionDesign.md): the semantic descriptor model,
+  scope-safe codes, computed data, derivation protocol, and layout boundary.
 - [NetworkingDesign.md](NetworkingDesign.md): effectful networking library and
   target-provider contract.
 - [DependencyDesign.md](DependencyDesign.md): content identity and packages.

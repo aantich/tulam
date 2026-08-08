@@ -489,6 +489,10 @@ runtimeExterns =
   , extern "__mutlength"    [("", LTPtr)] LTInt64
   , extern "tlm_mutarray_alloc"
       [("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
+  , extern "tlm_array_slice"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
+  , extern "tlm_array_update"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
   ]
   where
     extern name params ret = LFunction name params ret [] True []

@@ -127,6 +127,8 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <li><a href="#declaring-laws" id="toc-declaring-laws">Declaring laws</a></li>
 <li><a href="#what-declaration-does-not-mean" id="toc-what-declaration-does-not-mean">What declaration does not mean</a></li>
 <li><a href="#derive-blocks" id="toc-derive-blocks">Derive blocks</a></li>
+<li><a href="#computing-data-from-typed-codes" id="toc-computing-data-from-typed-codes">Computing data from typed codes</a></li>
+<li><a href="#classes-choose-semantics-explicitly" id="toc-classes-choose-semantics-explicitly">Classes choose semantics explicitly</a></li>
 <li><a href="#laws-versus-tests" id="toc-laws-versus-tests">Laws versus tests</a></li>
 <li><a href="#common-mistakes" id="toc-common-mistakes">Common mistakes</a></li>
 <li><a href="#recap" id="toc-recap">Recap</a></li>
@@ -188,19 +190,43 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <div class="sourceCode" id="cb2"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">algebra</span> <span class="dt">Show</span>(a:<span class="bu">Type</span>) <span class="op">=</span> {</span>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">show</span>(item:a) : <span class="dt">String</span>;</span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">derive</span> {</span>
-<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>        <span class="kw">function</span> <span class="fu">show</span>(item:a) <span class="op">=</span> <span class="op">...</span></span>
-<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>    }</span>
-<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
-<p>Reflection used by derivation is compile-time and typed. A data declaration can request the result:</p>
+<span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>        <span class="kw">function</span> <span class="fu">show</span>(item:a) : <span class="dt">String</span> <span class="op">=</span></span>
+<span id="cb2-5"><a href="#cb2-5" aria-hidden="true" tabindex="-1"></a>            <span class="fu">structuralShow</span>(<span class="fu">reflect</span>(item), item)</span>
+<span id="cb2-6"><a href="#cb2-6" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb2-7"><a href="#cb2-7" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<p>Reflection used by derivation is compile-time, typed, and target-neutral. <code>TypeRep(a)</code> identifies the checked type, while <code>DataShape</code>/<code>DataCode</code> preserve its constructor and flat field telescopes without exposing native offsets or storage. A data declaration can request the result:</p>
 <div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Color</span> <span class="op">=</span> <span class="dt">Red</span> <span class="op">+</span> <span class="dt">Green</span> <span class="op">+</span> <span class="dt">Blue</span> <span class="kw">deriving</span> <span class="dt">Eq</span>, <span class="dt">Show</span>;</span></code></pre></div>
 <p>Each algebra must provide valid derivation logic. The generated instance goes through ordinary member, evidence, coherence, and law checks.</p>
+<p>For parameterized data, field requirements are inferred:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Box</span>(a:<span class="bu">Type</span>) <span class="op">=</span> <span class="dt">Box</span> <span class="op">*</span> item:a;</span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a><span class="kw">instance</span> <span class="dt">Eq</span>(<span class="dt">Box</span>(a)) <span class="op">=</span> <span class="kw">derive</span>;</span></code></pre></div>
+<p>The generated equality provider requires <code>Eq(a)</code>. Closed field requirements are resolved while deriving; missing or ambiguous closed evidence is an error. An explicit <code>requires</code> clause must cover every requirement the recipe discovers.</p>
+<p>Recipes may also request supporting evidence or reject generation directly:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">checkedShow</span>(item:a) : <span class="dt">String</span> <span class="op">=</span></span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> available <span class="op">=</span> <span class="fu">requireEvidence</span>(<span class="dt">Show</span>(<span class="dt">String</span>)) <span class="kw">in</span></span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">structuralShow</span>(<span class="fu">reflect</span>(item), item)</span></code></pre></div>
+<p><code>requireEvidence</code> is handled during derivation and never becomes a runtime call. <code>rejectDerivation(error)</code> stops generation with a structured static diagnostic. These are compile-time capabilities, not general runtime effects.</p>
+<h2 id="computing-data-from-typed-codes">Computing data from typed codes</h2>
+<p><code>DataCode</code> can also be transformed by ordinary pure Tulam helper functions:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Source</span>(a:<span class="bu">Type</span>) <span class="op">=</span> <span class="dt">None</span> <span class="op">+</span> <span class="dt">Some</span> <span class="op">*</span> item:a;</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">schema</span>(code:<span class="dt">DataCode</span>(<span class="dt">Unit</span>, <span class="dt">Z</span>)) : <span class="dt">DataCode</span>(<span class="dt">Unit</span>, <span class="dt">Z</span>) <span class="op">=</span></span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">renameConstructor</span>(</span>
+<span id="cb6-5"><a href="#cb6-5" aria-hidden="true" tabindex="-1"></a>        <span class="fu">renameConstructor</span>(<span class="fu">renameDataType</span>(code, <span class="st">&quot;Generated&quot;</span>),</span>
+<span id="cb6-6"><a href="#cb6-6" aria-hidden="true" tabindex="-1"></a>            <span class="st">&quot;None&quot;</span>, <span class="st">&quot;Absent&quot;</span>),</span>
+<span id="cb6-7"><a href="#cb6-7" aria-hidden="true" tabindex="-1"></a>        <span class="st">&quot;Some&quot;</span>, <span class="st">&quot;Present&quot;</span>);</span>
+<span id="cb6-8"><a href="#cb6-8" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb6-9"><a href="#cb6-9" aria-hidden="true" tabindex="-1"></a><span class="kw">type</span> <span class="dt">Generated</span>(a:<span class="bu">Type</span>) <span class="op">=</span> <span class="fu">schema</span>(<span class="fu">dataCode</span>(<span class="fu">reflect</span>(<span class="dt">Source</span>(a))));</span></code></pre></div>
+<p>The computed body must return a code whose name and parameter arity match the declaration. The compiler materializes normal constructors, then runs the same positivity, coverage, type, evidence, and native gates as handwritten data. Opaque type shape and target layout cannot be inspected this way.</p>
+<h2 id="classes-choose-semantics-explicitly">Classes choose semantics explicitly</h2>
+<p><code>implements Eq(Key)</code> means matching class methods define class-owned equality. It does not silently switch to structural equality. Structural class behavior uses a separate <code>instance Eq(Point) = derive</code> and is allowed only for a sealed leaf class, where the field shape is closed.</p>
 <h2 id="laws-versus-tests">Laws versus tests</h2>
 <p>A test observes selected values; a law states a proposition over all values in its binders. Property testing may sample a law when generator evidence exists, but successful samples are not a proof. Both remain useful and honestly named.</p>
 <h2 id="common-mistakes">Common mistakes</h2>
-<p>Do not treat a declared law as <code>Refl</code>, an optimizer permission, or proof that floating arithmetic obeys exact field identities. A derived instance still has to satisfy ordinary typing, coherence, and law policy.</p>
+<p>Do not treat a declared law as <code>Refl</code>, an optimizer permission, or proof that floating arithmetic obeys exact field identities. Do not use runtime reflection where a compile-time <code>DataCode</code> is required, inspect provider layout from a derive recipe, or assume class <code>implements</code> derives missing behavior. A derived instance still has to satisfy ordinary typing, coherence, and law policy.</p>
 <h2 id="recap">Recap</h2>
 <p>Laws preserve named propositions; deriving supplies checked implementation logic. Proof, testing, trust, and optimization eligibility remain explicit separate statuses.</p>
-<p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#10-laws">Language Reference §9.6 and §10</a>.</p>
+<p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#96-derive-blocks">Language Reference §9.6, §10, and §11.7-11.9</a>.</p>
     <nav class="docs-chapter-nav" aria-label="Chapter navigation">
       <a class="previous" href="20-instances-and-evidence.html"><span>Previous</span><strong>Instances, constraints, and evidence</strong></a>
       <a class="next" href="22-standard-library.html"><span>Next</span><strong>The standard library's abstraction vocabulary</strong></a>

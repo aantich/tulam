@@ -351,9 +351,13 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
                     Just targetLam -> wrapRet $ goSurface
                         (substituteInstanceBody targetLam loweredArgs)
                     Nothing
-                      | Just instanceLam <- Map.lookup instKey (instanceLambdas env) ->
-                          wrapRet $ goSurface
-                            (substituteInstanceBody instanceLam loweredArgs)
+                      -- Canonical evidence is an exact checked declaration
+                      -- choice. Keep that key visible to artifact planning so
+                      -- generic instances can be specialized before Stage-R
+                      -- lowering; Surface substitution here used to erase the
+                      -- call boundary and leave open field evidence in callers.
+                      | Map.member instKey (instanceLambdas env) ->
+                          wrapRet (App (Id instKey) loweredArgs)
                       | Just resolved <- resolveTypedTarget (witnessMethod wit) ->
                           resolved
                       | otherwise ->

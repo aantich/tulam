@@ -142,6 +142,67 @@ target native {
 };
 
 // ============================================================================
+// Portable fixed-lane vectors
+// ============================================================================
+
+// Vector operations remain ordinary Lane evidence. These refinements select a
+// contiguous native representation operation without exposing LLVM vocabulary
+// in portable SIMD code. Additional lane operations can choose scalar, native
+// SIMD, or library implementations independently.
+target native {
+    instance Lane(Vec2) = {
+        function extract(xs, i) = __vector_extract_vec2_f64(xs, i)
+    };
+    instance Lane(Vec4) = {
+        function extract(xs, i) = __vector_extract_vec4_f64(xs, i)
+    };
+
+    extern function __vector_extract_vec2_f64(xs:Vec2(Float64), i:Int)
+        : Float64 = inline "load indexed";
+    extern function __vector_extract_vec4_f64(xs:Vec4(Float64), i:Int)
+        : Float64 = inline "load indexed";
+};
+
+// ============================================================================
+// Immutable homogeneous arrays
+// ============================================================================
+
+// These refinements associate portable collection evidence with symbolic
+// contiguous operations. The native provider specializes `a` from checked
+// Stage-R at each reachable call; the extern signatures are relational schemas,
+// not an Int-only ABI reused for every Array element type.
+target native {
+    instance Sized(Array) = {
+        function size(xs) = __array_size(xs)
+    };
+
+    instance Indexable(Array) = {
+        function index(xs, i) = __array_index(xs, i);
+        function indexMaybe(xs, i) =
+            if i < 0 then Nothing
+            else if i >= __array_size(xs) then Nothing
+            else Just(__array_index(xs, i));
+        function slice(xs, start, end) = __array_slice(xs, start, end);
+        function update(xs, i, val) = __array_update(xs, i, val)
+    };
+
+    instance Bulk(Array) = {
+        function generate(n, f) = __array_generate(n, f);
+        function toArray(xs) = xs;
+        function fromArray(xs) = xs
+    };
+
+    extern function __array_size(xs:Array(a)) : Int = inline "array length";
+    extern function __array_index(xs:Array(a), i:Int) : a = inline "array index";
+    extern function __array_slice(xs:Array(a), start:Int, end:Int)
+        : Array(a) = inline "array slice";
+    extern function __array_update(xs:Array(a), i:Int, val:a)
+        : Array(a) = inline "array update";
+    extern function __array_generate(n:Int, f:Int -> a)
+        : Array(a) = inline "array generate";
+};
+
+// ============================================================================
 // Int — 64-bit signed integer
 // ============================================================================
 
@@ -194,7 +255,8 @@ target native {
 
     instance Eq(Int) = {
         function (==)(x, y) = __eq_i64(x, y);
-        function (!=)(x, y) = __neq_i64(x, y)
+        function (!=)(x, y) = __neq_i64(x, y);
+        function (≠)(x, y) = __neq_i64(x, y)
     };
 
     instance Ord(Int) = {
@@ -289,7 +351,8 @@ target native {
 
     instance Eq(Float64) = {
         function (==)(x, y) = __feq_f64(x, y);
-        function (!=)(x, y) = __fneq_f64(x, y)
+        function (!=)(x, y) = __fneq_f64(x, y);
+        function (≠)(x, y) = __fneq_f64(x, y)
     };
 
     instance Ord(Float64) = {
@@ -372,7 +435,8 @@ target native {
 
     instance Eq(Float32) = {
         function (==)(x, y) = __feq_f32(x, y);
-        function (!=)(x, y) = __fneq_f32(x, y)
+        function (!=)(x, y) = __fneq_f32(x, y);
+        function (≠)(x, y) = __fneq_f32(x, y)
     };
 
     instance Ord(Float32) = {
@@ -406,7 +470,8 @@ target native {
 
     instance Eq(String) = {
         function (==)(x, y) = __string_eq(x, y);
-        function (!=)(x, y) = __string_neq(x, y)
+        function (!=)(x, y) = __string_neq(x, y);
+        function (≠)(x, y) = __string_neq(x, y)
     };
 
     instance Ord(String) = {
@@ -460,7 +525,8 @@ target native {
 
     instance Eq(Char) = {
         function (==)(x, y) = __eq_i32(x, y);
-        function (!=)(x, y) = __neq_i32(x, y)
+        function (!=)(x, y) = __neq_i32(x, y);
+        function (≠)(x, y) = __neq_i32(x, y)
     };
 
     instance Ord(Char) = {
@@ -504,6 +570,9 @@ target native {
             if x then (if y then True else False)
             else (if y then False else True);
         function (!=)(x:Bool, y:Bool) : Bool =
+            if x then (if y then False else True)
+            else (if y then True else False);
+        function (≠)(x:Bool, y:Bool) : Bool =
             if x then (if y then False else True)
             else (if y then True else False)
     };
@@ -575,6 +644,10 @@ target native {
 // ============================================================================
 
 target native {
+    /// Portable UTF-8 byte conversions from Str.tl.
+    extern function intToByte(n:Int) : Byte = inline "truncate";
+    extern function byteToInt(b:Byte) : Int = inline "zero extend";
+
     /// Arithmetic
     extern function __add_i64(x:Int, y:Int) : Int = inline "add";
     extern function __sub_i64(x:Int, y:Int) : Int = inline "sub";

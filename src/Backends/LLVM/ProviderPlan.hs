@@ -10,6 +10,8 @@ module Backends.LLVM.ProviderPlan
   , llvmValueType
   , llvmReturnType
   , llvmExternMap
+  , llvmCLMValueTypes
+  , restrictLLVMProviderPlan
   ) where
 
 import Backends.LLVM.CLMToLIR
@@ -23,6 +25,7 @@ import Surface
 
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as Map
+import qualified Data.HashSet as Set
 import Data.List (isPrefixOf, nub, sort)
 
 type LLVMProviderPlan = TargetProviderPlan LType ExternInfo
@@ -49,7 +52,7 @@ buildLLVMProviderPlan targetName canonicalRequirements targetImplementations
         , providerTypeRepresentations = representations
         -- Canonical aggregates use the native tagged heap-object ABI unless a
         -- checked target representation overrides it.
-        , providerDefaultRepresentation = TypeRepresentation LTPtr LTPtr
+        , providerDefaultRepresentation = LayoutRep LTPtr LTPtr
         , providerOperations = Map.empty
         }
       valueResolver = Right . llvmValueType partialPlan
@@ -70,26 +73,51 @@ buildLLVMProviderPlan targetName canonicalRequirements targetImplementations
 
 llvmValueType :: LLVMProviderPlan -> Expr -> LType
 llvmValueType plan expression = providerValueStorage
-  (lookupTypeRepresentation (semanticTypeId (stripType expression)) plan)
+  (lookupLayoutRep (semanticTypeId (stripType expression)) plan)
 
 llvmReturnType :: LLVMProviderPlan -> Expr -> LType
 llvmReturnType plan expression = case stripType expression of
-  Pi _ _ codomain -> llvmReturnType plan codomain
+  -- A Pi in result position is a first-class function value, represented by
+  -- the uniform closure object. Its codomain describes invocation, not the
+  -- ABI of the function returning that closure.
+  Pi _ _ _ -> LTPtr
   EffType _ resultType -> llvmReturnType plan resultType
   resultType -> providerReturnStorage
-    (lookupTypeRepresentation (semanticTypeId resultType) plan)
+    (lookupLayoutRep (semanticTypeId resultType) plan)
 
 llvmExternMap :: LLVMProviderPlan -> ExternMap
 llvmExternMap = Map.fromList . map unwrap . Map.toList . providerOperations
   where
     unwrap (ProviderOperationId name, info) = (name, info)
 
+-- | Validate a target as one coherent declarative schema, then freeze only the
+-- operations reachable from a closed artifact. Supporting declarations such
+-- as the contiguous-container length schema participate in validation without
+-- becoming executable dependencies when the artifact does not reference them.
+restrictLLVMProviderPlan :: Set.HashSet Name -> LLVMProviderPlan -> LLVMProviderPlan
+restrictLLVMProviderPlan reachable plan = plan
+  { providerOperations = Map.filterWithKey
+      (\(ProviderOperationId name) _ -> Set.member name reachable)
+      (providerOperations plan)
+  }
+
+-- | Atomic checked representation choices for nested RuntimeCore binders and
+-- type annotations. Parameterized/aggregate types retain the provider default;
+-- only exact atomic identities belong in this lookup table.
+llvmCLMValueTypes :: LLVMProviderPlan -> HashMap Name LType
+llvmCLMValueTypes plan = Map.fromList
+  [ (typeName, providerValueStorage representation)
+  | (SemanticTypeId typeName, representation) <-
+      Map.toList (providerTypeRepresentations plan)
+  , all (`notElem` ['(', ')', ',']) typeName
+  ]
+
 buildRepresentationMap
   :: Name
   -> HashMap Name Lambda
   -> HashMap Name Lambda
   -> Either [LLVMProviderProblem]
-       (HashMap SemanticTypeId (TypeRepresentation LType))
+       (HashMap SemanticTypeId (LayoutRep LType))
 buildRepresentationMap targetName canonicalRequirements targetMap
   | Map.null targetMap = Left [LLVMProviderProblem "missing target provider"
       ("Target '" ++ targetName ++ "' has no checked implementation overlay.")]
@@ -124,10 +152,10 @@ representationFor
   -> HashMap Name Lambda
   -> Name
   -> Either [LLVMProviderProblem]
-       (SemanticTypeId, TypeRepresentation LType)
+       (SemanticTypeId, LayoutRep LType)
 representationFor targetName targetMap typeName = case (valueResult, returnResult) of
   (Right valueStorage, Right returnStorage) -> Right
-    (SemanticTypeId typeName, TypeRepresentation valueStorage returnStorage)
+    (SemanticTypeId typeName, LayoutRep valueStorage returnStorage)
   _ -> Left (leftProblems valueResult ++ leftProblems returnResult)
   where
     valueResult = memberStorage valueMember

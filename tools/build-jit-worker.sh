@@ -67,6 +67,13 @@ fi
 CXX="$LLVM_ROOT/bin/clang++"
 read -r -a CXXFLAGS <<< "$($LLVM_CONFIG --cxxflags)"
 LLVM_LINK_FLAGS="$($LLVM_CONFIG --ldflags --system-libs --link-static --libs core orcjit native irreader support passes)"
+if command -v pkg-config >/dev/null 2>&1; then
+  for package in libzstd libxml-2.0; do
+    if package_flags="$(pkg-config --libs-only-L "$package" 2>/dev/null)"; then
+      LLVM_LINK_FLAGS="$LLVM_LINK_FLAGS $package_flags"
+    fi
+  done
+fi
 read -r -a LDFLAGS <<< "$(printf '%s' "$LLVM_LINK_FLAGS" | tr '\n' ' ')"
 
 "$CXX" "${CXXFLAGS[@]}" -std=c++17 -O2 \

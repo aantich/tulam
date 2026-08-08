@@ -46,7 +46,7 @@ data SemanticWitness
       { witnessMethod :: Name
       , witnessId :: SemanticId
       , witnessKey :: Name
-      , witnessTypeArgs :: [Name]
+      , witnessTypeArgs :: [Expr]
       , witnessTag :: Maybe Name
       }
   | HandlerWitness
@@ -60,7 +60,7 @@ data SemanticWitness
       , witnessEvidenceName :: Name
       , witnessEvidenceId :: SemanticId
       , witnessStructure :: Name
-      , witnessTypeArgs :: [Name]
+      , witnessTypeArgs :: [Expr]
       , witnessTag :: Maybe Name
       , witnessMemberIndex :: Int
       }

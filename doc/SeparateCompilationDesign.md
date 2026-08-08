@@ -45,6 +45,7 @@ data TypedInterface = TypedInterface
   , tiSemanticHash       :: SemanticHash
   , tiImports            :: [InterfaceDependency]
   , tiDeclarations       :: [ExportedDecl]
+  , tiSemanticTypes      :: [SemanticTypeDescriptor]
   , tiInstances          :: [ExportedInstance]
   , tiClasses            :: [ExportedClass]
   , tiEffects            :: [ExportedEffect]
@@ -58,6 +59,12 @@ data TypedInterface = TypedInterface
 An exported declaration contains its stable semantic ID, normalized type,
 binder metadata, visibility, effect row, required evidence, opacity/transparency,
 and canonical documentation. It does not contain target-selected layout or code.
+
+`tiSemanticTypes` is the target-neutral descriptor set used by downstream type
+checking, typed reflection, computed data, and derivation. Public transparent
+data retains parameter/constructor/field codes. Private descriptors are absent;
+public opaque descriptors retain nominal identity but remove constructors,
+methods, and local representation code. No descriptor contains `LayoutRep`.
 
 ### 4.2 Typed implementation (`.tlir` or content-store object)
 
@@ -89,6 +96,7 @@ The semantic hash includes all observable public contracts:
 ```text
 module identity
 + exported stable IDs and normalized types
++ exported semantic type descriptors after visibility/opacity filtering
 + binder explicitness/relevance/multiplicity
 + class inheritance, slots, visibility, and method contracts
 + structure/evidence declarations and coherence-relevant instance headers

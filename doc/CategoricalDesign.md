@@ -333,7 +333,10 @@ runtime.
 Classes provide nominal identity, subtype relationships, fields, and dynamic
 methods. Algebras provide structural evidence and static dispatch. A class can
 `implements` multiple algebras; the compiler builds checked evidence from
-matching methods or derive definitions.
+matching explicit methods and structure defaults. `implements` never silently
+chooses structural derivation. A separate explicit
+`instance Algebra(Class) = derive` request is permitted only for a sealed leaf
+class.
 
 An algebra is not automatically a class interface, and subtype conversion does
 not satisfy an algebra constraint without evidence. This separation permits
@@ -374,16 +377,29 @@ Derivation is opt-in and structure-owned:
 ```tulam
 algebra Eq(a:Type) = {
     function (==)(x:a,y:a) : Bool;
-    derive { ... }
+    derive {
+        function (==)(x:a,y:a) : Bool =
+            structuralEq(reflect(x), x, y)
+    }
 };
 ```
 
-A derive implementation receives typed reflection for the target data
-declaration and builds ordinary evidence. The output is type checked and carries
-the same law obligations as handwritten evidence.
+A derive implementation receives typed semantic reflection for the target data
+declaration and builds ordinary evidence. It traverses constructor and field
+telescopes without pair encoding. Field operations request evidence through the
+compile-time `Derivation` capability. Closed obligations resolve immediately;
+obligations over instance-head parameters become inferred `requires` evidence.
+The output is type checked and carries the same law obligations as handwritten
+evidence.
 
-Derivation cannot inspect target-only layout for a semantic instance unless the
-instance itself is target-qualified and still preserves the canonical contract.
+An explicit `requires` list on the derived instance must entail all inferred
+requirements. Missing closed evidence, ambiguity, opaque shape, escaping local
+types, or a residual reflection/derivation operation rejects generation.
+
+Derivation cannot inspect target-only layout. A target-qualified evidence
+provider can select a representation or implementation after the canonical
+derived contract exists, but cannot make `LayoutRep` observable to the recipe.
+The complete contract is in [ReflectionDesign.md](ReflectionDesign.md).
 
 ## 18. Compiler Representation
 
@@ -396,6 +412,8 @@ The environment records:
 - coherence scopes and named tags;
 - typed obligations emitted by elaboration;
 - explicit evidence terms in Stage-R;
+- target-neutral semantic type descriptors and scope-safe reflection codes;
+- inferred derivation requirements and generated-member origins;
 - specialization keys derived from semantic types and values.
 
 Surface-level implicit dispatch must disappear before backend lowering. A

@@ -365,6 +365,20 @@ effectful API does not require a monad transformer stack.
 requires the evidence but leaves the source effect row intact until a handler is
 installed/specialized.
 
+### 12.4 Compile-time derivation effects
+
+`Derivation` is a phase-scoped compile-time effect used by algebra-owned derive
+recipes. `requireEvidence` creates a typed evidence obligation and
+`rejectDerivation` stops generation with a structured static error. The
+compiler is the handler, and the handled result is an ordinary generated
+instance.
+
+This does not weaken the runtime effect model. A derive recipe may not perform
+runtime I/O, target discovery, mutation, foreign calls, or runtime reflection.
+Every `Derivation` request must be handled before Stage-R and is an error if it
+reaches RuntimeCore. Inferred evidence requirements remain explicit dictionary
+binders when they cannot be discharged at specialization time.
+
 ## 13. Standard Effect Shapes
 
 ### 13.1 Exceptions
@@ -481,6 +495,21 @@ Before lowering, the compiler performs:
 - Multi-shot handlers use copyable/persistent continuations and enforce resource
   duplication constraints.
 - Unknown handlers use explicit evidence tables and a target runtime ABI.
+
+Known lexical handlers spanning a closed recursive or mutually recursive call
+graph use one target-neutral local worker in RuntimeCore. Its inputs are a
+function selector, one flat n-tuple argument payload, a success continuation,
+and an abort continuation. Normal exits select success; abortive operation arms
+select abort and thereby skip all pending success continuations. The root
+success path applies `return`, the root abort path does not, and one outer
+cleanup boundary runs `finally` exactly once for both paths. This worker is
+shared lowering, not a native-only ABI, so every target observes the same deep
+handler semantics even when its later closure representation differs.
+
+Compiler-generated local bindings that establish a worker or continuation
+scope are semantic RuntimeCore bindings. Reification, optimization, and target
+lowering must preserve their sequential scope and may eliminate them only after
+a capture-safe proof.
 
 Every target provider must agree on observable deep-handler and resumption
 semantics even when provider mechanics differ.

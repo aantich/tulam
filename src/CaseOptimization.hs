@@ -64,10 +64,10 @@ caseOptimizationPass = do
         ++ " target overlays"
     where f k lam@(Lambda nm args (PatternMatches exs) tp _ _) = do
                 exs' <- mapM (expandCase lam) exs
-                exs'' <- mapM expandNestedPM exs'
+                exs'' <- mapM (expandNestedPMWith lam) exs'
                 return lam {body = PatternMatches exs''}
           f k lam = do
-                body' <- expandNestedPM (body lam)
+                body' <- expandNestedPMWith lam (body lam)
                 return lam {body = body'}
           optimizeMember (Function lam) = Function <$> f (lamName lam) lam
           optimizeMember expression = expandNestedPM expression
@@ -84,46 +84,53 @@ caseOptimizationPass = do
 -- which desugars to App (Function (Lambda "__m" [] (PatternMatches [CaseOf ...]))) [expr]
 -- The case optimization pass only processes top-level lambda bodies, missing these.
 expandNestedPM :: Expr -> IntState Expr
-expandNestedPM (Function lam@(Lambda _ _ (PatternMatches exs) _ _ _)) = do
+expandNestedPM = expandNestedPMWith (mkLambda "#$nested_match" [] UNDEFINED UNDEFINED)
+
+expandNestedPMWith :: Lambda -> Expr -> IntState Expr
+expandNestedPMWith _ (Function lam@(Lambda _ _ (PatternMatches exs) _ _ _)) = do
     exs' <- mapM (expandCase lam) exs
-    exs'' <- mapM expandNestedPM exs'
+    exs'' <- mapM (expandNestedPMWith lam) exs'
     return $ Function (lam {body = PatternMatches exs''})
-expandNestedPM (Function lam) = do
-    body' <- expandNestedPM (body lam)
+expandNestedPMWith _ (Function lam) = do
+    body' <- expandNestedPMWith lam (body lam)
     return $ Function (lam {body = body'})
-expandNestedPM (App f args) = do
-    f' <- expandNestedPM f
-    args' <- mapM expandNestedPM args
+expandNestedPMWith owner (App f args) = do
+    f' <- expandNestedPMWith owner f
+    args' <- mapM (expandNestedPMWith owner) args
     return $ App f' args'
-expandNestedPM (PatternMatches exs) = do
-    exs' <- mapM expandNestedPM exs
-    return $ PatternMatches exs'
-expandNestedPM (CaseOf vs ex si) = do
-    ex' <- expandNestedPM ex
+expandNestedPMWith owner (PatternMatches exs) = do
+    exs' <- mapM (expandCase owner) exs
+    exs'' <- mapM (expandNestedPMWith owner) exs'
+    return $ PatternMatches exs''
+expandNestedPMWith owner (CaseOf vs ex si) = do
+    ex' <- expandNestedPMWith owner ex
     return $ CaseOf vs ex' si
-expandNestedPM (ExpandedCase checks ex si) = do
-    ex' <- expandNestedPM ex
-    return $ ExpandedCase checks ex' si
-expandNestedPM (Binding v) = do
-    val' <- expandNestedPM (val v)
+expandNestedPMWith owner (ExpandedCase checks ex si) = do
+    checks' <- mapM (expandNestedPMWith owner) checks
+    ex' <- expandNestedPMWith owner ex
+    return $ ExpandedCase checks' ex' si
+expandNestedPMWith owner (Binding v) = do
+    val' <- expandNestedPMWith owner (val v)
     return $ Binding (v {val = val'})
-expandNestedPM (Statements exs) = do
-    exs' <- mapM expandNestedPM exs
+expandNestedPMWith owner (Statements exs) = do
+    exs' <- mapM (expandNestedPMWith owner) exs
     return $ Statements exs'
-expandNestedPM (BinaryOp op l r) = do
-    l' <- expandNestedPM l
-    r' <- expandNestedPM r
+expandNestedPMWith owner (BinaryOp op l r) = do
+    l' <- expandNestedPMWith owner l
+    r' <- expandNestedPMWith owner r
     return $ BinaryOp op l' r'
-expandNestedPM (NTuple fields) = do
-    fields' <- mapM (\(n,e) -> do { e' <- expandNestedPM e; return (n, e') }) fields
+expandNestedPMWith owner (NTuple fields) = do
+    fields' <- mapM (\(n,e) -> do
+      e' <- expandNestedPMWith owner e
+      return (n, e')) fields
     return $ NTuple fields'
-expandNestedPM (ConTuple ct exs) = do
-    exs' <- mapM expandNestedPM exs
+expandNestedPMWith owner (ConTuple ct exs) = do
+    exs' <- mapM (expandNestedPMWith owner) exs
     return $ ConTuple ct exs'
-expandNestedPM (Typed e ty) = do
-    e' <- expandNestedPM e
+expandNestedPMWith owner (Typed e ty) = do
+    e' <- expandNestedPMWith owner e
     return $ Typed e' ty
-expandNestedPM e = return e  -- atoms and other leaf nodes
+expandNestedPMWith _ e = return e
 
 -- choose which function to run
 localMaybeAlt :: Maybe a -> IntState b -> (a -> IntState b) -> IntState b
@@ -303,6 +310,18 @@ caseTransformApp1 env boundVarExpr name ex = do
 -- and iterates through it while building
 caseTransformApp2 :: Int -> Bool -> Environment -> Expr -> Name -> [Expr] -> Expr -> [Expr] -> [String] -> IntState ([Expr], Expr, [String])
 caseTransformApp2 i isTop env boundVarExpr name []          expr cases errs = return (cases,expr, errs)
+-- Compiler-generated structural derivation preserves the checked field type
+-- on each pattern binder. Keep that annotation on the projection introduced
+-- by pattern expansion so Stage-R evidence closure never has to guess a field
+-- type from an overloaded operation name.
+caseTransformApp2 i isTop env boundVarExpr name ((Typed (Id x) fieldType):xs) expr cases errs = do
+    let projected = if isTop
+            then boundVarExpr
+            else mkTupleFieldAccessExpr i boundVarExpr
+        replacement = Typed projected fieldType
+        binder = Var x fieldType replacement
+        expr' = betaReduce binder expr
+    caseTransformApp2 (i+1) isTop env boundVarExpr name xs expr' cases errs
 -- case with ids is pretty straightforward
 caseTransformApp2 i isTop env boundVarExpr name ((Id x):xs) expr cases errs = do
     -- (liftIO $ putStrLn $ "Id case in caseTransformApp2: " ++ x ++ " name: " ++ name)

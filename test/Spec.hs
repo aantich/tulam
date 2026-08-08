@@ -2,6 +2,7 @@
 module Main where
 
 import Test.Hspec
+import Control.Monad (unless)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict
 import qualified Data.Text as T
@@ -19,6 +20,7 @@ import TypeCheck
 import ModuleSystem
 import Util.PrettyPrinting (ppr)
 import qualified Data.HashMap.Strict as Map
+import qualified Data.HashSet as HSet
 import qualified Data.Set as Set
 import Data.List (isInfixOf, isPrefixOf, nub, sort)
 import Parser
@@ -31,7 +33,9 @@ import CaseOptimization (positivityCheckPass, terminationCheckPass, coverageChec
 import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
 import LLVMSpec (llvmTests)
 import PipelineArchitectureSpec (pipelineArchitectureTests)
-import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName, rewriteClassCalls)
+import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName,
+                      methodImplementationName, rewriteClassCalls,
+                      rewriteClassImplementation)
 import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabEvidence(..),
                  ElabField(..),
                  ElabRef(..), ElabArg(..), ElabCallKind(..), TelescopeLayout(..),
@@ -49,9 +53,11 @@ import ElabToCLM (ElabCLMResult(..), LoweredCall(..), LoweringProviders(..),
                   emptyLoweringProviders, lowerElabLambda,
                   specializeElabLambdaTypes)
 import Evidence
-import CompileDriver (EvidencePlanIssue(..), evidenceIssueCode,
-                      collectEvidenceIssuesR)
-import Monomorphize (buildHandlerOpsMap, lowerStageRExpr)
+import CompileDriver (CompilationPlan(..), EvidencePlanIssue(..),
+                      buildCompilationPlan, evidenceIssueCode,
+                      collectEvidenceIssuesR, computeReachableSet)
+import Monomorphize (buildHandlerOpsMap, lowerStageRExpr, monomorphizeLambdas)
+import Specialize (specializeLambdas)
 import CLMOptimize (CLMOptPass(..), allCLMPasses, freeVarsCLM)
 import Backends.LLVM.CLMToLIR (ExternInfo(..), ExternKind(..))
 import Backends.LLVM.LIR (LType(..))
@@ -430,7 +436,7 @@ main = do
                       Set.member "i" (freeVarsCLM rootBody) `shouldBe` True
                     other -> expectationFailure $ "Missing lowered root: " ++ show other
 
-            it "keeps lexical recursive handlers pinned to the CPS gap" $ do
+            it "lowers lexical recursive handlers to a local CPS worker" $ do
                 let handler = CLMHandler
                       { clmHandlerName = "TestHandler"
                       , clmHandlerEffect = Id "TestStep"
@@ -446,9 +452,134 @@ main = do
                     root = CLMLam [] (CLMHANDLE
                       (CLMAPP (CLMID "loop") [CLMLIT (LInt 1)]) handler)
                     withRoot = Map.insert "root" root program
-                lowerEffectProgramFrom ["root"] RejectUnhandledEffects
-                  Map.empty withRoot
-                  `shouldBe` Left (RecursiveEffectfulCall "root" "loop")
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty withRoot of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    let rendered = show (Map.lookup "root" lowered)
+                    rendered `shouldSatisfy` isInfixOf "#$effect_worker_self_"
+                    rendered `shouldSatisfy` isInfixOf "#$effect_worker_continuation_"
+                    rendered `shouldSatisfy` isInfixOf "#$effect_worker_abort_"
+                    rendered `shouldSatisfy` (not . isInfixOf "CLMHANDLE")
+                    rendered `shouldSatisfy` (not . isInfixOf "CLMREQUEST")
+
+            it "looks through checked types on lexically handled call heads" $ do
+                let helper = CLMLam [("item", CLMID "Int")]
+                      (CLMEFFECT request [CLMID "item"])
+                    handler = CLMHandler
+                      { clmHandlerName = "TypedHeadHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    typedHead = CLMTYPED (CLMID "helper")
+                      (CLMID "HelperFunctionType")
+                    root = CLMLam [] (CLMHANDLE
+                      (CLMAPP typedHead [CLMLIT (LInt 1)]) handler)
+                    typedProgram = Map.fromList
+                      [("helper", helper), ("root", root)]
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty typedProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    Map.keys lowered `shouldBe` ["root"]
+
+            it "handles requests inside generated worker bindings" $ do
+                let handler = CLMHandler
+                      { clmHandlerName = "OuterHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    workerName = "#$effect_worker_self_test"
+                    selectorName = "#$effect_worker_selector_test"
+                    worker = CLMLAM (CLMLam [(selectorName, CLMID "Int")]
+                      (CLMEFFECT request [CLMLIT (LInt 1)]))
+                    root = CLMLam [] (CLMHANDLE
+                      (CLMPROG
+                        [ CLMBIND workerName worker
+                        , CLMAPP (CLMID workerName) [CLMLIT (LInt 0)]
+                        ]) handler)
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty (Map.singleton "root" root) of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> residualEffectRequests lowered `shouldBe` []
+
+            it "resolves target providers inside handler-generated programs" $ do
+                let consoleOperation = EffectOperationId "TestConsole" "write"
+                    consoleRequest = EffectRequest consoleOperation "console"
+                      (Id "TestConsole") (Id "Unit") ResumptionAffine
+                    consoleProvider = CLMLam [("message", CLMID "String")]
+                      (CLMCON (ConsTag "Unit" 0) [])
+                    handler = CLMHandler
+                      { clmHandlerName = "StepHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    root = CLMLam [] (CLMPROG
+                      [ CLMHANDLE
+                          (CLMEFFECT request [CLMLIT (LInt 1)]) handler
+                      , CLMEFFECT consoleRequest [CLMLIT (LString "done")]
+                      ])
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       (Map.singleton consoleOperation consoleProvider)
+                       (Map.singleton "root" root) of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> residualEffectRequests lowered `shouldBe` []
+
+            it "specializes known effectful callbacks before worker transport" $ do
+                let helper = CLMLam [("item", CLMID "Int")]
+                      (CLMEFFECT request [CLMID "item"])
+                    applyHelper = CLMLam
+                      [("callback", CLMEMPTY), ("item", CLMID "Int")]
+                      (CLMAPP (CLMID "callback") [CLMID "item"])
+                    handler = CLMHandler
+                      { clmHandlerName = "CallbackHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    root = CLMLam [] (CLMHANDLE
+                      (CLMAPP (CLMID "applyHelper")
+                        [CLMID "helper", CLMLIT (LInt 1)]) handler)
+                    callbackProgram = Map.fromList
+                      [ ("helper", helper)
+                      , ("applyHelper", applyHelper)
+                      , ("root", root)
+                      ]
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty callbackProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    Map.keys lowered `shouldBe` ["root"]
 
         -- Critical: verify stdlib compiles cleanly in strict mode (strictTypes=True is default)
         describe "Standard library strict mode compilation" $ do
@@ -494,6 +625,21 @@ main = do
                             Map.lookup "__add_i64" (llvmExternMap providerPlan)
                                 `shouldBe` Just (ExternInfo [LTInt64, LTInt64]
                                     LTInt64 (EKInline "add"))
+
+            it "prunes operations only after validating the complete target schema" $ do
+                let env = currentEnvironment st
+                    externs = Map.lookupDefault Map.empty "native"
+                        (targetExterns env)
+                case buildLLVMProviderPlan "native" (instanceLambdas env)
+                    (Map.lookupDefault Map.empty "native" (targetInstances env))
+                    externs of
+                    Left problems -> expectationFailure $
+                        "native provider plan failed: " ++ show problems
+                    Right providerPlan -> do
+                        let restricted = restrictLLVMProviderPlan
+                              (HSet.singleton "__array_slice") providerPlan
+                        Map.keys (llvmExternMap restricted)
+                          `shouldBe` ["__array_slice"]
 
             it "rejects an unknown declarative native storage descriptor" $ do
                 let env = currentEnvironment st
@@ -559,6 +705,21 @@ main = do
                             `shouldBe` Just (ExternInfo [LTInt32, LTInt32]
                                 LTInt32 (EKInline "sub"))
 
+            it "closes provider reachability from the final specialized Stage-R graph" $ do
+                loaded <- evalStateT
+                  (execStateT
+                    (loadFileQuiet "tests/programs/P63_Phase7_ProviderReachability.tl") st)
+                  initLogState
+                let loadedEnv = currentEnvironment loaded
+                    plan = buildCompilationPlan False ["run_all"] "native"
+                      MonoFull SpecFull loadedEnv loaded
+                Map.member "p63_unreachable_native_intrinsic" (cpFunctions plan)
+                  `shouldBe` False
+                Map.member "index\0Array" (cpInstances plan) `shouldBe` False
+                Map.member "run_all" (cpFunctionsR plan) `shouldBe` True
+                Map.elems (cpInstanceRootOrigins plan)
+                  `shouldSatisfy` all (not . null)
+
         llvmTests
         pipelineArchitectureTests
         describe "Class dispatch lowering" $ do
@@ -575,6 +736,56 @@ main = do
                     expected = CLMLam [] $ CLMAPP (CLMID dispatcher)
                         [CLMID "animal", CLMID "volume"]
                 rewriteClassCalls plan input `shouldBe` expected
+
+            it "resolves super calls to the lexical parent implementation" $ do
+                let parentMethod = mkLambda "speak"
+                      [Var "self" (Id "Parent") UNDEFINED]
+                      (Lit (LInt 1)) (Id "Int")
+                    parentClass = mkLambda "Parent" []
+                      (DeclBlock [Function parentMethod]) (Id "Parent")
+                    childClass = mkLambda "Child" []
+                      (DeclBlock []) (Id "Child")
+                    parentMeta = ClassMeta
+                      { cmParent = Nothing
+                      , cmAllFields = []
+                      , cmOwnFields = []
+                      , cmMethods = Map.singleton "speak" parentMethod
+                      , cmStaticMethods = Map.empty
+                      , cmFieldIndices = Map.empty
+                      , cmModifier = ClassNormal
+                      , cmChildren = ["Child"]
+                      , cmImplements = []
+                      , cmSuperArgs = []
+                      , cmExtern = Nothing
+                      , cmTag = 1
+                      , cmSourceFile = "test"
+                      }
+                    childMeta = parentMeta
+                      { cmParent = Just "Parent"
+                      , cmChildren = []
+                      , cmTag = 2
+                      }
+                    env = initialEnvironment
+                      { types = Map.fromList
+                          [ ("Parent", ClassDecl parentClass defaultClassInfo)
+                          , ("Child", ClassDecl childClass
+                              (defaultClassInfo
+                                { classParent = Just ("Parent", []) }))
+                          ]
+                      , classDecls = Map.fromList
+                          [("Parent", parentMeta), ("Child", childMeta)]
+                      }
+                    childImplementation = methodImplementationName "Child" "speak"
+                    plan = ClassDispatchPlan Map.empty Map.empty Map.empty
+                      (Map.singleton childImplementation "Child")
+                    input = CLMLam [("self", CLMEMPTY)]
+                      (CLMSCALL (CLMID "self") "speak" [])
+                    expected = CLMLam [("self", CLMEMPTY)]
+                      (CLMAPP
+                        (CLMID (methodImplementationName "Parent" "speak"))
+                        [CLMID "self"])
+                rewriteClassImplementation env plan childImplementation input
+                  `shouldBe` expected
         describe "Parser" $ do
             it "parses simple Id" $ do
                 res <- runFresh $ parseExpr (T.pack "Z")
@@ -1483,6 +1694,183 @@ main = do
                     expectTypeRejection "tests/programs/neg/neg_phase2_universe_downcast.tl"
 
             describe "T1.5 Stage-R invariants" $ do
+                it "specializes reachable polymorphic functions from concrete calls" $ do
+                    let generic = mkLambda "reflective" [Var "item" (Id "a") UNDEFINED]
+                            (Id "item") (Id "a")
+                        caller = mkLambda "caller" []
+                            (Typed (App (Id "reflective")
+                              [Typed (Lit (LInt 7)) (Id "Int")]) (Id "Int"))
+                            (Id "Int")
+                        (functions, _) = specializeLambdas False "native"
+                            initialEnvironment
+                            (Map.fromList [("reflective", generic), ("caller", caller)])
+                            Map.empty
+                    Map.member "reflective\0$Int" functions `shouldBe` True
+                    body (functions Map.! "caller") `shouldBe`
+                        Typed (App (Id "reflective\0$Int")
+                          [Typed (Lit (LInt 7)) (Id "Int")]) (Id "Int")
+
+                it "specializes generic instances from free telescope variables" $ do
+                    let instanceKey = "==\0Generated(a)"
+                        specializedKey = instanceKey ++ "\0$Int"
+                        generatedInt = App (Id "Generated") [Id "Int"]
+                        generic = mkLambda "=="
+                            [ Var "left" (App (Id "Generated") [Id "a"]) UNDEFINED
+                            , Var "right" (App (Id "Generated") [Id "a"]) UNDEFINED
+                            ]
+                            (Typed (App (Id "≠\0a")
+                              [Typed (Id "left") (Id "a"), Typed (Id "right") (Id "a")])
+                              (Id "Bool"))
+                            (Id "Bool")
+                        caller = mkLambda "caller"
+                            [ Var "left" generatedInt UNDEFINED
+                            , Var "right" generatedInt UNDEFINED
+                            ]
+                            (Typed (App (Id instanceKey)
+                              [ Typed (Id "left") generatedInt
+                              , Typed (Id "right") generatedInt
+                              ]) (Id "Bool"))
+                            (Id "Bool")
+                        (_, instances) = specializeLambdas False "native"
+                            initialEnvironment
+                            (Map.singleton "caller" caller)
+                            (Map.singleton instanceKey generic)
+                    Map.member specializedKey instances `shouldBe` True
+                    body (instances Map.! specializedKey) `shouldBe`
+                        Typed (App (Id "≠\0a")
+                          [Typed (Id "left") (Id "Int"), Typed (Id "right") (Id "Int")])
+                          (Id "Bool")
+
+                it "retains polymorphic function specializations in an artifact plan" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/conformance/programs/C35_RuntimeReflectionComposition.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        functionNames = Map.keys (cpFunctions plan)
+                        env = currentEnvironment loaded
+                        (reachableNames, reachableInstances, _, _) =
+                            computeReachableSet ["run_all"] "native" MonoFull env
+                        reachable = Map.fromList
+                            [ (name, lambda)
+                            | name <- HSet.toList reachableNames
+                            , Just lambda <- [lookupLambdaRep ElabLambdaRep name env]
+                            ]
+                        instances = Map.fromList
+                            [ (name, lambda)
+                            | name <- HSet.toList reachableInstances
+                            , Just lambda <-
+                                [lookupInstanceLambdaByKeyRep ElabLambdaRep name env]
+                            ]
+                        (monomorphic, monomorphicInstances) = monomorphizeLambdas
+                            False MonoFull "native" env reachable instances
+                        (specialized, _) = specializeLambdas False "native" env
+                            monomorphic monomorphicInstances
+                        specializedNames = Map.keys specialized
+                    unless (any (isPrefixOf "c35_reflected_name\0$") functionNames) $
+                        expectationFailure $ "artifact functions=" ++ show functionNames
+                            ++ "\nspecializer functions=" ++ show specializedNames
+                            ++ "\nrun_all=" ++ show (body (monomorphic Map.! "run_all"))
+                    functionNames `shouldNotContain` ["c35_reflected_name"]
+
+                it "closes artifact reachability over authoritative Stage-R calls" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/programs/P44_Phase3_DependentTelescopes.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        functionNames = Map.keys (cpFunctionsR plan)
+                    functionNames `shouldSatisfy` (\names -> Prelude.all
+                        (`Prelude.elem` names)
+                        ["p44_extended_score", "p44_nat_score"])
+                    functionNames `shouldSatisfy` Prelude.any
+                        (\name -> name == "p44_proof_score"
+                          || "p44_proof_score\0$" `isPrefixOf` name)
+
+                it "closes requires evidence in concrete function specializations" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/conformance/programs/C03_FunctionsControl.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        specialized = cpFunctionsR plan Map.! "c03_equal\0$Int"
+                        specializedSurface = cpFunctions plan Map.! "c03_equal\0$Int"
+                    lamRequires specializedSurface
+                        `shouldBe` [App (Id "Eq") [Id "a"]]
+                    elabLamEvidence specialized `shouldBe` []
+                    Prelude.map elabBinderName (elabLamBinders specialized)
+                        `shouldBe` ["left", "right"]
+
+                it "retains parameterized derived-instance specializations in an artifact plan" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/conformance/programs/C38_ParameterizedDataCode.tl")
+                          st)
+                        initLogState
+                    let env = currentEnvironment loaded
+                        plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull env loaded
+                        plannedInstances = Map.keys (cpInstances plan)
+                        (reachableNames, reachableInstances, _, _) =
+                            computeReachableSet ["run_all"] "native" MonoFull env
+                        reachable = Map.fromList
+                            [ (name, lambda)
+                            | name <- HSet.toList reachableNames
+                            , Just lambda <- [lookupLambdaRep ElabLambdaRep name env]
+                            ]
+                        instances = Map.fromList
+                            [ (name, lambda)
+                            | name <- HSet.toList reachableInstances
+                            , Just lambda <-
+                                [lookupInstanceLambdaByKeyRep ElabLambdaRep name env]
+                            ]
+                        (monomorphic, monomorphicInstances) = monomorphizeLambdas
+                            False MonoFull "native" env reachable instances
+                        (_, specializedInstances) = specializeLambdas False "native" env
+                            monomorphic monomorphicInstances
+                        specializedNames = Map.keys specializedInstances
+                        hasConcreteSpecialization name =
+                            isPrefixOf "==\0C38Generated(a)\0$" name
+                        specializedStageR =
+                            [ lambda
+                            | (name, lambda) <- Map.toList (cpInstancesR plan)
+                            , "C38Generated(a)\0$" `isInfixOf` name
+                            ]
+                        runAllStageR = elabLamBody (cpFunctionsR plan Map.! "run_all")
+                        renderedStageR = show runAllStageR
+                    unless (any hasConcreteSpecialization plannedInstances) $
+                        expectationFailure $
+                          "planned instances=" ++ show plannedInstances
+                          ++ "\nspecializer instances=" ++ show specializedNames
+                          ++ "\nrun_all=" ++ show (body (monomorphic Map.! "run_all"))
+                    specializedStageR `shouldSatisfy` (not . null)
+                    mapM_ (\specializedLambda -> do
+                        elabLamEvidence specializedLambda `shouldBe` []
+                        elabLamBinders specializedLambda `shouldSatisfy`
+                            all ((/= EM.EvidenceRole) . EM.binderRole . elabBinderInfo))
+                        specializedStageR
+                    unless ("\\NUL$Int" `isInfixOf` renderedStageR
+                            && "\\NUL$String" `isInfixOf` renderedStageR) $
+                        expectationFailure $
+                          "specialized Stage-R witnesses were not selected:\n"
+                          ++ "candidate signatures="
+                          ++ show
+                            [ (name, map typ (params lambda))
+                            | (name, lambda) <- Map.toList specializedInstances
+                            , "C38Generated(a)\0$" `isInfixOf` name
+                            ]
+                          ++ "\n" ++ renderedStageR
+
                 it "accepts closed executable expressions" $ do
                     let lam = mkLambda "tuple" []
                                 (NTuple [(Just "x", Lit (LInt 1))])
@@ -1585,7 +1973,7 @@ main = do
                               "combine" 0)
                             (rootOrigin SourceInteractive)
                             (EvidenceCall (InstanceWitness "combine" candidateId
-                              "combine\0Int" ["Int"] Nothing))
+                              "combine\0Int" [Id "Int"] Nothing))
                             (EGlobal (ElabRef
                               (mkSemanticId DeclarationIdentity Nothing SourceInteractive
                                 "combine" 0)
@@ -1594,10 +1982,13 @@ main = do
                           (Id "Int") callerSurface (rootOrigin SourceInteractive)
                         evidenceEnv = addEvidenceDecl candidate initialEnvironment
                           { instanceLambdas = Map.singleton "combine\0Int" methodSurface
-                          , instanceLambdasR = Map.singleton "combine\0Int" methodR
+                          }
+                        artifactProviders = emptyLoweringProviders
+                          { loweringCanonicalStageR = Map.singleton
+                              "combine\0Int" methodR
                           }
                         lowered = elabCLMLambda
-                          (lowerElabLambda evidenceEnv emptyLoweringProviders callerR)
+                          (lowerElabLambda evidenceEnv artifactProviders callerR)
                     case lowered of
                       CLMLam [] (CLMAPP (CLMID "combine\0Int")
                           [CLMTUPLE _, CLMLIT (LInt 7)]) -> pure ()
@@ -1687,7 +2078,7 @@ main = do
                         wrongKey = mkInstanceKey "convert" ["Bool", "Int"] Nothing
                         wrongWitness = InstanceWitness "convert"
                             (witnessSemanticId "convert" wrongKey ["Bool", "Int"])
-                            wrongKey ["Bool", "Int"] Nothing
+                            wrongKey [Id "Bool", Id "Int"] Nothing
                         staleMethodMap = Map.singleton "convert" wrongWitness
                         lam = mkLambda "toFloat" [Var "n" (Id "Int") UNDEFINED]
                             (Typed (App (Id "convert") [Id "n"]) (Id "Float64"))
@@ -1894,6 +2285,79 @@ main = do
                                         "Expected closed evidence call, got: " ++ show other
                             Nothing -> expectationFailure "Expected Stage-R lambda"
 
+                    it "infers Stage-R evidence from method arguments, not an unrelated result" $ do
+                        let maybeIntType = App (Id "Maybe") [Id "Int"]
+                            eqLike = Structure
+                                (mkLambda "EqLike"
+                                  [Var "a" (U (LConst 0)) UNDEFINED]
+                                  (DeclBlock [Function (mkLambda "same"
+                                    [ Var "x" (Id "a") UNDEFINED
+                                    , Var "y" (Id "a") UNDEFINED
+                                    ] UNDEFINED (Id "Bool"))]) UNDEFINED)
+                                (StructInfo SAlgebra [] [] [] [])
+                            methodWrapper = mkLambda "same"
+                                [ Var "evidence" (Implicit
+                                    (App (Id "EqLike") [Id "a"])) UNDEFINED
+                                , Var "x" (Id "a") UNDEFINED
+                                , Var "y" (Id "a") UNDEFINED
+                                ] UNDEFINED (Id "Bool")
+                            eqDeclaration key patternType = EvidenceDecl
+                                (mkSemanticId InstanceIdentity Nothing
+                                  SourceInteractive key 0)
+                                "EqLike" Nothing [patternType] ["same"] []
+                                CanonicalEvidence SourceInteractive
+                            maybeGeneric = eqDeclaration "maybe-generic"
+                                (App (Id "Maybe") [Id "a"])
+                            boolExact = eqDeclaration "bool-exact" (Id "Bool")
+                            compilerEnv = addEvidenceDecl boolExact
+                                (addEvidenceDecl maybeGeneric
+                                  (addNamedLambda methodWrapper
+                                    (addNamedStructure eqLike initialEnvironment)))
+                            caller = mkLambda "sameMaybes"
+                                [ Var "left" maybeIntType UNDEFINED
+                                , Var "right" maybeIntType UNDEFINED
+                                ]
+                                (Typed (App (Id "same")
+                                  [ Typed (Id "left") maybeIntType
+                                  , Typed (Id "right") maybeIntType
+                                  ]) (Id "Bool"))
+                                (Id "Bool")
+                        case toStageRLambda compilerEnv Map.empty
+                               ("sameMaybes", caller) of
+                            Just (_, stageLambda) ->
+                                case elabLamBody stageLambda of
+                                    ECall _ _ (EvidenceCall witness@InstanceWitness{})
+                                          _ _ _ _ -> do
+                                        witnessId witness `shouldBe`
+                                            evidenceDeclId maybeGeneric
+                                        witnessKey witness `shouldBe`
+                                            mkInstanceKey "same" ["Maybe(a)"] Nothing
+                                    other -> expectationFailure $
+                                        "Expected Maybe evidence call, got: " ++ show other
+                            Nothing -> expectationFailure "Expected Stage-R lambda"
+
+                    it "preserves call-site evidence when loading derived finite-sum equality" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P65_Phase7_NullaryEquality.tl") st)
+                            initLogState
+                        let stageR = topLambdasR (currentEnvironment finalSt)
+                            selectedWitness expression = case expression of
+                              EAnn inner _ -> selectedWitness inner
+                              ECall _ _ (EvidenceCall witness@InstanceWitness{})
+                                  _ _ _ _ -> Just witness
+                              _ -> Nothing
+                        case Map.lookup "p65_same_maybe" stageR of
+                            Just stageLambda ->
+                                case selectedWitness (elabLamBody stageLambda) of
+                                    Just witness -> witnessKey witness `shouldBe`
+                                        mkInstanceKey "==" ["Maybe(a)"] Nothing
+                                    Nothing -> expectationFailure $
+                                        "Expected closed Maybe equality evidence, got: "
+                                          ++ show (elabLamBody stageLambda)
+                            Nothing -> expectationFailure
+                                "Expected p65_same_maybe Stage-R entry"
+
                     it "retains missing evidence as a typed Stage-R failure" $ do
                         let listIntType = App (Id "List") [Id "Int"]
                             choice = Structure
@@ -1961,7 +2425,14 @@ main = do
                             Just (_, genericR) ->
                                 let specializedR = specializeElabLambdaTypes compilerEnv
                                         (lamName specialized) specialized genericR
-                                in case elabLamBody specializedR of
+                                in do
+                                  EM.originSource (elabLamOrigin specializedR)
+                                    `shouldBe` EM.originSource (elabLamOrigin genericR)
+                                  map EM.semanticIdText
+                                      (EM.originChain (elabLamOrigin specializedR))
+                                    `shouldSatisfy`
+                                      (any (isInfixOf (lamName specialized)))
+                                  case elabLamBody specializedR of
                                     ECall _ _ (EvidenceCall witness@InstanceWitness{})
                                           _ _ _ _ -> do
                                         witnessId witness `shouldBe` evidenceDeclId listInt
@@ -2000,7 +2471,7 @@ main = do
                                        ("callPick", caller) of
                                     Nothing -> expectationFailure
                                         "Expected caller Stage-R lambda"
-                                    Just (_, callerR) ->
+                                    Just (_, callerR) -> do
                                         case collectEvidenceIssuesR "native"
                                                compilerEnv "callPick" callerR of
                                             [issue] -> do
@@ -2011,6 +2482,25 @@ main = do
                                             issues -> expectationFailure $
                                                 "Expected one evidence preflight issue, got: "
                                                   ++ show issues
+                                        let provider = mkLambda "choose"
+                                              [Var "x" listIntType UNDEFINED]
+                                              (Id "x") listIntType
+                                            providerKey = mkInstanceKey "choose"
+                                              ["List(Int)"] Nothing
+                                            canonicalEnv = compilerEnv
+                                              { instanceLambdas = Map.insert
+                                                  providerKey provider
+                                                  (instanceLambdas compilerEnv)
+                                              }
+                                            targetEnv = compilerEnv
+                                              { targetInstances = Map.singleton
+                                                  "native" (Map.singleton
+                                                    providerKey provider)
+                                              }
+                                        collectEvidenceIssuesR "native" canonicalEnv
+                                            "callPick" callerR `shouldBe` []
+                                        collectEvidenceIssuesR "native" targetEnv
+                                            "callPick" callerR `shouldBe` []
 
                     it "preflights direct requires calls from lexical argument types" $ do
                         let listIntType = App (Id "List") [Id "Int"]
@@ -2329,7 +2819,10 @@ main = do
                                   rlam)
                                   `shouldBe` CLMLam
                                     [("x", CLMID "Digit"), ("y", CLMID "Digit")]
-                                    (CLMAPP (CLMID digitKey) [CLMID "x", CLMID "y"])
+                                    (CLMAPP (CLMID digitKey)
+                                      [ CLMTYPED (CLMID "x") (CLMID "Digit")
+                                      , CLMTYPED (CLMID "y") (CLMID "Digit")
+                                      ])
                             Nothing -> expectationFailure "Expected Stage-R lambda"
 
                     it "erases statically resolved evidence before target calls" $ do
@@ -2367,7 +2860,9 @@ main = do
                                 lowered `shouldBe` CLMLam
                                   [("x", CLMID "Int"), ("y", CLMID "Int")]
                                   (CLMAPP (CLMID "__add_i64")
-                                    [CLMID "x", CLMID "y"])
+                                    [ CLMTYPED (CLMID "x") (CLMID "Int")
+                                    , CLMTYPED (CLMID "y") (CLMID "Int")
+                                    ])
                                 show lowered `shouldNotSatisfy`
                                   isInfixOf ("CLMID \"" ++ canonicalKey ++ "\"")
                                 show lowered `shouldNotSatisfy` isInfixOf "CLMTUPLE"
@@ -2419,13 +2914,113 @@ main = do
                                   [("x", CLMID "Float64"),
                                    ("y", CLMID "Float64")]
                                   (CLMAPP (CLMID "__mul_f64")
-                                    [CLMID "x", CLMID "y"])
+                                    [ CLMTYPED (CLMID "x") (CLMID "Float64")
+                                    , CLMTYPED (CLMID "y") (CLMID "Float64")
+                                    ])
                                 elabCLMProviderDecisions result `shouldContain`
                                   [ProviderDecision "multiplyFloats" canonicalKey
                                     "direct-provider" targetKey]
                             other -> expectationFailure $
                                 "Expected canonical and caller Stage-R lambdas, got: "
                                   ++ show other
+
+                    it "lowers target-declared intrinsic externs without evidence dispatch" $ do
+                        let argumentBinder = ElabBinder
+                              (mkSemanticId BinderIdentity Nothing SourceInteractive
+                                "value" 0)
+                              "value" (Id "Int") defaultExplicitBinderInfo
+                              (rootOrigin SourceInteractive)
+                            argument = ElabArg (ELit (LInt 255)) argumentBinder
+                            callerSurface = mkLambda "convertByte" [] UNDEFINED
+                              (Id "Byte")
+                            caller = ElabLambda
+                              (mkSemanticId DeclarationIdentity Nothing SourceInteractive
+                                "convertByte" 0)
+                              "convertByte" [] []
+                              (ECall
+                                (mkSemanticId CallSiteIdentity Nothing SourceInteractive
+                                  "intToByte" 0)
+                                (rootOrigin SourceInteractive)
+                                (IntrinsicCall "intToByte")
+                                (EGlobal (ElabRef
+                                  (mkSemanticId DeclarationIdentity Nothing
+                                    SourceInteractive "intToByte" 0)
+                                  "intToByte" (rootOrigin SourceInteractive)))
+                                [argument] (mkTelescopeLayout [argumentBinder])
+                                (Id "Byte"))
+                              (Id "Byte") callerSurface
+                              (rootOrigin SourceInteractive)
+                            result = lowerElabLambda initialEnvironment
+                              emptyLoweringProviders
+                                { loweringProviderExterns = Set.singleton "intToByte" }
+                              caller
+                        elabCLMLambda result `shouldBe`
+                          CLMLam [] (CLMAPP (CLMID "intToByte") [CLMLIT (LInt 255)])
+                        elabCLMProviderDecisions result `shouldContain`
+                          [ProviderDecision "convertByte" "intToByte"
+                            "direct-extern" "intToByte"]
+
+                    it "closes parameterized lexical evidence during specialization" $ do
+                        let evidenceId = mkSemanticId BinderIdentity Nothing
+                              SourceInteractive "evidence_0_Eq" 0
+                            evidenceBinder = ElabBinder evidenceId "evidence_0_Eq"
+                              (App (Id "Eq") [Id "a"])
+                              (EM.BinderInfo EM.Implicit EM.Runtime
+                                Unrestricted EM.EvidenceRole)
+                              (rootOrigin SourceInteractive)
+                            requirement = StructureObligation
+                              { oblMethod = "<evidence>"
+                              , oblId = mkSemanticId CallSiteIdentity Nothing
+                                  SourceInteractive "Eq(a)" 0
+                              , oblClass = "Eq"
+                              , oblTag = Nothing
+                              , oblTypeArgs = ["a"]
+                              , oblExprArgs = []
+                              , oblOrigin = OriginTopLevelImplicit "equals"
+                              }
+                            evidence = ElabEvidence evidenceBinder
+                              (App (Id "Eq") [Id "a"]) requirement ["=="]
+                            valueId = mkSemanticId BinderIdentity Nothing
+                              SourceInteractive "x" 1
+                            valueBinder = ElabBinder valueId "x"
+                              (App (Id "Maybe") [Id "a"])
+                              defaultExplicitBinderInfo
+                              (rootOrigin SourceInteractive)
+                            witness = LexicalEvidenceWitness "=="
+                              (mkSemanticId CallSiteIdentity Nothing
+                                SourceInteractive "==" 0)
+                              "evidence_0_Eq" evidenceId "Eq" [Id "a"] Nothing 0
+                            surface = (mkLambda "=="
+                              [ Var "evidence_0_Eq" (App (Id "Eq")
+                                  [App (Id "Maybe") [Id "Int"]]) UNDEFINED
+                              , Var "x" (App (Id "Maybe")
+                                  [App (Id "Maybe") [Id "Int"]]) UNDEFINED
+                              ] UNDEFINED (Id "Bool"))
+                              { lamRequires = [App (Id "Eq") [Id "a"]] }
+                            stageR = ElabLambda
+                              (mkSemanticId DeclarationIdentity Nothing
+                                SourceInteractive "==\0Maybe(a)" 0)
+                              "==\0Maybe(a)" [evidenceBinder, valueBinder] [evidence]
+                              (EEvidenceMember witness UNDEFINED)
+                              (Id "Bool") surface (rootOrigin SourceInteractive)
+                            declaration = EvidenceDecl
+                              (mkSemanticId InstanceIdentity Nothing
+                                SourceInteractive "Eq(Maybe(a))" 0)
+                              "Eq" Nothing [App (Id "Maybe") [Id "a"]]
+                              ["=="] [] CanonicalEvidence SourceInteractive
+                            env = addEvidenceDecl declaration initialEnvironment
+                            specialized = specializeElabLambdaTypes env
+                              "==\0Maybe(a)\0$Maybe(Int)" surface stageR
+                        elabLamEvidence specialized `shouldBe` []
+                        Prelude.map elabBinderName (elabLamBinders specialized)
+                          `shouldBe` ["x"]
+                        case elabLamBody specialized of
+                          EEvidenceMember instanceWitness _ -> do
+                            witnessTypeArgs instanceWitness
+                              `shouldBe` [App (Id "Maybe") [Id "Int"]]
+                            witnessKey instanceWitness `shouldBe` "==\0Maybe(a)"
+                          other -> expectationFailure $
+                            "Expected closed parameterized witness, got: " ++ show other
 
                     it "resolves evidence from scoped argument expression types" $ do
                         let digitKey = mkInstanceKey "==" ["Digit"] Nothing
@@ -2472,9 +3067,12 @@ main = do
                                       [("dictionary", CLMID "Dictionary"),
                                        ("item", CLMID "Int")]
                                       (CLMAPP
-                                        (CLMFieldAccess ("display", 0)
-                                          (CLMID "dictionary"))
-                                        [CLMID "item"])
+                                        (CLMTYPED
+                                          (CLMFieldAccess ("display", 0)
+                                            (CLMTYPED (CLMID "dictionary")
+                                              (CLMID "Dictionary")))
+                                          CLMEMPTY)
+                                        [CLMTYPED (CLMID "item") (CLMID "Int")])
                             Nothing -> expectationFailure "Expected Stage-R lambda"
 
             -- T1.4: countCLMIAP surfaces residual implicit-param dispatch.
@@ -2727,6 +3325,23 @@ main = do
                     case result of
                         Right _ -> pure ()
                         Left errs -> expectationFailure $ "Class method check should pass: " ++ show errs
+
+                it "uses the checked class method body for algebra evidence" $ do
+                    finalSt <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/conformance/programs/C36_ClassOwnedAlgebra.tl") st)
+                        initLogState
+                    let compilerEnv = currentEnvironment finalSt
+                        instanceKey = mkInstanceKey "==" ["C36Key"] Nothing
+                    case Map.lookup instanceKey (instanceLambdasR compilerEnv) of
+                        Nothing -> expectationFailure
+                            "Expected checked Stage-R class-owned Eq provider"
+                        Just stageLambda -> do
+                            show (elabLamBody stageLambda)
+                              `shouldSatisfy` isInfixOf "EProject (\"item\",0)"
+                            show (elabLamBody stageLambda)
+                              `shouldNotSatisfy` isInfixOf "EProject (\"item\",-1)"
 
                 it "abstract class instantiation warns" $ do
                     let cenv = currentEnvironment st
@@ -4153,6 +4768,34 @@ main = do
                                  CLMLIT (LInt 1), CLMLIT (LInt 3)]
                         `shouldBe` Just (CLMARRAY [CLMLIT (LInt 2), CLMLIT (LInt 3)])
                     Nothing -> expectationFailure "Array slice not found"
+
+        describe "CLM typed pattern application" $ do
+            it "matches a constructor through its checked type annotation" $ do
+                let tag = ConsTag "TypedConstructor" 0
+                    lambda = CLMLamCases [("value", CLMID "TypedConstructor")]
+                        [CLMCASE [CLMCheckTag tag (CLMID "value")]
+                            (CLMLIT (LInt 1))]
+                    argument = CLMTYPED (CLMCON tag [])
+                        (CLMID "TypedConstructor")
+                applyCLMLam lambda [argument] `shouldBe` CLMLIT (LInt 1)
+
+            it "matches a literal through its checked type annotation" $ do
+                let lambda = CLMLamCases [("value", CLMID "Int")]
+                        [CLMCASE [CLMCheckLit (LInt 7) (CLMID "value")]
+                            (CLMLIT (LInt 1))]
+                    argument = CLMTYPED (CLMLIT (LInt 7)) (CLMID "Int")
+                applyCLMLam lambda [argument] `shouldBe` CLMLIT (LInt 1)
+
+            it "matches an exact class constructor and its fields" $ do
+                let tag = ConsTag "Point" 8
+                    lambda = CLMLamCases [("value", CLMID "Point")]
+                        [CLMCASE
+                          [ CLMCheckTag tag (CLMID "value")
+                          , CLMCheckLit (LInt 7)
+                              (CLMFieldAccess ("x", 0) (CLMID "value"))
+                          ] (CLMLIT (LInt 1))]
+                    argument = CLMNEW "Point" [CLMLIT (LInt 7)]
+                applyCLMLam lambda [argument] `shouldBe` CLMLIT (LInt 1)
 
         -- ============================================================
         -- Phase 5: Polymorphic literals (fromInt/fromFloat)

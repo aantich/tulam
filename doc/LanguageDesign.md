@@ -262,6 +262,26 @@ type SomeMonoid = (a:Type) * Monoid(a);
 
 without inventing a separate module or object feature.
 
+### 4.6 Procedural derivation
+
+Derivation is an algebra-owned compile-time program that consumes checked
+semantic type structure and produces ordinary evidence. The compiler does not
+attach universal structural behavior to declarations merely because an
+operation is named `==`, `compare`, `show`, or `hash`.
+
+A derivation recipe traverses one canonical n-ary parameter/constructor/field
+telescope, may request field evidence through the compiler-handled
+`Derivation` effect, and may reject generation with a structured error. Closed
+requests resolve during derivation. Requests depending only on parameters of
+the instance head become inferred requirements; any escaping local type is an
+error. An explicit `requires` list is checked against these inferred
+obligations.
+
+The generated members are rechecked and enter the normal evidence/coherence
+pipeline. Compile-time reflection handles, derivation operations, and
+structural plan primitives cannot survive into executable core. See
+[ReflectionDesign.md](ReflectionDesign.md).
+
 ## 5. Laws
 
 ### 5.1 Meaning of `law`
@@ -334,6 +354,24 @@ Representation conversion changes storage interpretation. Transfer moves or
 recreates a value between target handles and may involve allocation, transport,
 serialization, or failure. It is modeled by a `bridge`, may carry effects, and
 is selected by target planning rather than hidden inside `as`.
+
+### 6.5 Semantic reflection versus layout
+
+`TypeRep(a)` witnesses a checked semantic type. Scope- and universe-indexed
+`TypeCode`, `TypeView`, `DataShape`, and `DataCode` support compile-time
+inspection and safe data-declaration transformation. They contain semantic
+identities, Pi types, effects, and flat telescopes, never target size,
+alignment, offsets, object headers, or instructions.
+
+Computed `DataCode` declarations materialize before ordinary static checking
+and therefore cannot establish a privileged route to a backend. Private and
+opaque declarations restrict exported semantic shape. Explicit runtime
+`RuntimeTypeRep(a)` exposes only closed semantic metadata and is not an escape
+hatch to compile-time codes.
+
+Each target separately freezes an internal `LayoutRep` from semantic identity
+and selected `repr` evidence. Portable reflection and derivation cannot inspect
+that provider artifact.
 
 ## 7. Evaluation and Laziness
 
@@ -456,8 +494,11 @@ Pi substitution.
 
 Algebras provide structural behavioral contracts and static evidence dispatch.
 Classes provide nominal identity and dynamic dispatch. `implements` constructs
-algebra evidence from compatible class methods, subject to ordinary coherence
-checking. Neither hierarchy replaces the other.
+algebra evidence from compatible explicit class methods and applicable
+structure defaults, subject to ordinary coherence checking. It never silently
+selects structural derivation. An explicit `instance Algebra(Class) = derive`
+requests structural behavior and is permitted only for a sealed leaf class.
+Neither hierarchy replaces the other.
 
 ### 9.4 Target mapping
 
@@ -520,7 +561,11 @@ Every backend consumes the same elaborated semantics. Before backend lowering:
 7. relevance and multiplicity are recorded;
 8. representation and transfer boundaries are explicit;
 9. target variants are checked against canonical declarations;
-10. no fabricated proof terms remain.
+10. no fabricated proof terms remain;
+11. every nominal declaration has one target-neutral semantic descriptor;
+12. computed data and derivation finish before Stage-R, leaving no compile-time
+    reflection or derivation operation in executable core; and
+13. target `LayoutRep` cannot alter semantic identity or derived behavior.
 
 Stage-R or its successor is the authoritative elaborated IR. A generic
 `ESurface` escape hatch is permitted only for nodes proven irrelevant to a

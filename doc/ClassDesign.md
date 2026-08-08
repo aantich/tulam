@@ -237,8 +237,21 @@ class User(name:String) implements Show(User), Eq(User) = {
 
 `implements` asks the compiler to construct ordinary evidence for each listed
 structure. It matches methods by stable structure member identity/signature,
-using explicit mapping where names are insufficient. Missing methods may use a
-checked derive/default implementation.
+using explicit mapping where names are insufficient. Structure defaults may
+complete an otherwise valid minimal definition, but a missing class-owned
+minimal method is an error. `implements` never silently selects structural
+derivation.
+
+Structural behavior uses an explicit instance and is limited to a sealed leaf:
+
+```tulam
+sealed class Point(x:Int, y:Int) = {};
+instance Eq(Point) = derive;
+```
+
+The restriction makes the reflected field shape a closed semantic contract.
+Open, abstract, and non-leaf classes require explicit behavior because a future
+subclass or override must not silently change an existing algebra instance.
 
 Class subtyping does not imply algebra evidence. Algebra inheritance does not
 create a nominal class subtype. A class can implement many algebras even though
@@ -369,6 +382,17 @@ platform reflection mechanism can access them.
 Class reflection is typed and policy-controlled. Stable metadata may expose
 class identity, parent, method/field descriptors, and attributes. Reflection
 does not bypass effects, visibility, downcast checks, or target availability.
+
+Compile-time `TypeView` carries class identity, modifier, public field
+telescope, and method signatures. Structural `DataCode` is not generally
+available for an open hierarchy; explicit structural derivation accepts only a
+sealed leaf. `RuntimeTypeRep(a)` exposes closed semantic type identity only and
+does not grant access to fields or methods.
+
+Target object offsets, headers, vtables, alignment, and calling conventions are
+provider `LayoutRep` facts, not class reflection. A platform reflection API may
+be exposed through an explicit target-qualified effectful library, but it does
+not redefine the portable contract.
 
 Ahead-of-time targets can require explicit reflection roots. Content/artifact
 identity includes exported reflection shape.

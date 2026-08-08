@@ -64,14 +64,13 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
   environment-free provider boundary into LIR, LLVM emission, and the
   compiler-shipped toolchain; every production pass is registered and invoked
   through the pass registry.
-- Native primitive value/return representations and reachable operation
-  associations are declared in `lib/Backend/LLVM/Native.tl`. The native artifact
-  adapter validates those algebra instances and extern declarations into an
-  immutable `TargetProviderPlan`; post-boundary lowering has no independent
-  Tulam-type-to-LLVM-type table. The provider retains only the closed LLVM
-  storage/instruction vocabulary and its concrete encoding. Freezing runs as
-  the registered, traced `provider.freeze` pass after shared optimization and
-  before native LIR lowering.
+- Native primitive value/return representations and operation associations are
+  declared in `lib/Backend/LLVM/Native.tl`. The native artifact adapter validates
+  the complete selected algebra/extern schema, then restricts the immutable
+  `TargetProviderPlan` to operations reachable from the verified optimized
+  artifact. Post-boundary lowering has no independent Tulam-type-to-LLVM-type
+  table or semantic provider lookup. Freezing runs as the registered, traced
+  `provider.freeze` pass before native LIR lowering.
 - Native `Ref(a)` and `MutArray(a)` layouts now lift the frozen representation
   of `a` automatically. Compact Float32/Bool storage and pointer-valued ADT
   arrays pass independent Tulam programs; no element type-name switch exists in
@@ -85,6 +84,10 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - Instances are coherent typed evidence declarations. `requires`, named
   evidence, first-class dictionaries/closures, law validation, and repr
   selection all have explicit compiler representations and native tests.
+  Stage-R witnesses retain structured semantic type terms through
+  specialization; rendered specialization keys are never reparsed as nominal
+  types, and lexical evidence binders remain aligned with their requirement
+  telescopes.
 - Phase 5 effect rows, qualified operation identities, deep lexical handlers,
   resumptions, return/finally lifecycle clauses, default-provider precedence,
   mutation providers, and static target-provider lowering pass their completed
@@ -109,7 +112,29 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - LLVM 22.1.8, JIT protocol 1, Clang, LLD, runtime bitcode, compiler runtime,
   platform link interfaces, and private shared libraries form one validated,
   relocatable compiler toolchain. Released ORC and AOT execution require no
-  host LLVM installation, linker, Apple SDK, or developer tools.
+  host LLVM installation, linker, Apple SDK, or developer tools. The release
+  audit exercises the platform ABI symbols needed by full native programs, not
+  only a minimal scalar smoke test.
+- Interactive and batch file loading share one transactional module-graph
+  compiler. A rejected shell load restores the previous checked session, while
+  batch `check`, `build`, and `run` retain the same diagnostics and return a
+  nonzero process status.
+- Every registered nominal type now has a target-neutral semantic descriptor
+  with stable identity, visibility, universe, flat parameter/constructor/field
+  telescopes, GADT results, and class method metadata. Public interfaces remove
+  private descriptors and erase opaque representation shape.
+- Typed compile-time reflection uses `TypeRep`, scope/universe-indexed
+  `TypeCode`, `TypeView`, `DataShape`, and transformable `DataCode`. Computed
+  data declarations materialize before ordinary checking; compile-time handles
+  and structural plan operations are rejected if they reach RuntimeCore.
+- Algebra-owned derive recipes generate ordinary pattern-matching providers,
+  infer field evidence requirements, preserve parameterized specialization,
+  and reject missing/ambiguous/escaping evidence. Class `implements` uses
+  explicit class-owned methods; explicit structural class derive is restricted
+  to sealed leaves.
+- `RuntimeTypeRep(a)` provides explicit closed semantic runtime identity without
+  exposing provider layout. Generic runtime reflection specializes through the
+  canonical Stage-R/artifact pipeline.
 
 ### 2.2 Known semantic gaps
 
@@ -123,10 +148,6 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - Target-refined evidence and repr selection use the current canonical provider
   foundation, but profile-specific planning and fallback cannot be completed
   until the abstract target graph is implemented in Phase 9.
-- Lexical handlers across recursive calls remain the one catalogued Phase 7
-  effect/backend gap; they need handler-specialized recursive workers or
-  equivalent runtime frames. Phase 5's non-recursive normative effect gate is
-  complete.
 - Explicit `Lazy(a)`/`~expr` call-by-need is not implemented end to end.
 - Removed `execute` and call-site `on` forms are rejected. The parser still
   contains transitional target-switch machinery, while declaration placement,
@@ -139,6 +160,9 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
   toolchain selection. Mutable element storage itself is provider-derived.
   The remaining items are explicit migration work over the same frozen provider
   plan, not reasons to reintroduce provider access to `Environment` or Surface.
+- Immutable `Array(a)` literals and index/slice/update operations use the
+  provider-selected element width. Future bulk providers still need to extend
+  that representation-polymorphic relational schema.
 - Provider type/operation keys currently wrap checked canonical names and
   structural type keys. Phase 9 must propagate existing Stage-R `SemanticId`
   values through region planning and into provider plans directly.
@@ -146,13 +170,11 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
   artifact infrastructure remain designs rather than implemented language
   facilities. The lightweight project, dependency, and lockfile foundation is
   implemented in Phase 6.
-- Sixteen catalogued implementation gaps remain: two owned by Phase 7, three
-  by Phase 8, three by Phase 9, one by Phase 10, two by Phase 12, three by
-  Phase 13, and two by Phase 14. These rows are only the currently executable
-  gap inventory; they are not complete acceptance matrices for the future
-  phases. Phase 7 foundational work began before that matrix existed; reconcile
-  `plannedPhaseGates` before its next implementation slice and populate each
-  later phase before implementation begins.
+- Fourteen catalogued implementation gaps remain: three owned by Phase 8, three
+  by Phase 9, one by Phase 10, two by Phase 12, three by Phase 13, and two by
+  Phase 14. No catalogued Phase 7 gap remains. These rows are only the currently
+  executable gap inventory; each future phase must populate and approve its
+  complete `plannedPhaseGates` matrix before implementation begins.
 
 ### 2.3 Test status
 
@@ -163,18 +185,18 @@ diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 130 PASS, 16 expected XFAIL, 0 FAIL/XPASS across 146 rows | primary acceptance inventory: 107 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 7-14 |
+| `tests/run_conformance.sh` | 160 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 174 rows | primary acceptance inventory: 116 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 681/681 passing | includes source-level negative rejection, closed Stage-R, typed evidence/coherence, law/repr validation, effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, checked provider devirtualization, declarative type/operation plans, typed mutable storage, artifact-wide escape summaries, deterministic LLVM attributes, canonical REPL boundaries, backend boundaries, and diagnostics |
+| `stack test` | 711/711 passing | includes source-level negative rejection, semantic descriptors/reflection/derivation, closed Stage-R, structured evidence witnesses, law/repr validation, recursive effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
 | `tests/run_repl.sh` | 6/6 scenarios passing | persistent/project sessions, rollback, n-ary data, classes/evidence/repr/effects, complete registered native trace, optimization equivalence, AOT startup fallback, worker crash recovery, and SIGINT recovery |
 | `tests/run_release_bundle.sh` | passing | stages and relocates the compiler/toolchain, audits dependencies, and proves clean-environment ORC plus AOT execution without host LLVM tools or an SDK |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | all 26 focused Phase 0-6 Tulam programs pass; 148/148 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | all 38 focused Phase 0-7 Tulam programs pass; 212/212 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
 | `tests/run_awfy.sh` | passing | all nine native workloads verify. The canonical C++/native comparison now uses 1 warm-up plus the median of 5 process runs, with 1000 iterations for small workloads, 100 for Storage, and 3 for heavy workloads. The latest same-host native/C++ ratios are List 1.35x, Queens 1.15x, Permute 1.04x, Sieve 1.15x, Towers 1.64x, NBody 1.18x, Bounce 1.42x, Storage 0.11x, and Mandelbrot 0.98x; geometric mean is 0.94x, so native is about 6% faster overall. Absolute samples remain scheduler-sensitive. |
-| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; trees measured 3 ms and the other rows 1 ms after startup subtraction; static-handler/direct ratio is 1.00x in this coarse sample |
+| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; the latest coarse sample measured 1 ms for eight workloads and 45 ms for the static handled-effect case, a 45.00x direct ratio that now requires generic effect-allocation optimization |
 
 The executable suite contract is recorded in `tests/manifest.json`. The
 surface-language gate is non-fail-fast and records every observation in
@@ -568,8 +590,9 @@ refinement composes with this rule when Phase 9 introduces target plans.
 ## 10. Phase 5: Effects and Deep Handlers
 
 **Status: complete (2026-08-07).** The target-neutral effect contract and the
-declared Phase 5 LLVM gate pass. Recursive lexical handlers remain an explicit
-Phase 7 backend interaction rather than unfinished Phase 5 semantics.
+declared Phase 5 LLVM gate pass. Phase 7B subsequently completed recursive
+lexical-handler lowering through artifact-local CPS workers without changing
+the Phase 5 surface contract.
 
 ### Goals
 
@@ -672,9 +695,9 @@ value source gate pass on the LLVM native reference path.
 ## 12. Phase 7: Compiled REPL, Runtime and Backend Semantic Parity
 
 **Status: in progress (2026-08-07).** Phase 7A, the canonical compiled REPL and
-self-contained native toolchain, is complete. Remaining Phase 7 work concerns
-runtime/backend semantic parity, ownership, cleanup, closures, recursive
-handlers, source traces, and optimization safety.
+self-contained native toolchain, and Phase 7B, native semantic parity, are
+complete. Remaining Phase 7 work is Phase 7C ownership, lifetime correctness,
+cleanup, and optimization safety.
 
 ### Goals
 
@@ -696,6 +719,20 @@ handlers, source traces, and optimization safety.
    initialization uses width-specialized contiguous fills.
 5. Native/C++ AWFY comparison uses amplified workloads, warm-up, repeated
    process samples, and medians. The current native/C++ geometric mean is 0.94x.
+6. Representation-polymorphic immutable arrays and nullary structural equality
+   have independent native acceptance programs over provider-selected storage.
+7. Typed semantic reflection, computed `DataCode`, procedural derivation,
+   inferred evidence requirements, explicit runtime reflection, and the
+   class-owned/structural distinction have complete positive and negative
+   Phase 7 source coverage.
+8. The compiler handles direct `Derivation` evidence requests and explicit
+   recipe rejection before checking generated providers. Reflection and
+   derivation failures use registered `TLC-REFLECT-*` and `TLC-DERIVE-*` codes.
+9. Structured evidence witness terms preserve parameterized specializations;
+   complete provider schemas validate before reachability pruning; direct target
+   externs lower without residual evidence dispatch.
+10. The native closure word ABI restores typed scalar arguments and materializes
+    `Unit` as zero when a direct LLVM `void` result crosses a closure boundary.
 
 ### Phase 7A: Canonical Compiled REPL (complete)
 
@@ -736,21 +773,29 @@ The full architecture, failure semantics, and packaging contract is in
 
 ### Remaining Phase 7 work
 
-1. Populate `plannedPhaseGates` with independent Tulam programs for every Phase
-   7 runtime contract before implementing the corresponding slice.
-2. Close the two current Phase 7 XFAILs: complete vector-literal elaboration and
-   native parity, and preserve lexical deep handlers across recursive calls.
-3. Complete general capturing closures and verify the stable closure calling
-   convention across every RuntimeCore expression form and representation.
-4. Complete class construction, field access, dynamic calls, super calls, and
-   target-independent fallback dispatch in LLVM.
-5. Extend the frozen native provider contract with declarative ownership and
-   aggregate-layout facts before inserting any drop/reuse operation.
-6. Implement verified Perceus ownership, RC/drop/reuse, borrow inference, and
+#### Phase 7B: Native semantic parity (complete)
+
+The Phase 7 planned gate covers literals, closures, recursive lexical handlers,
+classes, provider reachability, representation-polymorphic arrays, nullary
+derivation, typed reflection/derivation, runtime reflection, and explicit class
+derivation mode. All 38 focused Phase 0-7 programs pass 212 native assertions,
+and the exhaustive catalog has no Phase 7 XFAIL. Generated origin chains,
+target-aware provider pruning, direct extern lowering, and the uniform closure
+transport ABI are exercised in compiler and Tulam tests. This establishes the
+complete non-ownership executable core against which Phase 7C inserts lifetime
+operations.
+
+#### Phase 7C: Ownership and lifetime correctness
+
+1. Extend the frozen native provider contract with declarative ownership,
+   aggregate-layout, finalization, and foreign-lifetime facts before inserting
+   any drop/reuse operation.
+2. Implement verified Perceus ownership, RC/drop/reuse, borrow inference, and
    mutable-container write barriers in provider-owned IR after RuntimeCore.
-7. Define foreign ownership, pinning, finalization, and callback lifetimes.
-8. Preserve stack traces and source maps through specialization.
-9. Keep NaN boxing, switch dispatch, unboxing, inlining, and allocation
+3. Define foreign ownership, pinning, finalization, and callback lifetimes.
+4. Add long-running allocation, aliasing, closure capture, mutation, FFI, soak,
+   sanitizer, and optimization-equivalence gates.
+5. Keep NaN boxing, switch dispatch, unboxing, inlining, and allocation
    optimization behind differential and fuzz tests.
 
 The current Towers profile makes the ownership dependency concrete: Tulam
@@ -1063,25 +1108,23 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 21. Immediate Next Work
 
-Phases 0 through 6 are complete. The highest-value sequence is now:
+Phases 0 through 6 and Phase 7A/7B are complete. The highest-value sequence is
+now:
 
-1. reconcile the Phase 7 executable acceptance matrix in
-   `tests/conformance/catalog.json`, including ownership aliasing, closures,
-   dynamic class dispatch, recursive handlers, long-running allocation, and
-   sanitizer cases; the separate compiled-REPL and release gates are complete;
-2. close vector-literal parity and add handler-specialized recursive workers or
-   equivalent runtime effect frames for `lexical-effect-recursion`;
-3. stabilize the closure ABI and complete portable class-method/super dispatch;
-4. extend the declarative provider plan with ownership/layout facts, then
+1. begin Phase 7C by registering ownership-aliasing, long-allocation,
+   finalization, and sanitizer gates, then extend the declarative provider plan
+   with ownership/layout facts and
    implement verified Perceus drop/reuse, borrow inference, mutable write
    barriers, foreign lifetimes, and soak/sanitizer gates;
-5. preserve source traces through specialization and strengthen target-aware
-   reachability so provider-introduced externs can be pruned safely;
-6. continue measured native optimization, prioritizing the Phase 7 ownership
+2. reduce static handled-effect allocation/CPS overhead generically while
+   retaining the recursive lexical-handler and optimization-equivalence gates;
+3. continue measured native optimization, prioritizing the Phase 7C ownership
    and constructor-reuse foundation behind Towers; retain correctness and
    `--fp-contract=off` as the baseline;
-7. complete the Phase 7 LLVM semantic gate before starting explicit laziness in
-   Phase 8 or the abstract target graph in Phase 9.
+4. complete Phase 7C before starting explicit laziness in Phase 8 or the
+   abstract target graph in Phase 9;
+5. before each later phase, approve its complete planned positive/negative
+   Tulam matrix and preserve the canonical RuntimeCore/provider boundary.
 
 The complete surface-language conformance catalog is the main acceptance gate
 for each later phase. The Phase 0 manifest, Phase 1 invariant checker, focused

@@ -391,7 +391,34 @@ type Color = Red + Green + Blue deriving Eq, Show;
 Each listed algebra must supply a valid `derive` definition. Derivation creates
 ordinary checked instances and does not bypass laws or coherence.
 
-### 5.8 Construction
+### 5.8 Computed data declarations
+
+A data body may be a compile-time expression returning a typed `DataCode`:
+
+```tulam
+type Source(a:Type) = None + Some * item:a;
+
+function schema(code:DataCode(Unit, Z)) : DataCode(Unit, Z) =
+    renameConstructor(
+        renameConstructor(renameDataType(code, "Generated"),
+            "None", "Absent"),
+        "Some", "Present");
+
+type Generated(a:Type) = schema(dataCode(reflect(Source(a))));
+```
+
+The body begins with an ordinary lowercase function application and must
+evaluate at compile time to `DataCode`. The result must have the declared type
+name, parameter count, valid scope indices, and universe level. The computation
+is pure and target-neutral: it cannot perform effects, inspect target layout,
+call foreign code, use runtime reflection, or rely on unrestricted recursion.
+
+After evaluation, the generated declaration is checked exactly like a written
+data declaration, including constructor validity, positivity, coverage,
+interfaces, deriving, and target compilation. Compile-time reflection values
+cannot escape into executable code.
+
+### 5.9 Construction
 
 Constructors use positional application or named fields:
 
@@ -404,7 +431,7 @@ Point { x = 1.0, y = 2.0 }
 Named construction checks every required field exactly once and is insensitive
 to source field order. A missing, duplicate, or unknown field is a static error.
 
-### 5.9 Tuple and record values
+### 5.10 Tuple and record values
 
 ```tulam
 {1, True}
@@ -416,7 +443,7 @@ structural record values. Both are canonical n-ary telescopes and use flat
 runtime layout. Field names affect projection and structural compatibility, not
 whether a value is represented as a tuple.
 
-### 5.10 Record update and projection
+### 5.11 Record update and projection
 
 ```tulam
 point.x
@@ -714,12 +741,43 @@ An algebra can define checked derivation logic:
 algebra Show(a:Type) = {
     function show(x:a) : String;
     derive {
-        function show(x:a) = ...
+        function show(x:a) : String = structuralShow(reflect(x), x)
     }
 };
 ```
 
-Reflection used by derivation is compile-time and type checked.
+Derivation is procedural, algebra-owned, and opt-in. A request such as
+`instance Show(Box(a)) = derive` executes the algebra's checked recipe over the
+target declaration's semantic data shape and produces ordinary instance
+members. The generated members pass through normal type checking, evidence
+resolution, coherence, laws, specialization, and target compilation.
+
+The `Derivation` compile-time effect supplies `requireEvidence` and
+`rejectDerivation`. Structural recipe operations traverse the declaration's
+flat constructor telescopes and request the field evidence they use. Closed
+requirements must resolve immediately. Requirements mentioning only parameters
+of the instance head are inferred and become implicit evidence requirements of
+the generated provider. An explicit `requires` clause on a derived instance is
+a checked contract and must entail all inferred requirements.
+
+A recipe may make an additional compile-time request explicitly:
+
+```tulam
+derive {
+    function checkedShow(x:a) : String =
+        let available = requireEvidence(Show(String)) in
+        structuralShow(reflect(x), x)
+}
+```
+
+The returned evidence handle belongs to recipe execution; it is not emitted as
+runtime data. `rejectDerivation(error)` aborts the request with the supplied
+structured `DeriveError`. Missing or ambiguous closed evidence, an escaping
+evidence goal, and an explicit rejection are static errors.
+
+Compile-time reflection, derivation effects, and structural plan operations
+must disappear before executable `RuntimeCore`. They cannot be called as
+runtime introspection APIs.
 
 ## 10. Laws
 
@@ -867,6 +925,85 @@ can overflow or underflow even when the direct quotient is finite. The
 replacement or approximation. A future relaxed numerical policy would require
 a separate language decision.
 
+### 11.7 Typed semantic reflection
+
+The `Reflection` module defines target-neutral, compile-time reflection:
+
+```tulam
+primitive TypeRep(a:Type);
+primitive TypeCode(context:Type, level:Nat);
+primitive TypeView(context:Type, level:Nat);
+primitive DataShape(context:Type, level:Nat);
+
+function reflect(item:a) : TypeRep(a) = intrinsic;
+function typeCode(rep:TypeRep(a)) : TypeCode(Unit, Z) = intrinsic;
+function typeView(rep:TypeRep(a)) : TypeView(Unit, Z) = intrinsic;
+function dataShape(rep:TypeRep(a)) : DataShape(Unit, Z) = intrinsic;
+```
+
+`TypeRep(a)` is an unforgeable witness for the checked semantic type `a`.
+`TypeCode` represents universes, nominal applications, Pi types, n-ary
+telescopes, effects, and rows while preserving binder scope and universe level.
+The `context` index prevents a code containing a local type binder from
+escaping its scope. Compiler implementations use binder identity, not source
+names, to validate substitution.
+
+`TypeView` classifies a semantic declaration. `DataShape` exposes a transparent
+data declaration's parameter and constructor telescopes. Private declarations
+are unavailable outside their module, and an opaque declaration exports only
+nominal identity. Reflection never exposes size, alignment, offsets, object
+headers, calling convention, or target instructions.
+
+In ordinary expressions, `reflect(value)` infers the represented type from the
+checked value. Within a computed data declaration, `reflect(TypeExpression)`
+reflects the checked type term without constructing a runtime value. All four
+types in this subsection are compile-time-only.
+
+### 11.8 Data codes and transformations
+
+```tulam
+primitive DataCode(context:Type, level:Nat);
+
+function dataCode(rep:TypeRep(a)) : DataCode(Unit, Z) = intrinsic;
+function renameDataType(code:DataCode(c,l), name:String) : DataCode(c,l) = intrinsic;
+function renameConstructor(code:DataCode(c,l), oldName:String, newName:String)
+    : DataCode(c,l) = intrinsic;
+function dropConstructor(code:DataCode(c,l), name:String)
+    : DataCode(c,l) = intrinsic;
+function addNullaryConstructor(code:DataCode(c,l), name:String)
+    : DataCode(c,l) = intrinsic;
+function replaceFieldType(code:DataCode(c,l), constructorName:String,
+                          fieldName:String, replacement:TypeCode(c,l))
+    : DataCode(c,l) = intrinsic;
+```
+
+`DataCode` is the transformable semantic description used by computed data
+declarations. It preserves one flat telescope for parameters and one flat
+telescope for each constructor's fields. It carries no methods, visibility
+authority, or target layout. Each transformation preserves its context and
+universe indices. Unknown or duplicate names, invalid constructors or fields,
+scope escape, and a final declaration-name or parameter mismatch are static
+errors.
+
+### 11.9 Runtime semantic reflection
+
+Runtime reflection is explicit and distinct from compile-time reflection:
+
+```tulam
+primitive RuntimeTypeRep(a:Type);
+function runtimeTypeRep(item:a) : RuntimeTypeRep(a) = intrinsic;
+function runtimeTypeName(rep:RuntimeTypeRep(a)) : String = intrinsic;
+```
+
+`RuntimeTypeRep(a)` is an ordinary typed runtime value. Its identity is the
+canonical semantic type, including closed type arguments. A generic function
+using runtime reflection must be specialized to a closed type before an
+artifact can execute it. The reflected item is evaluated according to ordinary
+strict semantics.
+
+The runtime API exposes semantic identity only. It does not expose compile-time
+`DataCode`, hidden constructors, private fields, or provider `LayoutRep`.
+
 ## 12. Classes and Objects
 
 ### 12.1 Class declaration
@@ -923,11 +1060,27 @@ children.
 ### 12.5 Algebra implementation
 
 ```tulam
-class User(name:String) implements Show(User), Eq(User) = { ... };
+class User(name:String) implements Show(User), Eq(User) = {
+    function show(self:User) : String = self.name;
+    function (==)(self:User, other:User) : Bool = self.name == other.name
+};
 ```
 
-`implements` constructs ordinary algebra evidence from matching methods or the
-algebra's derive block. Class and algebra hierarchies remain distinct.
+`implements` constructs ordinary algebra evidence from matching explicit class
+methods and applicable structure defaults. It represents class-owned behavior
+and never silently selects an algebra's structural derive recipe. Missing
+minimal methods are a static error.
+
+Structural class behavior is requested separately:
+
+```tulam
+sealed class Point(x:Int, y:Int) = {};
+instance Eq(Point) = derive;
+```
+
+Structural derivation is valid only for a sealed leaf class whose semantic
+field shape is closed. Open, abstract, and non-leaf class hierarchies require
+explicit behavior. Class and algebra hierarchies remain distinct in both forms.
 
 ### 12.6 Subtyping and casts
 
@@ -1377,10 +1530,12 @@ placement_clause   = "on", policy_expr ;
 structure_ref      = upper_name, [ type_arguments ] ;
 
 type_decl          = "type", upper_name, [ binders ],
-                     [ "=", type_body ], [ deriving_clause ] ;
+                     [ "=", (type_body | computed_data_expr) ],
+                     [ deriving_clause ] ;
 type_body          = constructor, { "+", constructor }
                    | field, { "*", field }
                    | exists_type ;
+computed_data_expr = lower_name, arguments ;
 constructor        = upper_name, { "*", field }, [ ":", type_expr ] ;
 field              = [ "~" ], lower_name, ":", type_expr
                    | "..", upper_name ;
@@ -1604,6 +1759,7 @@ this grammar. The formatter and all new source emit only canonical forms.
 | Structural record | `{name = "Ada", age = 36}` |
 | Sum type | `type T = A + B * value:Int;` |
 | Product type | `type P = x:Int * y:Int;` |
+| Computed data | `type T = schema(dataCode(reflect(Source)));` |
 | Named construction | `P { x = 1, y = 2 }` |
 | Record update | `p { x = 3 }` |
 | Projection | `p.x`, `triple.0` |
@@ -1624,6 +1780,9 @@ this grammar. The formatter and all new source emit only canonical forms.
 | Instance | `instance A(T) = { ... };` |
 | Named instance | `instance Format(Date) as iso8601 = { ... };` |
 | Law | `law name(args) = lhs === rhs;` |
+| Derive instance | `instance Eq(T) = derive;` |
+| Typed reflection | `typeCode(reflect(T))` |
+| Runtime reflection | `runtimeTypeName(runtimeTypeRep(value))` |
 | Primitive | `primitive Int;` |
 | Repr | `repr A as R where { ... };` |
 | Repr cast | `value as R` |

@@ -166,8 +166,8 @@ generic functions, selection, and the programmer-visible coherence rules.
 ### 21. [Laws and deriving](21-laws-and-deriving.md)
 
 Writing laws, attaching laws to structures, deriving instances, generated
-operations, proof obligations, and the difference between a declared law and
-a runtime test.
+operations, typed semantic reflection, computed data codes, inferred evidence,
+proof obligations, and the difference between a declared law and a runtime test.
 
 ### 22. [The standard library's abstraction vocabulary](22-standard-library.md)
 
@@ -321,13 +321,13 @@ home in the guide.
 | 2. Modules | Chapters 6 and 35 |
 | 3. Lexical structure | Chapters 6 and 7; Appendix A |
 | 4. Types | Chapters 11 and 13–18; Chapter 23 |
-| 5. Data type declarations | Chapters 10, 11, and 17 |
+| 5. Data type declarations | Chapters 10, 11, 17, and 21 |
 | 6. Existential types | Chapter 17 |
 | 7. Function declarations and expressions | Chapters 8, 12, 20, and 32 |
 | 8. Let, conditional, match, and annotation forms | Chapters 9, 10, and 12 |
 | 9. Structures, algebras, morphisms, and instances | Chapters 19 and 20 |
 | 10. Laws | Chapter 21 |
-| 11. Primitives, intrinsics, and representations | Chapter 31 |
+| 11. Primitives, intrinsics, representations, and reflection | Chapters 21 and 31 |
 | 12. Classes | Chapters 29 and 30 |
 | 13. Effects and handlers | Chapters 23 and 25 |
 | 14. Action blocks | Chapter 24 |

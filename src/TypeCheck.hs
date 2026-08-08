@@ -3071,6 +3071,9 @@ inferApp functionTy arguments = go RowEmpty functionTy arguments
       | expectsPolymorphicValue expectedTy =
           check argument expectedTy `tcBind` \_ ->
             tcPure (RowEmpty, expectedTy, argument)
+    inferArgument argument@(Lit (LVec _)) expectedTy =
+      check argument expectedTy `tcBind` \_ ->
+        tcPure (RowEmpty, expectedTy, argument)
     inferArgument argument expectedTy =
       tcTry (infer argument) `tcBind` \inferred ->
         case inferred of
@@ -3242,8 +3245,53 @@ typeHeadName (Typed e _) = typeHeadName e
 typeHeadName (LevelConstrained _ e) = typeHeadName e
 typeHeadName _ = Nothing
 
+vectorLiteralExpectation :: Expr -> Maybe (Int, Expr)
+vectorLiteralExpectation expression = case expression of
+  App (Id vectorName) [laneType] ->
+    fmap (\arity -> (arity, laneType)) (vectorArity vectorName)
+  Typed value _ -> vectorLiteralExpectation value
+  LevelConstrained _ value -> vectorLiteralExpectation value
+  _ -> Nothing
+  where
+    vectorArity "Vec2" = Just 2
+    vectorArity "Vec4" = Just 4
+    vectorArity "Vec8" = Just 8
+    vectorArity "Vec16" = Just 16
+    vectorArity _ = Nothing
+
+checkVectorLiteral :: [Expr] -> Expr -> TC ()
+checkVectorLiteral values expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    case vectorLiteralExpectation expectedTy' of
+      Just (expectedArity, laneType)
+        | Prelude.length values /= expectedArity ->
+            tcWarnOrFail (ArityMismatch expectedArity (Prelude.length values))
+        | otherwise -> tcMapM_ (`check` laneType) values
+      Nothing -> tcWarnOrFail (OtherError
+        ("vector literal requires an expected Vec2, Vec4, Vec8, or Vec16 type; got "
+          ++ showTy expectedTy'))
+
+checkVectorLiteralElab :: [Expr] -> Expr -> TC [Expr]
+checkVectorLiteralElab values expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    case vectorLiteralExpectation expectedTy' of
+      Just (expectedArity, laneType)
+        | Prelude.length values /= expectedArity ->
+            tcWarnOrFail (ArityMismatch expectedArity (Prelude.length values))
+              `tcBind` \_ -> tcPure values
+        | otherwise -> tcMapM (`checkElab` laneType) values
+      Nothing -> tcWarnOrFail (OtherError
+        ("vector literal requires an expected Vec2, Vec4, Vec8, or Vec16 type; got "
+          ++ showTy expectedTy')) `tcBind` \_ -> tcPure values
+
 -- | Check that an expression has the expected type
 check :: Expr -> Expr -> TC ()
+
+-- Vector literals are bidirectional introductions. Their fixed arity and lane
+-- type come from the expected VecN(a) type; no context-free vector default is
+-- invented here.
+check (Lit (LVec values)) expectedTy =
+  checkVectorLiteral values expectedTy `tcBind` \_ -> tcPure ()
 
 -- Inline `match scrutinee | ...` is represented as an anonymous pattern-lambda
 -- application. Push the enclosing expected type through that representation so
@@ -3303,6 +3351,8 @@ check (ExpandedCase checks bodyExpr _si) expectedTy =
 -- Refl is an introduction form and must be checked from its expected indices.
 -- Inferring it first invents fresh indices, which discards the concrete terms
 -- needed for conversion (including transparent unfolding and beta reduction).
+check Intrinsic _ = tcPure ()
+
 check expr expectedTy
   | isReflIntroduction expr
   , Just (_valueTy, lhs, rhs) <- propEqIndices expectedTy =
@@ -3756,6 +3806,12 @@ inferElab e = infer e `tcBind` \ty -> tcPure (e, ty)
 -- | Check an expression against an expected type and return the elaborated expression.
 checkElab :: Expr -> Expr -> TC Expr
 
+checkElab Intrinsic expectedTy = tcPure (Typed Intrinsic expectedTy)
+
+checkElab (Lit (LVec values)) expectedTy =
+  checkVectorLiteralElab values expectedTy `tcBind` \values' ->
+    tcPure (Typed (Lit (LVec values')) expectedTy)
+
 checkElab (App (Function lam) [scrutinee]) expectedTy
   | PatternMatches _ <- body lam =
       checkMatchApplicationElab lam scrutinee expectedTy
@@ -4023,6 +4079,9 @@ inferAppElab f' fTy args =
       | expectsPolymorphicValue expectedTy =
           checkElab argument expectedTy `tcBind` \accepted ->
             tcPure (accepted, RowEmpty)
+    elaborateArgument argument@(Lit (LVec _)) expectedTy =
+      checkElab argument expectedTy `tcBind` \accepted ->
+        tcPure (accepted, RowEmpty)
     elaborateArgument argument expectedTy =
       inferElab argument `tcBind` \(argument', argumentTy) ->
         let (argumentRow, argumentValueTy) = splitComputationType argumentTy
@@ -4112,17 +4171,34 @@ callKindForHead cenv mWitness fname exprArgs fTy =
     Nothing ->
       case lookupLambda fname cenv of
         Just lam ->
-          case body lam of
-            Intrinsic -> IntrinsicCall fname
-            _ ->
-              case params lam of
+          if isCompilerIntrinsicLambda lam
+          then IntrinsicCall fname
+          else case obligationFromStructureMethod cenv fname exprArgs of
+              -- Structure ownership is authoritative. Method wrappers may
+              -- expose an implicit type binder rather than an evidence binder,
+              -- or lose that binder after checked elaboration.
+              Just obligation -> SemanticCall obligation
+              Nothing -> case params lam of
                 (Var _ (Implicit implTy) _ : _) ->
-                  case obligationFromImplicitType fname OriginCallSite exprArgs implTy of
-                    Just obl -> SemanticCall obl
-                    Nothing -> maybe DirectCall SemanticCall
-                      (obligationFromStructureMethod cenv fname exprArgs)
+                  maybe DirectCall SemanticCall
+                    (obligationFromImplicitType fname OriginCallSite exprArgs implTy)
                 _ -> DirectCall
         Nothing -> DirectCall
+
+-- Standalone intrinsic declarations are stored as ordinary implicit wrappers
+-- so calls participate in inference. Classification must inspect the wrapped
+-- provider marker as well as a bare intrinsic body; otherwise one intrinsic
+-- may inline opportunistically while another leaks as a direct runtime call.
+isCompilerIntrinsicLambda :: Lambda -> Bool
+isCompilerIntrinsicLambda lambda = body lambda == Intrinsic || wrapped (body lambda)
+  where
+    wrapped expression = case expression of
+      PatternMatches [CaseOf [] (Function implementation) _] ->
+        body implementation == Intrinsic
+      PatternMatches [ExpandedCase [] (Function implementation) _] ->
+        body implementation == Intrinsic
+      Typed inner _ -> wrapped inner
+      _ -> False
 
 -- Structure method wrappers retain the structure's implicit type binders, but
 -- their semantic owner is recorded by the Structure declaration. Recover that
@@ -4147,10 +4223,21 @@ obligationFromStructureMethod env methodName exprArgs =
 
 structureMethodOwners :: Environment -> Name -> [(Name, Lambda, Lambda)]
 structureMethodOwners env methodName =
-  [ (structureName, structureLambda, signature)
-  | (structureName, Structure structureLambda _) <- Map.toList (types env)
-  , signature <- structureMethodSignatures structureLambda methodName
+  [ owner
+  | owner@(structureName, _, _) <- candidates
+  , Prelude.all (isRootOf structureName) candidates
   ]
+  where
+    candidates =
+      [ (structureName, structureLambda, signature)
+      | (structureName, Structure structureLambda _) <- Map.toList (types env)
+      , signature <- structureMethodSignatures structureLambda methodName
+      ]
+    -- Extending a structure copies inherited members into the child
+    -- declaration. Their semantic owner remains the nearest common root that
+    -- introduced the member; unrelated same-name members stay ambiguous.
+    isRootOf rootName (candidateName, _, _) =
+      rootName `Prelude.elem` getAllParents candidateName env
 
 structureMethodSignatures :: Lambda -> Name -> [Lambda]
 structureMethodSignatures structureLambda methodName = case body structureLambda of
@@ -4603,10 +4690,18 @@ checkTopLevelElab classDecl@(ClassDecl classLam cinfo) =
                                 , params = zonkedParams
                                 , lamType = zonkedRetTy
                                 }
-                          in tcPure (compilerName, finalLam)
+                              instanceName = mkInstanceKey
+                                (lamName methodLam) [className] Nothing
+                              instanceLam = finalLam { lamName = lamName methodLam }
+                          in tcPure $
+                            if isStatic (lamName methodLam)
+                              then [(compilerName, finalLam)]
+                              else [ (compilerName, finalLam)
+                                   , (instanceName, instanceLam)
+                                   ]
                 _ -> tcFail (OtherError $ "class method '" ++ lamName methodLam
                     ++ "' did not elaborate to a function")
-    in tcMapM elaborateMethod methods
+    in tcMapM elaborateMethod methods `tcBind` (tcPure . Prelude.concat)
 
 -- For non-function top-level exprs, delegate to existing checkTopLevel
 checkTopLevelElab expr = checkTopLevel expr `tcBind` \_ -> tcPure []
@@ -4775,7 +4870,16 @@ ensureStageRRepresentations env = Prelude.foldl addMissing env candidates
         ++ Map.toList (instanceLambdasByRep ElabLambdaRep env)
     addMissing e item@(key, _)
         | Map.member key (topLambdasR e) || Map.member key (instanceLambdasR e) = e
-        | otherwise = case toStageRLambda e Map.empty item of
+        | otherwise =
+            -- Compiler-generated declarations (derive members, propagated
+            -- defaults, target helpers) do not necessarily occur as source
+            -- items in checkTopLevelElab. They still must receive the same
+            -- top-down type elaboration before Stage-R; otherwise field
+            -- projections retain recipe variables such as `a` and evidence
+            -- closure becomes name-based guesswork.
+            let elaboratedItem = case item of
+                  (name', lambda) -> (name', elaborateLambda e lambda)
+            in case toStageRLambda e Map.empty elaboratedItem of
             Just (n, rlam) -> storeElaboratedLambdaR n rlam e
             Nothing -> e
 
@@ -5310,7 +5414,8 @@ toStageRExpr env wmap expr = case expr of
     matches obligation witness =
       witnessStructure witness == oblClass obligation
         && witnessTag witness == oblTag obligation
-        && witnessTypeArgs witness == oblTypeArgs obligation
+        && Prelude.map semanticTypeKey (witnessTypeArgs witness)
+            == oblTypeArgs obligation
     toStageROverride retTy f overrides args =
       let headR = toStageRExpr env wmap f
           (argRs, argLayout) = toStageRArgs env wmap args
@@ -5322,7 +5427,7 @@ toStageRExpr env wmap expr = case expr of
           taggedWitnesses =
             [ InstanceWitness method
                 (witnessSemanticId method key typeNames)
-                key typeNames (Just tag)
+                key (Prelude.map Id typeNames) (Just tag)
             | Just method <- [methodName]
             , (Nothing, Id tag) <- overrides
             , key <- sortOn id (Map.keys (instanceLambdas env))
@@ -5422,7 +5527,13 @@ scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals 
       ECall _ _ kind f args _ ty ->
         let args' = scopeArgs locals (child path 1) args
             f' = go locals (child path 0) f
-            kind' = if isLexicalHead f' then DirectCall else kind
+            kind'
+              | isLexicalHead f' = DirectCall
+              | DirectCall <- kind
+              , Just methodName <- globalStageHead f'
+              , Just obligation <- obligationFromStructureMethod env methodName [] =
+                  SemanticCall obligation
+              | otherwise = kind
         in ECall (at path CallSiteIdentity "call") origin kind'
              f' args'
              (mkTelescopeLayout (Prelude.map elabArgBinder args')) ty
@@ -5504,6 +5615,10 @@ scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals 
     isLexicalHead (EVar _) = True
     isLexicalHead (EAnn inner _) = isLexicalHead inner
     isLexicalHead _ = False
+
+    globalStageHead (EGlobal ref) = Just (elabRefName ref)
+    globalStageHead (EAnn inner _) = globalStageHead inner
+    globalStageHead _ = Nothing
 
     scopedBinders locals path binders = Prelude.foldl add ([], locals) (zip [0..] binders)
       where
@@ -5644,12 +5759,12 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
             | oblMethod obligation `Prelude.elem`
                 evidenceMethods (matchedEvidence evidenceMatch) ->
                 let declaration = matchedEvidence evidenceMatch
-                    typeNames = evidenceKeyTypeNames evidenceMatch
+                    typeTerms = instantiateEvidenceTypeArgs evidenceMatch
                     providerTypes = evidenceProviderTypeNames evidenceMatch
                     methodName = oblMethod obligation
                     key = mkInstanceKey methodName providerTypes (oblTag obligation)
                 in EvidenceCall (InstanceWitness methodName
-                    (evidenceDeclId declaration) key typeNames (oblTag obligation))
+                    (evidenceDeclId declaration) key typeTerms (oblTag obligation))
             | otherwise -> EvidenceFailureCall (EvidenceFailure
                 EvidenceMethodMissing obligation requestedTypes
                 [evidenceHeadText (matchedEvidence evidenceMatch)])
@@ -5733,7 +5848,7 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
     callResultType locals callKind headExpr arguments = case callKind of
       EvidenceCall witness ->
         let methodName = witnessMethod witness
-            concreteTypes = Prelude.map Id (witnessTypeArgs witness)
+            concreteTypes = witnessTypeArgs witness
         in case structureMethodOwners env methodName of
             [(_, structureLambda, signature)] ->
               let typeVariables = Prelude.map name (params structureLambda)
@@ -5801,11 +5916,14 @@ toStageRLambda env wmap (n, lam) =
             LexicalEvidenceWitness methodName
               (witnessSemanticId methodName (elabBinderName evidenceBinder) typeArgs)
               (elabBinderName evidenceBinder) (elabBinderId evidenceBinder)
-              (oblClass obligation) typeArgs (oblTag obligation) memberIndex)
+              (oblClass obligation) evidenceTypes (oblTag obligation) memberIndex)
         | evidenceItem <- evidence
         , let evidenceBinder = elabEvidenceBinder evidenceItem
         , let obligation = elabEvidenceObligation evidenceItem
-        , let typeArgs = oblTypeArgs obligation
+        , let evidenceTypes = case requirementParts (elabEvidenceType evidenceItem) of
+                Just (_, _, types) -> types
+                Nothing -> []
+        , let typeArgs = Prelude.map semanticTypeKey evidenceTypes
         , (memberIndex, methodName) <- zip [0..] (elabEvidenceMembers evidenceItem)
         ]
       localRefs = Map.fromList
@@ -5825,7 +5943,7 @@ toStageRLambda env wmap (n, lam) =
           binderId = mkSemanticId BinderIdentity (Just declId) source evidenceName index
           binderInfo = EM.BinderInfo EM.Implicit EM.Runtime EM.Unrestricted EM.EvidenceRole
           binder = ElabBinder binderId evidenceName requirement binderInfo binderOrigin
-          typeNames = Prelude.map exprToEvidenceName typeArgs
+          typeNames = Prelude.map semanticTypeKey typeArgs
           obligation = StructureObligation
             { oblMethod = "<evidence>"
             , oblId = obligationSemanticId "<evidence>" structureName tag typeNames
@@ -5854,10 +5972,6 @@ toStageRLambda env wmap (n, lam) =
               ++ [name value | Value value _ <- members]
           _ -> []
         _ -> []
-
-    exprToEvidenceName (Id typeName) = typeName
-    exprToEvidenceName (App (Id typeName) _) = typeName
-    exprToEvidenceName expression = showExprBrief expression
 
 buildTCEnvFromEnvironment :: Environment -> TCEnv
 buildTCEnvFromEnvironment env = emptyTCEnv { envCompiler = Just env }
@@ -5921,7 +6035,7 @@ resolveConstraints = resolveLoop 100
                      in case resolveEvidence structName resolvedArgs mTag cenv of
                           EvidenceResolved evidenceMatch ->
                             let declaration = matchedEvidence evidenceMatch
-                                selectedTypes = evidenceKeyTypeNames evidenceMatch
+                                selectedTypes = instantiateEvidenceTypeArgs evidenceMatch
                                 providerTypes = evidenceProviderTypeNames evidenceMatch
                                 witnessFor fn =
                                   let key = mkInstanceKey fn providerTypes mTag

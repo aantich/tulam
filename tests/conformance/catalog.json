@@ -118,7 +118,6 @@
         {"id": "target-provider-lowering", "cases": ["target-provider-recursion", "mutable-target-providers", "typed-mutable-storage", "pointer-mutable-storage", "bool-mutable-storage"]}
       ],
       "deferredInteractions": [
-        {"id": "lexical-handler-recursion", "ownerPhases": [7], "status": "catalogued-known-gap", "cases": ["lexical-effect-recursion"], "reason": "LLVM needs handler-specialized recursive CPS workers or equivalent runtime frames so lexical handlers remain active across recursive calls."},
         {"id": "effects-laziness", "ownerPhases": [8], "status": "needs-focused-programs", "reason": "Phase 8 must define and test effect-indexed suspension without allowing pure Lazy values to capture effects."},
         {"id": "target-handler-equivalence", "ownerPhases": [9, 12], "status": "needs-focused-programs", "reason": "Target planning must compare portable and target-specific handlers, including recoverable target-failure finalization."},
         {"id": "effects-async-stm", "ownerPhases": [11, 13], "status": "needs-focused-programs", "reason": "The async, cancellation, and transaction libraries must test cancellation-driven finalization and their approved effect contracts."}
@@ -138,7 +137,71 @@
       ]
     }
   ],
-  "plannedPhaseGates": [],
+  "plannedPhaseGates": [
+    {
+      "phase": 7,
+      "title": "Compiled runtime and native semantic parity",
+      "minimumPositiveCases": 8,
+      "minimumNegativeCases": 3,
+      "positiveCases": [
+        "lexical-all-literals",
+        "functions-control",
+        "closed-elaboration",
+        "classes-complete-surface",
+        "target-provider-recursion",
+        "lexical-effect-recursion",
+        "phase7-literals-closures",
+        "phase7-recursive-handlers",
+        "phase7-class-dispatch",
+        "phase7-provider-reachability",
+        "phase7-immutable-arrays",
+        "immutable-array-specializations",
+        "phase7-nullary-equality",
+        "nullary-structural-equality",
+        "computed-data-code",
+        "data-code-composition",
+        "runtime-reflection",
+        "runtime-reflection-composition",
+        "class-owned-algebra",
+        "class-structural-derive",
+        "parameterized-data-code",
+        "phase7-computed-data-code",
+        "phase7-derivation-evidence",
+        "phase7-derivation-capability",
+        "derivation-capability-composition",
+        "phase7-runtime-reflection",
+        "phase7-parameterized-data-code"
+      ],
+      "negativeCases": [
+        "reject-abstract-construction",
+        "reject-missing-intrinsic-value-provider",
+        "reject-unknown-intrinsic-instance-value",
+        "reject-opaque-data-code",
+        "reject-data-code-name-mismatch",
+        "reject-removed-untyped-reflection",
+        "reject-implicit-class-derive",
+        "reject-open-class-structural-derive",
+        "reject-derivation-recipe",
+        "reject-derivation-missing-evidence"
+      ],
+      "coverageAreas": [
+        {"id": "literal-vector-parity", "cases": ["lexical-all-literals", "phase7-literals-closures"]},
+        {"id": "uniform-closure-abi", "cases": ["functions-control", "closed-elaboration", "phase7-literals-closures", "phase7-provider-reachability"]},
+        {"id": "recursive-lexical-handlers", "cases": ["lexical-effect-recursion", "phase7-recursive-handlers"]},
+        {"id": "portable-class-dispatch", "cases": ["classes-complete-surface", "phase7-class-dispatch", "reject-abstract-construction"]},
+        {"id": "provider-reachability-provenance", "cases": ["target-provider-recursion", "phase7-provider-reachability", "reject-missing-intrinsic-value-provider", "reject-unknown-intrinsic-instance-value"]},
+        {"id": "representation-polymorphic-immutable-arrays", "cases": ["phase7-immutable-arrays", "immutable-array-specializations"]},
+        {"id": "nullary-layout-aware-derivation", "cases": ["phase7-nullary-equality", "nullary-structural-equality"]},
+        {"id": "typed-procedural-derivation", "cases": ["computed-data-code", "data-code-composition", "parameterized-data-code", "phase7-computed-data-code", "phase7-derivation-evidence", "phase7-derivation-capability", "derivation-capability-composition", "phase7-parameterized-data-code", "reject-opaque-data-code", "reject-data-code-name-mismatch", "reject-removed-untyped-reflection", "reject-derivation-recipe", "reject-derivation-missing-evidence"]},
+        {"id": "semantic-runtime-reflection", "cases": ["runtime-reflection", "runtime-reflection-composition", "phase7-runtime-reflection"]},
+        {"id": "explicit-class-derivation-mode", "cases": ["class-owned-algebra", "class-structural-derive", "reject-implicit-class-derive", "reject-open-class-structural-derive"]}
+      ],
+      "deferredInteractions": [
+        {"id": "ownership-lifetimes", "ownerPhases": [7], "status": "owned-by-phase-7c", "cases": [], "reason": "Reference counting, constructor reuse, foreign lifetimes, sanitizers, and allocation soak tests are the separately gated Phase 7C slice."},
+        {"id": "closures-laziness-concurrency", "ownerPhases": [8, 13], "status": "deferred-to-owning-phases", "cases": ["explicit-laziness", "concurrency-lazy-sharing"], "reason": "Suspended and cross-thread closure ownership depends on the approved laziness and concurrency contracts."}
+      ]
+    }
+  ],
   "families": [
     {"id": "modules", "title": "Source files and modules", "reference": "Section 2", "minimumCases": 2},
     {"id": "lexical", "title": "Lexical structure and literals", "reference": "Section 3", "minimumCases": 2},
@@ -148,6 +211,8 @@
     {"id": "functions", "title": "Functions, values, and operators", "reference": "Section 7", "minimumCases": 2},
     {"id": "control", "title": "Bindings and control flow", "reference": "Section 8", "minimumCases": 2},
     {"id": "evidence", "title": "Structures, algebras, and morphisms", "reference": "Section 9", "minimumCases": 2},
+    {"id": "derivation", "title": "Procedural evidence derivation", "reference": "Section 9.6", "minimumCases": 2},
+    {"id": "reflection", "title": "Typed semantic reflection", "reference": "Sections 11.7-11.9", "minimumCases": 2},
     {"id": "laws", "title": "Laws and propositions", "reference": "Section 10", "minimumCases": 2},
     {"id": "primitives", "title": "Primitives, intrinsics, and repr", "reference": "Section 11", "minimumCases": 2},
     {"id": "classes", "title": "Classes and objects", "reference": "Section 12", "minimumCases": 2},
@@ -192,9 +257,9 @@
     {"id": "data.dependent-fields", "family": "data", "title": "Dependent field telescope", "reference": "5.5"},
     {"id": "data.gadt", "family": "data", "title": "GADT constructor results", "reference": "5.6"},
     {"id": "data.deriving", "family": "data", "title": "Deriving clause", "reference": "5.7"},
-    {"id": "data.construction", "family": "data", "title": "Positional and named construction", "reference": "5.8"},
-    {"id": "data.tuples-records", "family": "data", "title": "Tuple and structural record values", "reference": "5.9"},
-    {"id": "data.update-projection", "family": "data", "title": "Record update and projection", "reference": "5.10"},
+    {"id": "data.construction", "family": "data", "title": "Positional and named construction", "reference": "5.9"},
+    {"id": "data.tuples-records", "family": "data", "title": "Tuple and structural record values", "reference": "5.10"},
+    {"id": "data.update-projection", "family": "data", "title": "Record update and projection", "reference": "5.11"},
 
     {"id": "sigma.introduction", "family": "sigma", "title": "Expected-type existential introduction", "reference": "6.1"},
     {"id": "sigma.elimination", "family": "sigma", "title": "Scoped unpack elimination", "reference": "6.2"},
@@ -222,6 +287,15 @@
     {"id": "evidence.derive-block", "family": "evidence", "title": "Checked derive block", "reference": "9.6"},
     {"id": "evidence.first-class", "family": "evidence", "title": "First-class evidence values", "reference": "9 and LanguageDesign 4.5"},
     {"id": "evidence.coherence", "family": "evidence", "title": "Coherent unambiguous evidence", "reference": "9.5 and 19.1"},
+    {"id": "derivation.procedural", "family": "derivation", "title": "Algebra-owned procedural derivation", "reference": "9.6"},
+    {"id": "derivation.inferred-evidence", "family": "derivation", "title": "Inferred field evidence requirements", "reference": "9.6"},
+    {"id": "derivation.capability", "family": "derivation", "title": "Compiler-handled derivation capability", "reference": "9.6"},
+
+    {"id": "reflection.typed-rep", "family": "reflection", "title": "Typed semantic TypeRep", "reference": "11.7"},
+    {"id": "reflection.scoped-code", "family": "reflection", "title": "Scope- and universe-indexed TypeCode", "reference": "11.7"},
+    {"id": "reflection.data-code", "family": "reflection", "title": "Transparent DataCode transformations", "reference": "11.8"},
+    {"id": "reflection.computed-data", "family": "reflection", "title": "Computed data declarations", "reference": "11.8"},
+    {"id": "reflection.runtime-rep", "family": "reflection", "title": "Explicit semantic runtime reflection", "reference": "11.9"},
 
     {"id": "laws.syntax", "family": "laws", "title": "Equality and implication law syntax", "reference": "10.1"},
     {"id": "laws.semantics", "family": "laws", "title": "Typed proposition and status", "reference": "10.2"},
@@ -240,6 +314,7 @@
     {"id": "classes.inheritance", "family": "classes", "title": "Inheritance, override, final, static, and super", "reference": "12.3"},
     {"id": "classes.abstract-sealed", "family": "classes", "title": "Abstract and sealed classes", "reference": "12.4"},
     {"id": "classes.implements", "family": "classes", "title": "Algebra implementation", "reference": "12.5"},
+    {"id": "classes.explicit-derivation", "family": "classes", "title": "Explicit class-owned versus structural evidence", "reference": "12.5"},
     {"id": "classes.subtyping-casts", "family": "classes", "title": "Subtyping, upcasts, and checked downcasts", "reference": "12.6"},
 
     {"id": "effects.declaration", "family": "effects", "title": "Effect declarations", "reference": "13.1"},
@@ -445,10 +520,10 @@
       "file": "tests/conformance/programs/C01_LexicalLiterals.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
-      "targets": ["frontend"],
-      "features": ["lexical.comments", "lexical.identifiers", "lexical.keywords", "lexical.separators", "lexical.literals", "data.tuples-records", "types.records"],
-      "knownGap": {"phase": 7, "issue": "Complete literal elaboration and runtime parity", "observedStage": "type", "observedPattern": "Cannot infer type: LVec"}
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
+      "features": ["lexical.comments", "lexical.identifiers", "lexical.keywords", "lexical.separators", "lexical.literals", "data.tuples-records", "types.records"]
     },
     {
       "id": "data-records-gadts",
@@ -1660,15 +1735,100 @@
       "features": ["functions.value", "evidence.algebra-trait", "evidence.instances", "primitives.intrinsic", "primitives.intrinsic-value", "static.strict"]
     },
     {
-      "id": "lexical-effect-recursion",
-      "file": "tests/conformance/future/F37_LexicalEffectRecursion.tl",
+      "id": "phase7-literals-closures",
+      "focusedPhase": 7,
+      "file": "tests/programs/P60_Phase7_LiteralsClosures.tl",
       "entry": "run_all",
       "expectation": "execute",
-      "baseline": "xfail",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
+      "features": ["lexical.literals", "functions.lambda", "functions.application", "data.tuples-records", "primitives.intrinsic", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7-recursive-handlers",
+      "focusedPhase": 7,
+      "file": "tests/programs/P61_Phase7_RecursiveHandlers.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "effects.declaration", "effects.handlers", "effects.resumption", "effects.recursion", "effects.return", "effects.finalization", "actions.expression"]
+    },
+    {
+      "id": "phase7-class-dispatch",
+      "focusedPhase": 7,
+      "file": "tests/programs/P62_Phase7_ClassDispatch.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
+      "features": ["classes.declaration", "classes.objects", "classes.inheritance", "classes.subtyping-casts", "functions.lambda", "functions.application", "static.strict"]
+    },
+    {
+      "id": "phase7-provider-reachability",
+      "focusedPhase": 7,
+      "file": "tests/programs/P63_Phase7_ProviderReachability.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 4},
+      "features": ["functions.lambda", "functions.application", "primitives.intrinsic", "targets.refinement", "static.strict"]
+    },
+    {
+      "id": "phase7-immutable-arrays",
+      "focusedPhase": 7,
+      "file": "tests/programs/P64_Phase7_ImmutableArrays.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 11},
+      "features": ["lexical.literals", "functions.lambda", "functions.application", "evidence.algebra-trait", "evidence.instances", "primitives.intrinsic", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "immutable-array-specializations",
+      "file": "tests/conformance/programs/C30_ImmutableArraySpecializations.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["lexical.literals", "data.sum-fields", "data.tuples-records", "functions.lambda", "functions.application", "evidence.algebra-trait", "evidence.instances", "primitives.intrinsic", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7-nullary-equality",
+      "focusedPhase": 7,
+      "file": "tests/programs/P65_Phase7_NullaryEquality.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["data.sum-fields", "data.deriving", "functions.application", "evidence.algebra-trait", "evidence.instances", "evidence.derive-block", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "nullary-structural-equality",
+      "file": "tests/conformance/programs/C31_NullaryStructuralEquality.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 6},
+      "features": ["data.sum-fields", "data.deriving", "functions.application", "evidence.algebra-trait", "evidence.instances", "evidence.derive-block", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "lexical-effect-recursion",
+      "file": "tests/conformance/programs/F37_LexicalEffectRecursion.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
       "targets": ["llvm"],
       "assertions": {"llvm": 1},
-      "features": ["types.effects", "functions.requires", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.recursion", "actions.expression"],
-      "knownGap": {"phase": 7, "issue": "Handler-specialized recursive CPS workers or equivalent runtime effect frames", "observedStage": "backend", "observedPattern": "TLC-EFFECT-0006.*recursive CPS calling convention"}
+      "features": ["types.effects", "functions.requires", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.recursion", "actions.expression"]
     },
     {
       "id": "reject-duplicate-handler-return",
@@ -1732,6 +1892,211 @@
       "targets": ["frontend"],
       "diagnosticPattern": "TLC-EFFECT-0001.*unknown effect row label.*missing",
       "features": ["types.effects", "effects.declaration", "effects.rows", "effects.operation-resolution", "static.strict"]
+    },
+    {
+      "id": "computed-data-code",
+      "focusedPhase": 7,
+      "independenceGroup": "computed-data-renaming",
+      "file": "tests/conformance/programs/C32_ComputedDataCode.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 6},
+      "features": ["reflection.typed-rep", "reflection.data-code", "reflection.computed-data", "derivation.procedural", "derivation.inferred-evidence", "data.deriving", "static.strict"]
+    },
+    {
+      "id": "data-code-composition",
+      "file": "tests/conformance/programs/C33_DataCodeComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["reflection.typed-rep", "reflection.scoped-code", "reflection.data-code", "reflection.computed-data", "derivation.procedural", "derivation.inferred-evidence", "static.strict"]
+    },
+    {
+      "id": "runtime-reflection",
+      "independenceGroup": "runtime-reflection-static",
+      "file": "tests/conformance/programs/C34_RuntimeReflection.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["reflection.typed-rep", "reflection.runtime-rep", "types.application", "static.strict"]
+    },
+    {
+      "id": "runtime-reflection-composition",
+      "file": "tests/conformance/programs/C35_RuntimeReflectionComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["reflection.runtime-rep", "functions.named", "functions.application", "types.application", "static.strict"]
+    },
+    {
+      "id": "class-owned-algebra",
+      "file": "tests/conformance/programs/C36_ClassOwnedAlgebra.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["classes.declaration", "classes.implements", "classes.explicit-derivation", "evidence.instances", "static.strict"]
+    },
+    {
+      "id": "class-structural-derive",
+      "file": "tests/conformance/programs/C37_ClassStructuralDerive.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["classes.declaration", "classes.abstract-sealed", "classes.explicit-derivation", "derivation.procedural", "derivation.inferred-evidence", "static.strict"]
+    },
+    {
+      "id": "parameterized-data-code",
+      "independenceGroup": "parameterized-data-code",
+      "file": "tests/conformance/programs/C38_ParameterizedDataCode.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["reflection.typed-rep", "reflection.scoped-code", "reflection.data-code", "reflection.computed-data", "derivation.inferred-evidence", "types.application", "static.strict"]
+    },
+    {
+      "id": "phase7-computed-data-code",
+      "focusedPhase": 7,
+      "independenceGroup": "computed-data-renaming",
+      "file": "tests/programs/P66_ComputedDataCode.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["reflection.typed-rep", "reflection.data-code", "reflection.computed-data", "derivation.procedural", "derivation.inferred-evidence", "static.strict"]
+    },
+    {
+      "id": "phase7-derivation-evidence",
+      "focusedPhase": 7,
+      "file": "tests/programs/P67_DerivationEvidence.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["derivation.procedural", "derivation.inferred-evidence", "evidence.derive-block", "types.application", "static.strict"]
+    },
+    {
+      "id": "phase7-derivation-capability",
+      "focusedPhase": 7,
+      "file": "tests/programs/P70_DerivationCapability.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["derivation.procedural", "derivation.capability", "derivation.inferred-evidence", "evidence.derive-block", "static.strict"]
+    },
+    {
+      "id": "derivation-capability-composition",
+      "file": "tests/conformance/programs/C39_DerivationCapability.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["derivation.procedural", "derivation.capability", "evidence.derive-block", "static.strict"]
+    },
+    {
+      "id": "phase7-runtime-reflection",
+      "focusedPhase": 7,
+      "independenceGroup": "runtime-reflection-static",
+      "file": "tests/programs/P68_RuntimeReflection.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["reflection.typed-rep", "reflection.runtime-rep", "types.application", "static.strict"]
+    },
+    {
+      "id": "phase7-parameterized-data-code",
+      "focusedPhase": 7,
+      "independenceGroup": "parameterized-data-code",
+      "file": "tests/programs/P69_ParameterizedDataCode.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["reflection.scoped-code", "reflection.data-code", "reflection.computed-data", "derivation.inferred-evidence", "types.application", "static.strict"]
+    },
+    {
+      "id": "reject-opaque-data-code",
+      "file": "tests/conformance/negative/N53_OpaqueDataCode.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-REFLECT-0001.*ReflectionShapeUnavailable",
+      "features": ["reflection.typed-rep", "reflection.data-code", "static.strict"]
+    },
+    {
+      "id": "reject-data-code-name-mismatch",
+      "file": "tests/conformance/negative/N54_DataCodeNameMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-REFLECT-0002.*InvalidDataCodeResult",
+      "features": ["reflection.data-code", "reflection.computed-data", "static.strict"]
+    },
+    {
+      "id": "reject-removed-untyped-reflection",
+      "file": "tests/conformance/negative/N55_UntypedReflectionRemoved.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "(unbound|unknown).*tag",
+      "features": ["reflection.typed-rep", "static.strict"]
+    },
+    {
+      "id": "reject-implicit-class-derive",
+      "file": "tests/conformance/negative/N56_ImplicitClassDerive.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-ENV-0001.*provides no matching method",
+      "features": ["classes.implements", "classes.explicit-derivation", "static.strict"]
+    },
+    {
+      "id": "reject-open-class-structural-derive",
+      "file": "tests/conformance/negative/N57_OpenClassStructuralDerive.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-DERIVE-0001.*DeriveOpenClass",
+      "features": ["classes.explicit-derivation", "derivation.procedural", "static.strict"]
+    },
+    {
+      "id": "reject-derivation-recipe",
+      "file": "tests/conformance/negative/N58_DerivationRejected.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-DERIVE-0001.*DeriveRejected.*N58 refuses structural generation",
+      "features": ["derivation.procedural", "derivation.capability", "evidence.derive-block", "static.strict"]
+    },
+    {
+      "id": "reject-derivation-missing-evidence",
+      "file": "tests/conformance/negative/N59_DerivationMissingEvidence.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-DERIVE-0002.*DeriveUnresolvedClosedEvidence.*N59Requirement",
+      "features": ["derivation.procedural", "derivation.capability", "derivation.inferred-evidence", "evidence.derive-block", "static.strict"]
     }
   ]
 }

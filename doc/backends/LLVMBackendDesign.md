@@ -264,6 +264,8 @@ For strict code, **LLVM's own CSE (Common Subexpression Elimination)** handles v
 Source (.tl)
   → Lexer/Parser + Surface AST
   → Desugar + environment construction
+  → Materialize computed DataCode + build semantic type descriptors
+  → Execute requested derive recipes + infer evidence requirements
   → Case optimization + positivity/termination/coverage
   → Strict bidirectional type/effect checking
   → Closed typed Stage-R
@@ -342,7 +344,20 @@ they are not part of the current acceptance claim:
       └── Module assembly → .ll / .bc output
 ```
 
-### 5.2 LIR (Low-level IR)
+### 5.2 Reflection and layout boundary
+
+Compile-time `TypeRep`, `TypeCode`, `TypeView`, `DataShape`, `DataCode`,
+derivation effects, and structural plan primitives are consumed before Stage-R
+and are forbidden in RuntimeCore. Runtime `RuntimeTypeRep` arrives only as
+closed canonical semantic metadata and does not expose native layout.
+
+The native provider receives a frozen `LayoutRep LType` per reachable semantic
+type/specialization. `lib/Backend/LLVM/Native.tl` selects the storage descriptor;
+`ProviderPlan` validates and translates that descriptor into LIR storage. The
+provider does not recover Tulam semantics from pretty-printed type names or
+from the shape of an LLVM object.
+
+### 5.3 LIR (Low-level IR)
 
 LIR is the implemented native low-level boundary between runtime core and LLVM
 IR. It already carries explicit value types, control flow, calls, allocation,
@@ -411,7 +426,7 @@ data LIRFuncAttr
     deriving (Show, Eq)
 ```
 
-### 5.3 Module Structure
+### 5.4 Module Structure
 
 ```haskell
 -- New source files for the LLVM backend:
@@ -529,6 +544,13 @@ For large constructors, arrays, strings, and closures:
 
 **After monomorphization**, the field types are known, enabling unboxed field storage:
 
+Every object projection entering native lowering already carries its checked
+zero-based semantic field index. Heap-object load/store offset is
+`header_size + index * slot_size`; the parser sentinel `-1` is never a valid LIR
+index and must be rejected if it survives Stage-R. Class-owned algebra evidence
+and ordinary method dispatch share the same checked method body, so neither can
+retain an unresolved duplicate of a field projection.
+
 ```
 -- Polymorphic (Tier 2 fields): Pair(a, b)
 ┌────────┬──────────────────┬──────────────────┐
@@ -552,15 +574,7 @@ Total: 24 bytes, fields are raw machine values (no tag overhead)
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Header (8 bytes)                             │
-│  constructor_tag = ARRAY_TAG                 │
-│  arity = 0 (payload is contiguous)           │
-│  flags = 0x08 (is_array)                     │
-│  refcount                                    │
-├──────────────────────────────────────────────┤
-│ Length : i64 (8 bytes)                       │
-├──────────────────────────────────────────────┤
-│ Capacity : i64 (8 bytes, for push/growth)    │
+│ Length : i64 (8-byte header)                 │
 ├──────────────────────────────────────────────┤
 │ Element 0 : element_size bytes               │
 │ Element 1 : element_size bytes               │
@@ -569,10 +583,22 @@ Total: 24 bytes, fields are raw machine values (no tag overhead)
 └──────────────────────────────────────────────┘
 ```
 
-After monomorphization, element_size is known:
+The current native contiguous-array allocator uses exactly this one-word length
+header; capacity and ownership metadata are not part of the implemented ABI.
+Phase 7C may extend provider-owned metadata, but it must do so through a
+versioned frozen layout contract rather than by silently changing this shape.
+
+After specialization, `element_size` is selected from the frozen provider
+representation:
 - `Array(Int)` → 8 bytes per element, no tagging
 - `Array(Bool)` → 1 byte per element (packed)
-- `Array(a)` (polymorphic) → 8 bytes per element (tagged pointers)
+- pointer/aggregate elements → pointer-width slots
+
+Literal allocation, mutable-array storage, and immutable index/slice/update use
+this selected width. Provider freezing validates the complete relational array
+schema before pruning unused operations, then retains only operations reachable
+from the closed optimized artifact. A monomorphic extern never stands in for a
+generic evidence head. Future bulk operations extend the same schema.
 
 ### 6.3 String Representation
 
@@ -660,6 +686,15 @@ These retain the flat closure representation:
 │ ...                          │
 └──────────────────────────────┘
 ```
+
+The implemented native fallback currently uses the generic eight-byte object
+header followed by a function-pointer word and one word per capture. Closure
+calls pass the closure pointer followed by one word per argument and return one
+word. Lifted entries restore checked provider-selected scalar types. `Unit` is
+LLVM `void` for direct calls, but a `Unit` value crossing a closure boundary is
+the canonical zero word; emitting a `void` operand at such a call is invalid.
+Function-valued expressions remain pointers even when an older CLM annotation
+records the function codomain rather than its complete Pi type.
 
 ### 7.3 Partial Application
 

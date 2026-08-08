@@ -5,15 +5,17 @@ class Point(px:Int, py:Int) implements Show = {
     function show(self:Point) : String = "Point"
 };
 
-// Class that implements Eq with derive fallback (no explicit == method)
-class Color(cr:Int, cg:Int, cb:Int) implements Eq = {
+// Structural class evidence is an explicit derive instance. Sealing the leaf
+// keeps the reflected field shape closed under future subclasses.
+sealed class Color(cr:Int, cg:Int, cb:Int) = {
     function display(self:Color) : String = "Color"
 };
+instance Eq(Color) = derive;
 
-// Class that implements Show with derive fallback
-class Tag(tagLabel:String) implements Show = {
+sealed class Tag(tagLabel:String) = {
     function info(self:Tag) : String = self.tagLabel
 };
+instance Show(Tag) = derive;
 
 // --- Test values ---
 
@@ -23,10 +25,10 @@ function t1() : String = show(Point.new(1, 2));
 // T2: Point.show() direct method call
 function t2() : String = Point.new(3, 4).show();
 
-// T3: Color equality via derive fallback (same values)
+// T3: Color structural equality via explicit derive (same values)
 function t3() : Bool = Color.new(1, 2, 3) == Color.new(1, 2, 3);
 
-// T4: Color equality via derive fallback (different values)
+// T4: Color structural equality via explicit derive (different values)
 function t4() : Bool = Color.new(1, 2, 3) == Color.new(4, 5, 6);
 
 // T5: Color.display() own method still works

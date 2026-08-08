@@ -4,6 +4,7 @@
 |---|---|
 | `Prelude` | Primitive declarations |
 | `Core` | Fundamental ADTs and combinators |
+| `Reflection` | Typed semantic reflection, data-code transforms, derive plans, runtime type identity |
 | `Algebra` | Numeric, comparison, display, and general algebras |
 | `Morphism` | Conversion, embedding, and isomorphism relations |
 | `Instances` | Standard evidence implementations |
@@ -22,4 +23,3 @@
 Consult [StandardLibrary.md](../StandardLibrary.md) for generated current API
 details. Module contents may advance with implementation; they do not define new
 surface syntax.
-

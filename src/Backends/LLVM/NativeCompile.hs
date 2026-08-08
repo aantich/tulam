@@ -42,6 +42,7 @@ import CLM (CLMExpr(..), CLMLam, pprSummary)
 import CLMOptimize (CLMOptResult(..))
 import Compiler.RuntimeCore
 import Compiler.Toolchain
+import ElabMetadata (ElabOrigin(..), SemanticId(..), rootOrigin)
 import Logs
 import State
   ( CurrentFlags(..)
@@ -234,13 +235,19 @@ prepareNativeArtifact compilerState artifact = do
       } core
   pure $ case lowered of
     Left (functionName, LowerError problem) ->
-      let origin = Map.lookupDefault SourceInteractive functionName
+      let origin = Map.lookupDefault (rootOrigin SourceInteractive) functionName
             (runtimeOrigins core)
+          originNotes = case originChain origin of
+            [] -> []
+            chain -> ["Stage-R origin chain: " ++ unwords
+              (map semanticIdText chain)]
       in Left $
         (mkDiagnostic "TLC-LLVM-0001" stageLIR SeverityError
-          TargetDiagnostic origin "LIR lowering failed"
+          TargetDiagnostic (originSource origin) "LIR lowering failed"
           ("in function '" ++ functionName ++ "': " ++ problem))
-          { diagnosticTarget = Just "native" }
+          { diagnosticTarget = Just "native"
+          , diagnosticNotes = originNotes
+          }
     Right loweredProgram ->
       let lirFunctions = nubBy
             (\left right -> lfuncName left == lfuncName right)

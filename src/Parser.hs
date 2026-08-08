@@ -148,8 +148,17 @@ pExistsOrTypeBody args name pos =
 
     pNormalTypeBody = do
         let defaultTp = mkDefaultTp args
-        constructors <- pTypeBody defaultTp name pos
-        return (args, Constructors constructors)
+        try (do
+            _ <- lookAhead $ do
+                functionName <- identifier
+                guard (isLowerFirst functionName)
+                _ <- symbol "("
+                return functionName
+            computed <- pExpr
+            return (args, ComputedType computed))
+          <|> do
+            constructors <- pTypeBody defaultTp name pos
+            return (args, Constructors constructors)
 
 -- Parse a single exists binder: (name:Kind) or bare name (defaults to Type)
 pExistsBinder :: Parser Var

@@ -92,10 +92,12 @@ lowerRuntimeCoreToLIR context program = do
   let providerPlan = nativeProviderPlan context
       typeMap = nativeFunctionTypeMap providerPlan program
       mutableStorage = nativeMutableStorageMap providerPlan program
+      nestedTypeStorage = llvmCLMValueTypes providerPlan
       externs = llvmExternMap providerPlan
       nonEscapingParams = analyzeNonEscapingParameters
         (runtimeFunctions program)
-  lowered <- mapM (lowerOne nonEscapingParams mutableStorage externs typeMap)
+  lowered <- mapM
+    (lowerOne nestedTypeStorage nonEscapingParams mutableStorage externs typeMap)
     (Map.toList (runtimeFunctions program))
   pure $ case sequence lowered of
     Left problem -> Left problem
@@ -107,8 +109,9 @@ lowerRuntimeCoreToLIR context program = do
           , nativeFunctionTypes = typeMap
           }
   where
-    lowerOne nonEscapingParams mutableStorage externs typeMap (name, coreLambda) = do
-      result <- lowerFunctionWithStorage nonEscapingParams mutableStorage
+    lowerOne nestedTypeStorage nonEscapingParams mutableStorage externs typeMap
+        (name, coreLambda) = do
+      result <- lowerFunctionWithStorage nestedTypeStorage nonEscapingParams mutableStorage
         name coreLambda typeMap
         externs
         (nativeNullaryConstructors context)

@@ -203,7 +203,9 @@ lowerExpr context scope expression = case expression of
     (CLMID (witnessEvidenceName witness))
   ELit literal -> lowerLiteral context scope literal
   EType _ -> pure CLMEMPTY
-  EAnn inner _ -> lowerExpr context scope inner
+  EAnn inner valueType -> CLMTYPED
+    <$> lowerExpr context scope inner
+    <*> pure (typeToCLM (lowerEnvironment context) valueType)
   ELam binders bodyExpr _ ->
     CLMLAM <$> lowerNestedLambda context scope binders bodyExpr
   EAction binders bodyExpr _ ->
@@ -225,7 +227,7 @@ lowerExpr context scope expression = case expression of
     pure (CLMLIT (LList (Prelude.map clmLiteralPlaceholder lowered)))
   EVector values -> do
     lowered <- mapM (lowerExpr context scope) values
-    pure (CLMLIT (LVec (Prelude.map clmLiteralPlaceholder lowered)))
+    pure (CLMVECTOR lowered)
   ETuple fields layout _ -> do
     let retained = retainedElabFields fields layout
     lowered <- mapM (lowerField context scope) retained
@@ -387,21 +389,113 @@ lowerCall :: LowerContext -> Set Name -> SemanticId -> ElabOrigin -> ElabCallKin
 lowerCall context scope callId origin kind headExpr arguments layout retTy = do
   modify (\state -> state
     { lowerCalls = LoweredCall callId origin kind : lowerCalls state })
-  let runtimeArguments = retainedElabArgs arguments layout
-  loweredArguments <- mapM (lowerExpr context scope . elabArgExpr) runtimeArguments
   case kind of
-    MethodCall methodName -> lowerMethodCall context scope methodName headExpr loweredArguments
-    SuperCall methodName -> pure (CLMSCALL (CLMID "self") methodName loweredArguments)
-    EvidenceCall witness -> lowerEvidenceCall context scope witness arguments
-      loweredArguments retTy
-    EvidenceFailureCall failure -> pure
-      (CLMERR (evidenceFailureMessage failure) SourceInteractive)
-    EffectCall request -> pure (CLMEFFECT request loweredArguments)
-    SemanticCall obligation -> lowerSemanticCall context scope obligation headExpr arguments loweredArguments retTy
-    HandlerCall obligation -> lowerSemanticCall context scope obligation headExpr arguments loweredArguments retTy
-    IntrinsicCall functionName ->
-      lowerSemanticByName context scope functionName Nothing arguments loweredArguments retTy
-    DirectCall -> lowerDirectCall context scope headExpr arguments loweredArguments retTy
+    IntrinsicCall "runtimeTypeRep" -> lowerRuntimeTypeRep context scope arguments layout
+    IntrinsicCall "runtimeTypeName" -> lowerRuntimeTypeName context scope arguments layout
+    IntrinsicCall functionName | functionName `Prelude.elem` compileTimeOnlyCalls ->
+      pure (CLMERR ("compile-time reflection operation '" ++ functionName
+        ++ "' escaped derivation/type computation") SourceInteractive)
+    _ -> do
+      let runtimeArguments = retainedElabArgs arguments layout
+      loweredArguments <- mapM (lowerExpr context scope . elabArgExpr) runtimeArguments
+      case kind of
+        MethodCall methodName -> lowerMethodCall context scope methodName headExpr loweredArguments
+        SuperCall methodName -> pure (CLMSCALL (CLMID "self") methodName loweredArguments)
+        EvidenceCall witness -> lowerEvidenceCall context scope witness arguments
+          loweredArguments retTy
+        EvidenceFailureCall failure -> lowerFailedEvidence context scope failure
+          headExpr arguments loweredArguments retTy
+        EffectCall request -> pure (CLMEFFECT request loweredArguments)
+        SemanticCall obligation -> lowerSemanticCall context scope obligation headExpr arguments loweredArguments retTy
+        HandlerCall obligation -> lowerSemanticCall context scope obligation headExpr arguments loweredArguments retTy
+        IntrinsicCall functionName ->
+          lowerSemanticByName context scope functionName Nothing arguments loweredArguments retTy
+        DirectCall -> lowerDirectCall context scope headExpr arguments loweredArguments retTy
+
+lowerFailedEvidence :: LowerContext -> Set Name -> EvidenceFailure -> ElabExpr
+                    -> [ElabArg] -> [CLMExpr] -> Expr -> LowerM CLMExpr
+lowerFailedEvidence context scope failure headExpr allArguments loweredArguments retTy =
+  case elabHeadName headExpr of
+    Nothing -> unresolved
+    Just functionName ->
+      let obligation = evidenceFailureObligation failure
+          candidateKeys = callResolutionKeys context functionName
+            (Just obligation) allArguments retTy
+          exactProvider = Map.member functionName (lowerTargetInstances context)
+            || Map.member functionName (instanceLambdas (lowerEnvironment context))
+          selectedProvider = exactProvider
+            || case resolveProviderByKey context candidateKeys of
+                Just _ -> True
+                Nothing -> False
+      in if selectedProvider
+          then lowerSemanticCall context scope obligation headExpr allArguments
+            loweredArguments retTy
+          else unresolved
+  where
+    unresolved = pure (CLMERR (evidenceFailureMessage failure) SourceInteractive)
+
+-- Runtime reflection is represented by target-neutral semantic metadata. The
+-- current closed artifact carries a canonical type-name string; no target
+-- layout or provider operation is exposed. The immediate lambda preserves
+-- strict evaluation of the reflected value.
+lowerRuntimeTypeRep :: LowerContext -> Set Name -> [ElabArg] -> TelescopeLayout
+                    -> LowerM CLMExpr
+lowerRuntimeTypeRep context scope arguments layout =
+  case retainedElabArgs arguments layout of
+    [argument] -> do
+      let valueExpr = elabArgExpr argument
+          valueType = computationValueType (elabExprType context valueExpr)
+      value <- lowerExpr context scope valueExpr
+      if isOpenRuntimeType valueType
+        then pure (CLMERR ("runtime reflection requires a closed type, found "
+          ++ show valueType) SourceInteractive)
+        else pure (CLMAPP (CLMLAM (CLMLam
+          [("#$runtime_reflected_value", typeToCLM (lowerEnvironment context) valueType)]
+          (CLMLIT (LString (semanticTypeKey valueType))))) [value])
+    _ -> pure (CLMERR "runtimeTypeRep expects one runtime value"
+      SourceInteractive)
+
+lowerRuntimeTypeName :: LowerContext -> Set Name -> [ElabArg] -> TelescopeLayout
+                     -> LowerM CLMExpr
+lowerRuntimeTypeName context scope arguments layout =
+  case retainedElabArgs arguments layout of
+    [argument] -> lowerExpr context scope (elabArgExpr argument)
+    _ -> pure (CLMERR "runtimeTypeName expects one RuntimeTypeRep value"
+      SourceInteractive)
+
+compileTimeOnlyCalls :: [Name]
+compileTimeOnlyCalls =
+  [ "reflect", "typeCode", "typeView", "dataShape", "dataCode"
+  , "renameDataType", "renameConstructor", "dropConstructor"
+  , "addNullaryConstructor", "replaceFieldType"
+  , "requireEvidence", "rejectDerivation"
+  , "structuralEq", "structuralCompare", "structuralShow", "structuralHash"
+  ]
+
+isOpenRuntimeType :: Expr -> Bool
+isOpenRuntimeType expression = case expression of
+  Id (first : _) -> first >= 'a' && first <= 'z'
+  Id _ -> False
+  App function arguments -> isOpenRuntimeType function
+    || Prelude.any isOpenRuntimeType arguments
+  Pi binder domain codomain -> isOpenRuntimeType domain
+    || isOpenRuntimeType (maybe codomain (`replaceBound` codomain) binder)
+  Sigma binder domain codomain -> isOpenRuntimeType domain
+    || isOpenRuntimeType (maybe codomain (`replaceBound` codomain) binder)
+  Telescope fields -> Prelude.any (isOpenRuntimeType . snd) fields
+  RecordType fields _ -> Prelude.any (isOpenRuntimeType . snd) fields
+  EffType row result -> isOpenRuntimeType row || isOpenRuntimeType result
+  RowExtend _ fieldType tailRow ->
+    isOpenRuntimeType fieldType || isOpenRuntimeType tailRow
+  Typed _ annotation -> isOpenRuntimeType annotation
+  LevelConstrained _ inner -> isOpenRuntimeType inner
+  Meta _ -> True
+  UNDEFINED -> True
+  _ -> False
+  where
+    replaceBound boundName = traverseExpr (\candidate -> case candidate of
+      Id name | name == boundName -> Id "ClosedBinder"
+      other -> other)
 
 lowerDirectCall :: LowerContext -> Set Name -> ElabExpr -> [ElabArg] -> [CLMExpr]
                 -> Expr -> LowerM CLMExpr
@@ -537,9 +631,13 @@ lowerSemanticByName context _ functionName maybeObligation allArguments loweredA
         inlineProvider context providerKey provider loweredArguments
       Just (ResolvedCanonical instanceKey) ->
         lowerCanonicalCall context instanceKey allArguments loweredArguments retTy
-      Nothing -> case Map.lookup functionName (lowerHandlerOps context) of
-        Just provider -> inlineProvider context functionName provider loweredArguments
-        Nothing -> pure (CLMIAP (CLMID functionName) loweredArguments)
+      Nothing
+        | Set.member functionName (lowerTargetExterns context) -> do
+            recordProviderDecision context functionName "direct-extern" functionName
+            pure (CLMAPP (CLMID functionName) loweredArguments)
+        | otherwise -> case Map.lookup functionName (lowerHandlerOps context) of
+            Just provider -> inlineProvider context functionName provider loweredArguments
+            Nothing -> pure (CLMIAP (CLMID functionName) loweredArguments)
 
 -- A resolved canonical instance may delegate to a target-owned implementation.
 -- Select that implementation before emitting the canonical evidence telescope;
@@ -731,6 +829,8 @@ resolveProviderDispatch context seen expression = case expression of
     <$> resolveProviderDispatch context seen value
     <*> resolveProviderDispatch context seen valueType
   CLMARRAY values -> CLMARRAY <$>
+    mapM (resolveProviderDispatch context seen) values
+  CLMVECTOR values -> CLMVECTOR <$>
     mapM (resolveProviderDispatch context seen) values
   CLMMCALL receiver methodName arguments -> CLMMCALL
     <$> resolveProviderDispatch context seen receiver
@@ -1389,6 +1489,7 @@ providerExpressionHead expression = case expression of
       CLMPROG _ -> "program"
       CLMTYPED _ _ -> "typed"
       CLMARRAY _ -> "array"
+      CLMVECTOR _ -> "vector"
       CLMMCALL _ _ _ -> "method"
       CLMSCALL _ _ _ -> "super"
       CLMNEW _ _ -> "new"
@@ -1631,10 +1732,16 @@ runtimeArity context functionName =
       lookupLambdaRep ElabLambdaRep functionName (lowerEnvironment context)
 
 lookupStageRLambda :: LowerContext -> Name -> Maybe ElabLambda
-lookupStageRLambda context functionName = case (surfaceLambda, baseStageR) of
-  (Just surface, Just stageR) -> Just
-    (specializeElabLambdaTypes env functionName surface stageR)
-  (_, stageR) -> stageR
+lookupStageRLambda context functionName =
+  case Map.lookup functionName (lowerCanonicalStageRMap context) of
+    -- The artifact map is already closed and specialized by planning. It is
+    -- authoritative for exact artifact identities, including the evidence
+    -- telescope of generated generic-instance specializations.
+    Just artifactStageR -> Just artifactStageR
+    Nothing -> case (surfaceLambda, baseStageR) of
+      (Just surface, Just stageR) -> Just
+        (specializeElabLambdaTypes env functionName surface stageR)
+      (_, stageR) -> stageR
   where
     env = lowerEnvironment context
     surfaceLambda = lookupLambdaRep ElabLambdaRep functionName env
@@ -1688,7 +1795,13 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         | binder <- retainedBinders (elabLamBinders stageRLambda)
         , binderRole (elabBinderInfo binder) /= EvidenceRole
         ]
-      surfaceBinders = runtimeVars (params specializedSurface)
+      -- Planning lambdas encode checked `requires` dictionaries as leading
+      -- Surface parameters. Stage-R has a separate evidence telescope, so
+      -- those planning-only parameters must not be zipped against ordinary
+      -- Stage-R value binders during type specialization.
+      surfaceBinders = Prelude.drop
+        (Prelude.length (lamRequires specializedSurface))
+        (runtimeVars (params specializedSurface))
       evidenceVariables = nub
         [ typeVariable
         | evidenceItem <- elabLamEvidence stageRLambda
@@ -1698,9 +1811,9 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
       keySubstitutions = case parseInstanceKey specializedName of
         Just (_, concreteTypes, _) ->
           zip evidenceVariables
-            [ Id concreteType
-            | concreteType <- concreteTypes
-            , Prelude.take 1 concreteType /= "$"
+            [ Id (Prelude.drop 1 specializationType)
+            | specializationType <- concreteTypes
+            , Prelude.take 1 specializationType == "$"
             ]
         Nothing -> []
       substitutions = Map.fromListWith keepConsistent $ Prelude.concat
@@ -1712,7 +1825,7 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         (\current typeVariable replacement ->
           substTyVar typeVariable replacement current) ty substitutions
       substTypeName typeName = case Map.lookup typeName substitutions of
-        Just replacement -> fromMaybe typeName (typeHeadName replacement)
+        Just replacement -> semanticTypeKey replacement
         Nothing -> typeName
       substBinder binder = binder { elabBinderType = substType (elabBinderType binder) }
       substObligation obligation = obligation
@@ -1721,12 +1834,27 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         }
       substWitness witness = case witness of
         InstanceWitness{} ->
-          let typeNames = Prelude.map substTypeName (witnessTypeArgs witness)
+          let typeTerms = Prelude.map substType (witnessTypeArgs witness)
           in witness
-              { witnessTypeArgs = typeNames }
+              { witnessTypeArgs = typeTerms }
         HandlerWitness{} -> witness
-        LexicalEvidenceWitness{} -> witness
-          { witnessTypeArgs = Prelude.map substTypeName (witnessTypeArgs witness) }
+        LexicalEvidenceWitness{} ->
+          let typeTerms = Prelude.map substType (witnessTypeArgs witness)
+          in case resolveEvidence (witnessStructure witness) typeTerms
+                    (witnessTag witness) env of
+              EvidenceResolved evidenceMatch
+                | witnessMethod witness `Prelude.elem`
+                    evidenceMethods (matchedEvidence evidenceMatch) ->
+                    let declaration = matchedEvidence evidenceMatch
+                        providerTypes = evidenceProviderTypeNames evidenceMatch
+                    in InstanceWitness
+                        (witnessMethod witness)
+                        (evidenceDeclId declaration)
+                        (mkInstanceKey (witnessMethod witness) providerTypes
+                          (witnessTag witness))
+                        (instantiateEvidenceTypeArgs evidenceMatch)
+                        (witnessTag witness)
+              _ -> witness { witnessTypeArgs = typeTerms }
       substKind kind = case kind of
         SemanticCall obligation -> SemanticCall (substObligation obligation)
         HandlerCall obligation -> HandlerCall (substObligation obligation)
@@ -1823,14 +1951,50 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         , elabEvidenceObligation = substObligation
             (elabEvidenceObligation evidenceItem)
         }
+      specializedEvidence = Prelude.map substEvidence (elabLamEvidence stageRLambda)
+      evidenceCanClose evidenceItem =
+        let obligation = elabEvidenceObligation evidenceItem
+            fallback = (oblClass obligation,
+              Prelude.map Id (oblTypeArgs obligation))
+            request = case stripEvidenceType (elabEvidenceType evidenceItem) of
+              App (Id structureName) requestedTypes ->
+                (structureName, requestedTypes)
+              _ -> fallback
+        in case request of
+            (structureName, requestedTypes) ->
+              case resolveEvidence structureName requestedTypes
+                    (oblTag obligation) env of
+                EvidenceResolved _ -> True
+                _ -> False
+      stripEvidenceType expression = case expression of
+        SurfaceExpr.Implicit inner -> stripEvidenceType inner
+        Typed _ annotation -> stripEvidenceType annotation
+        LevelConstrained _ inner -> stripEvidenceType inner
+        other -> other
+      closedEvidenceIds =
+        [ elabBinderId (elabEvidenceBinder evidenceItem)
+        | evidenceItem <- specializedEvidence
+        , evidenceCanClose evidenceItem
+        ]
+      retainedSpecializedEvidence = Prelude.filter
+        (not . evidenceCanClose) specializedEvidence
+      retainedSpecializedBinders = Prelude.filter
+        (not . (`Prelude.elem` closedEvidenceIds) . elabBinderId)
+        (Prelude.map substBinder (elabLamBinders stageRLambda))
       specialized = stageRLambda
         { elabLamName = specializedName
-        , elabLamBinders = Prelude.map substBinder (elabLamBinders stageRLambda)
-        , elabLamEvidence = Prelude.map substEvidence (elabLamEvidence stageRLambda)
+        , elabLamBinders = retainedSpecializedBinders
+        , elabLamEvidence = retainedSpecializedEvidence
         , elabLamBody = substExpr (elabLamBody stageRLambda)
         , elabLamType = substType (elabLamType stageRLambda)
         , elabLamSurface = specializedSurface
+        , elabLamOrigin = specializationOrigin
         }
+      specializationOrigin
+        | specializedName == elabLamName stageRLambda = elabLamOrigin stageRLambda
+        | otherwise = childOrigin (elabLamOrigin stageRLambda) $
+            mkSemanticId DeclarationIdentity (Just (elabLamId stageRLambda))
+              (originSource (elabLamOrigin stageRLambda)) specializedName 0
   in resolveStageRLambdaEvidence env specialized
   where
     keepConsistent replacement existing

@@ -8,6 +8,9 @@ contracts do not depend on effects or a particular backend.
 - `Prelude` declares primitive machine types.
 - `Core` provides `Bool`, `Unit`, `Nat`, `Maybe`, `Either`, `List`, tuples and
   common combinators.
+- `Reflection` provides typed compile-time semantic reflection and data-code
+  transformation, algebra derivation plans, and explicit runtime semantic type
+  identity. It does not expose target layout.
 - `Algebra` defines numeric, equality, ordering, display, bounded, enumeration,
   hashing, lattice, and string-related algebras.
 - `Morphism` defines relationships such as conversions, embeddings, and
@@ -41,7 +44,8 @@ Effects remain visible in function types.
 
 ## Representation, strings, SIMD, and mathematics
 
-`Repr` contains representation mappings; string modules distinguish primitive
+`Repr` contains representation mappings and is separate from semantic
+reflection; string modules distinguish primitive
 and UTF-8-oriented abstractions; `SIMD` defines vector and lane facilities.
 Mathematical modules cover numeric, linear algebra, statistics, transforms,
 optimization, and random APIs as their implementations mature.

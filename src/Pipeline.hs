@@ -11,6 +11,9 @@ import qualified TypeCheck
 import Evidence
 import ClassNames (methodImplementationName, staticMethodImplementationName)
 import EffectCore
+import qualified Compiler.SemanticType as ST
+import qualified Compiler.Derivation as Derivation
+import qualified Compiler.TypeComputation as TypeComputation
 
 import Control.Monad.Trans.State.Strict
 import Control.Monad
@@ -41,6 +44,33 @@ timedPass = runRegisteredPass
 mkLogPayload :: SourceInfo -> String -> LogPayload
 mkLogPayload origin body = mkDiagnostic "TLC-ENV-0001" stageEnvironment
   SeverityError StaticDiagnostic origin "environment analysis failed" body
+
+mkReflectionLogPayload :: SourceInfo -> TypeComputation.TypeComputationError
+                       -> String -> LogPayload
+mkReflectionLogPayload origin problem body =
+  mkDiagnostic (reflectionDiagnosticCode problem) stageEnvironment
+    SeverityError StaticDiagnostic origin "typed reflection failed" body
+
+reflectionDiagnosticCode :: TypeComputation.TypeComputationError -> String
+reflectionDiagnosticCode problem = case problem of
+  TypeComputation.UnknownReflectedType _ -> "TLC-REFLECT-0001"
+  TypeComputation.ReflectionShapeUnavailable _ -> "TLC-REFLECT-0001"
+  _ -> "TLC-REFLECT-0002"
+
+mkDerivationLogPayload :: SourceInfo -> Derivation.DerivationError
+                       -> String -> LogPayload
+mkDerivationLogPayload origin problem body =
+  mkDiagnostic (derivationDiagnosticCode problem) stageEnvironment
+    SeverityError StaticDiagnostic origin "derivation failed" body
+
+derivationDiagnosticCode :: Derivation.DerivationError -> String
+derivationDiagnosticCode problem = case problem of
+  Derivation.DeriveUnresolvedClosedEvidence _ _ -> "TLC-DERIVE-0002"
+  Derivation.DeriveEscapingEvidence _ _ -> "TLC-DERIVE-0002"
+  Derivation.DeriveRequiresContract _ _ -> "TLC-DERIVE-0002"
+  Derivation.DeriveMalformedEffect _ -> "TLC-DERIVE-0003"
+  Derivation.DeriveResidualReflection _ -> "TLC-DERIVE-0003"
+  _ -> "TLC-DERIVE-0001"
 
 --------------------------------------------------------------------------------
 -- PASS 0: initial desugaring and environment building after parsing -
@@ -210,6 +240,42 @@ buildEnvironmentM x@(e,si) = do
     -- failures even though their error text had already been logged.
     modify (\st -> st { currentEnvironment = env' })
 
+registerSemanticType :: SourceInfo
+                     -> Either ST.TypeCodeError ST.SemanticTypeDescriptor
+                     -> Environment -> IntState Environment
+registerSemanticType source result env = case result of
+    Right descriptor -> pure env
+      { semanticTypes = Map.insert (ST.semanticTypeName descriptor) descriptor
+          (semanticTypes env) }
+    Left descriptorError -> do
+      let detail = "cannot construct checked semantic type descriptor: "
+            ++ show descriptorError ++ "\n"
+      logError (mkLogPayload source detail)
+      modify (\s -> s { compilationBlocked = Just detail })
+      pure env
+
+markSemanticTypesPrivate :: [Name] -> Environment -> Environment
+markSemanticTypesPrivate names env = env
+  { semanticTypes = Prelude.foldl mark (semanticTypes env) names }
+  where
+    mark descriptors typeName = Map.adjust
+      (\descriptor -> descriptor
+        { ST.semanticTypeVisibility = ST.TypePrivate }) typeName descriptors
+
+declaredNames :: Expr -> [Name]
+declaredNames expression = case expression of
+    SumType lam -> lamName lam : case body lam of
+      Constructors constructors' -> Prelude.map lamName constructors'
+      _ -> []
+    Primitive lam -> [lamName lam]
+    OpaqueTy lam _ -> [lamName lam]
+    ClassDecl lam _ -> [lamName lam]
+    Structure lam _ -> [lamName lam]
+    Function lam -> [lamName lam]
+    Value variable _ -> [name variable]
+    Action lam -> [lamName lam]
+    _ -> []
+
 data ReprContractIssue
     = ReprUnexpectedMember Name
     | ReprParameterCount Name Int
@@ -327,14 +393,25 @@ processBinding (Action lam, si) env = pure $ addLambda (lamName lam) lam env
 
 -- now extracting constructors from SumTypes, body is guaranteed to be
 -- a list of Lambdas under Constructors constructor
-processBinding (tp@(SumType lam@(Lambda typName typArgs (Exists _ _) _ _ _)), _si) env = do
+processBinding (SumType lam@Lambda{body = ComputedType computation}, si) env =
+    case TypeComputation.materializeComputedData env lam computation of
+        Right materialized -> processBinding (SumType materialized, si) env
+        Left computationError -> do
+            let detail = "cannot materialize computed type " ++ lamName lam
+                    ++ ": " ++ show computationError ++ "\n"
+            logError (mkReflectionLogPayload si computationError detail)
+            modify (\s -> s { compilationBlocked = Just detail })
+            pure env
+processBinding (tp@(SumType lam@(Lambda typName typArgs (Exists _ _) _ _ _)), si) env = do
     let typeLevelLam = if Prelude.null typArgs
             then Nothing
             else
                 let retBody = App (Id typName) (Prelude.map (\v -> Id (name v)) typArgs)
                 in Just $ (mkLambda typName typArgs retBody (U (LConst 0))) { lamSrcInfo = lamSrcInfo lam }
         env1 = addNamedSumType tp env
-    pure $ maybe env1 (\tll -> addLambda typName tll env1) typeLevelLam
+    env2 <- registerSemanticType si (ST.descriptorForData
+      ST.TypePublicTransparent tp) env1
+    pure $ maybe env2 (\tll -> addLambda typName tll env2) typeLevelLam
 processBinding ( tp@(SumType lam@(Lambda typName typArgs (Constructors cons) typTyp _ _)), si) env = do
     -- resolve any spread fields (..Name) in constructor params
     let cons' = Prelude.map (resolveSpreadFields env) cons
@@ -354,9 +431,11 @@ processBinding ( tp@(SumType lam@(Lambda typName typArgs (Constructors cons) typ
                 let retBody = App (Id typName) (Prelude.map (\v -> Id (name v)) typArgs)
                 in Just $ (mkLambda typName typArgs retBody (U (LConst 0))) { lamSrcInfo = lamSrcInfo lam }
     let env1 = addManyNamedConstructors 0 newCons (addNamedSumType newTp env)
+    env2 <- registerSemanticType si (ST.descriptorForData
+      ST.TypePublicTransparent newTp) env1
     pure $ case typeLevelLam of
-        Just tll -> addLambda typName tll env1
-        Nothing  -> env1
+        Just tll -> addLambda typName tll env2
+        Nothing  -> env2
     where fixCons i lam@(Lambda nm args ex typ _ _) = if (ex /= UNDEFINED)
             then lam
             else lam { body = ConTuple (ConsTag nm i) $ Prelude.map (\v -> Id $ name v) args}
@@ -465,9 +544,12 @@ processBinding (ClassDecl lam cinfo, si) env = do
     let envWithMethods = Prelude.foldl
             (\e (compilerName, methodLam) -> addLambda compilerName methodLam e)
             env4 (Prelude.map compilerMethod ownMethods)
-    let env5 = envWithMethods
+    let env5Base = envWithMethods
             { types = Map.insert (lamName lam) (ClassDecl lam cinfo)
                 (types envWithMethods) }
+    env5 <- registerSemanticType si
+          (ST.descriptorForClass ST.TypePublicTransparent lam cinfo allFields
+            (Map.elems mergedMethods ++ Map.elems mergedStatics)) env5Base
 
     -- 11. Generate algebra instances from implements clause
     env6 <- foldM (generateClassAlgebraInstance (lamName lam) ownMethods si) env5 (cmImplements cm)
@@ -662,13 +744,34 @@ processBinding (Instance structName mTag typeArgs impls reqs, si) env0
                                 ++ " has no derive block\n"))
                         pure env
                     deriveExprs -> do
-                        let selectedDeriveExprs = maybe deriveExprs id
-                              (deriveNullarySum structName typeNames deriveExprs env si)
-                        -- Register each derive function as an instance lambda
-                        env' <- foldM (addInstanceFunc providerTypeNames) env selectedDeriveExprs
-                        -- propagate to parent structures
-                        env'' <- propagateToParent env' structName typeArgs selectedDeriveExprs si
-                        pure env''
+                        case typeArgs of
+                            [instanceType] -> case Derivation.deriveFromTemplates
+                                    env instanceType deriveExprs reqs of
+                                Left derivationError -> do
+                                    let detail = "cannot derive " ++ structName ++ "("
+                                            ++ semanticTypeKey instanceType ++ "): "
+                                            ++ show derivationError ++ "\n"
+                                    logError (mkDerivationLogPayload si derivationError detail)
+                                    modify (\s -> s { compilationBlocked = Just detail })
+                                    pure env
+                                Right result -> do
+                                    let selectedDeriveExprs = Prelude.map
+                                            (traverseExpr afterparse)
+                                            (Derivation.derivationMembers result)
+                                        envWithRequirements = setEvidenceRequirements
+                                            stableId
+                                            (Derivation.derivationRequirements result) env
+                                    env' <- foldM (addInstanceFunc providerTypeNames)
+                                        envWithRequirements selectedDeriveExprs
+                                    propagateToParent env' structName typeArgs
+                                        selectedDeriveExprs si
+                            _ -> do
+                                let detail = "derive currently requires one data-type carrier; "
+                                        ++ structName ++ " has " ++ show (Prelude.length typeArgs)
+                                        ++ " parameters\n"
+                                logError (mkLogPayload si detail)
+                                modify (\s -> s { compilationBlocked = Just detail })
+                                pure env
                 _ -> do
                     logWarning (mkLogPayload si
                         ("derive instance: algebra " ++ structName
@@ -839,7 +942,18 @@ processBinding (Repr userTypeExpr reprTypeExpr isDefault fns maybeInv, si) env =
 -- primitive type declaration
 processBinding (Primitive lam, si) env = do
     let typeName = lamName lam
-    pure $ env { types = Map.insert typeName (Primitive lam) (types env) }
+    let descriptor = ST.descriptorForPrimitive ST.TypePublicTransparent lam
+    let env1 = env
+            { types = Map.insert typeName (Primitive lam) (types env)
+            , semanticTypes = Map.insert typeName descriptor (semanticTypes env)
+            }
+    let typeLevelLambda = if Prelude.null (params lam)
+            then Nothing
+            else Just $ (mkLambda typeName (params lam)
+                (App (Id typeName) (Prelude.map (Id . name) (params lam)))
+                (U (LConst 0))) { lamSrcInfo = si }
+    pure $ maybe env1 (\typeConstructor -> addLambda typeName typeConstructor env1)
+        typeLevelLambda
 
 -- Module system declarations: processed for environment building but
 -- main module resolution happens in the module loading pipeline
@@ -849,11 +963,15 @@ processBinding (Import path _ (Just tgt), _) env =   -- target import: store for
 processBinding (Import _ _ Nothing, _) env = pure env   -- import: resolved during module loading
 processBinding (Open _, _) env = pure env          -- open: resolved during module loading
 processBinding (Export _ _, _) env = pure env      -- export: resolved during module loading
-processBinding (PrivateDecl inner, si) env = processBinding (inner, si) env  -- private: process inner decl
+processBinding (PrivateDecl inner, si) env = do
+    privateEnv <- processBinding (inner, si) env
+    pure (markSemanticTypesPrivate (declaredNames inner) privateEnv)
 processBinding (OpaqueTy lam reprTy, si) env = do
     -- Opaque type: register as a primitive type (opaque to outside, transparent inside)
     let typeName = lamName lam
-    pure $ env { types = Map.insert typeName (Primitive lam) (types env) }
+    registerSemanticType si
+      (ST.descriptorForOpaque ST.TypePublicOpaque lam reprTy)
+      env { types = Map.insert typeName (Primitive lam) (types env) }
 -- Target block: parse inner declarations and store target-qualified instances/handlers
 processBinding (TargetBlock targetName decls, si) env = foldM (processTargetDecl targetName si) env decls
 processBinding (TargetSwitch _, _) env = pure env   -- target switches: resolved during codegen
@@ -919,61 +1037,6 @@ processBinding (ex, si) env = do
                     ++ "\nThe expression is parsed and stored in LTProgram, but is not in the Environment.")
     logWarning lpl
     return env
-
--- | Nullary sums have a complete finite derive that needs neither runtime
--- reflection nor recursive field evidence. Keeping this specialization in the
--- checked derive path also makes the generated cases visible to coverage and
--- backend lowering.
-deriveNullarySum :: Name -> [Name] -> [Expr] -> Environment -> SourceInfo
-                 -> Maybe [Expr]
-deriveNullarySum structureName [typeName] deriveExprs env si = do
-    SumType typeLam <- lookupType typeName env
-    Constructors constructors <- pure (body typeLam)
-    if Prelude.null constructors || Prelude.any (not . Prelude.null . params) constructors
-      then Nothing
-      else case structureName of
-        "Eq" -> Just
-          [ Function (enumEquality methodName typeName constructors
-              (methodName == "==") si)
-          | Function method <- deriveExprs
-          , let methodName = lamName method
-          , methodName `Prelude.elem` ["==", "!=", "≠"]
-          ]
-        "Show" -> Just
-          [Function (enumShow typeName constructors si)]
-        _ -> Nothing
-deriveNullarySum _ _ _ _ _ = Nothing
-
-enumEquality :: Name -> Name -> [Lambda] -> Bool -> SourceInfo -> Lambda
-enumEquality methodName typeName constructors equalOnMatch si =
-    let x = Var "x" (Id typeName) UNDEFINED
-        y = Var "y" (Id typeName) UNDEFINED
-        sameResult = Id (if equalOnMatch then "True" else "False")
-        otherResult = Id (if equalOnMatch then "False" else "True")
-        sameCases =
-          [ CaseOf
-              [ x { val = Id (lamName constructor) }
-              , y { val = Id (lamName constructor) }
-              ]
-              sameResult si
-          | constructor <- constructors
-          ]
-        generated = (mkLambda methodName [x, y]
-          (PatternMatches (sameCases ++ [CaseOf [] otherResult si])) (Id "Bool"))
-          { lamSrcInfo = si }
-    in generated
-
-enumShow :: Name -> [Lambda] -> SourceInfo -> Lambda
-enumShow typeName constructors si =
-    let item = Var "item" (Id typeName) UNDEFINED
-        cases =
-          [ CaseOf [item { val = Id (lamName constructor) }]
-              (Lit (LString (lamName constructor))) si
-          | constructor <- constructors
-          ]
-        generated = (mkLambda "show" [item] (PatternMatches cases) (Id "String"))
-          { lamSrcInfo = si }
-    in generated
 
 -- | Process a declaration inside a target block.
 -- Instances and handlers are stored in target-qualified maps (not in the main env).
@@ -1070,7 +1133,7 @@ addTargetInstanceFunc targetName _structName _typeArgs _typeNames _mTag si env e
 generateClassAlgebraInstance :: Name -> [(Name, Lambda)] -> SourceInfo -> Environment -> Name -> IntState Environment
 generateClassAlgebraInstance className ownMethods si env algebraName = do
     case lookupType algebraName env of
-        Just (Structure structLam structInfo) -> do
+        Just (Structure structLam _structInfo) -> do
             -- Get algebra function names
             let algebraFuncNames = case body structLam of
                     DeclBlock exs -> [lamName l | Function l <- exs]
@@ -1100,31 +1163,34 @@ generateClassAlgebraInstance className ownMethods si env algebraName = do
                     modify (\s -> s { compilationBlocked = Just
                         ("ambiguous class evidence for " ++ algebraName
                             ++ "(" ++ className ++ ")") })
-                -- Register each matched method as an instance lambda
+                -- Register each matched method as an instance lambda. Class
+                -- identity/custom semantics come only from these explicit
+                -- methods; structural synthesis is an ordinary explicit
+                -- `instance Algebra(Class) = derive` declaration.
                 let envWithEvidence = if Prelude.null conflicts
                         then addEvidenceDecl evidence env
                         else env
                     env' = Prelude.foldl (\e (fn, l) ->
                         addInstanceLambda fn [className] Nothing l e
                         ) envWithEvidence matchedImpls
+                envWithDefaults <- propagateDefaults [Id className] env'
+                    algebraName
+                validateMinimalDefinition algebraName [className] Nothing
+                    envWithDefaults si
                 -- Propagate to parent structures and compose morphisms
                 let implExprs = [Function l | (_, l) <- matchedImpls]
-                env'' <- propagateToParent env' algebraName [Id className] implExprs si
+                env'' <- propagateToParent envWithDefaults algebraName
+                    [Id className] implExprs si
                 pure env''
-            else case structDerive structInfo of
-                [] -> do
-                    logWarning (mkLogPayload si
-                        ("class " ++ className ++ " implements " ++ algebraName
-                            ++ " but has no matching methods and no derive block\n"))
-                    pure env
-                deriveExprs -> do
-                    -- Fall back to auto-derive
-                    let env' = Prelude.foldl (\e expr -> case expr of
-                            Function l -> addInstanceLambda (lamName l) [className] Nothing l e
-                            _ -> e
-                            ) env deriveExprs
-                    env'' <- propagateToParent env' algebraName [Id className] deriveExprs si
-                    pure env''
+            else do
+                let detail = "class " ++ className ++ " implements "
+                        ++ algebraName ++ " but provides no matching method; "
+                        ++ "write the method for class-defined semantics or declare "
+                        ++ "an explicit instance " ++ algebraName ++ "("
+                        ++ className ++ ") = derive for structural semantics\n"
+                logError (mkLogPayload si detail)
+                modify (\s -> s { compilationBlocked = Just detail })
+                pure env
         _ -> do
             logWarning (mkLogPayload si
                 ("class " ++ className ++ " implements " ++ algebraName

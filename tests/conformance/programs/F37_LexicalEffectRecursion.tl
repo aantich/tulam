@@ -1,5 +1,4 @@
-/// A lexical handler around recursive effectful code requires a handler-aware
-/// recursive CPS worker or an equivalent runtime frame on the selected target.
+/// A lexical handler remains installed across recursive effectful calls.
 
 effect F37Step requires Resumption(Linear) = {
     function f37_step(item:Int) : Int

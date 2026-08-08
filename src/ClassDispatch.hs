@@ -250,6 +250,7 @@ rewriteExpr f expr = f $ case expr of
     CLMPROG exprs -> CLMPROG (Prelude.map (rewriteExpr f) exprs)
     CLMTYPED e ty -> CLMTYPED (rewriteExpr f e) (rewriteExpr f ty)
     CLMARRAY exprs -> CLMARRAY (Prelude.map (rewriteExpr f) exprs)
+    CLMVECTOR exprs -> CLMVECTOR (Prelude.map (rewriteExpr f) exprs)
     CLMMCALL obj method args -> CLMMCALL (rewriteExpr f obj) method (Prelude.map (rewriteExpr f) args)
     CLMSCALL obj method args -> CLMSCALL (rewriteExpr f obj) method (Prelude.map (rewriteExpr f) args)
     CLMNEW n args -> CLMNEW n (Prelude.map (rewriteExpr f) args)

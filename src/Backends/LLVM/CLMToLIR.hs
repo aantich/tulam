@@ -11,11 +11,13 @@ module Backends.LLVM.CLMToLIR
   , analyzeNonEscapingParameters
   , MutableStorage(..)
   , MutableFunctionStorage
+  , TypeStorageMap
   , LowerError(..)
   , sanitizeName
   -- * Declarative extern mapping (replaces hardcoded intrinsicToLIR)
   , ExternInfo(..)
   , ExternKind(..)
+  , ContiguousOperation(..)
   , ExternMap
   , buildExternMapWith
   , resolveExtern
@@ -28,7 +30,7 @@ import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
 import qualified Data.HashSet as HSet
 import Control.Monad (forM, forM_, void, when, zipWithM)
-import Data.List (foldl', partition)
+import Data.List (find, foldl', nub, partition)
 import Control.Monad.Trans.State.Strict
 import Control.Monad.Trans.Except
 import Control.Monad.IO.Class (liftIO)
@@ -56,11 +58,22 @@ data ExternInfo = ExternInfo
   , eiKind       :: ExternKind  -- ^ How to lower calls to this extern
   } deriving (Show, Eq)
 
--- | The three kinds of extern functions (from Native.tl declarations).
+-- | The target-declared kinds of extern functions.
 data ExternKind
   = EKInline String           -- ^ Inline LLVM instruction (e.g. "add", "icmp eq")
   | EKLLVMIntrinsic String    -- ^ LLVM intrinsic call (e.g. "llvm.sqrt.f64")
   | EKRuntimeCall             -- ^ C runtime function call (extern name = symbol name)
+  | EKContiguous ContiguousOperation Name
+      -- ^ Representation-polymorphic contiguous operation and the canonical
+      -- container type named by its checked declarative schema.
+  deriving (Show, Eq)
+
+data ContiguousOperation
+  = ContiguousLength
+  | ContiguousIndex
+  | ContiguousSlice
+  | ContiguousUpdate
+  | ContiguousGenerate
   deriving (Show, Eq)
 
 -- | Map from extern function name to its specification.
@@ -83,6 +96,10 @@ data MutableStorage
 -- line up with runtime parameters and the final entry describes the result.
 type MutableFunctionStorage = HashMap Name ([Maybe MutableStorage], Maybe MutableStorage)
 
+-- | Atomic provider-selected storage used by nested binders and checked
+-- RuntimeCore type annotations.
+type TypeStorageMap = HashMap Name LType
+
 -- | Freeze checked target extern declarations using representation decisions
 -- supplied by the provider plan.  This module understands LLVM operations, but
 -- deliberately contains no Tulam-type-to-LLVM-type table.
@@ -97,30 +114,138 @@ buildExternMapWith valueType returnType declarations =
       entries = [entry | Right entry <- results]
   in if null problems then Right (Map.fromList entries) else Left problems
   where
+    contiguousIndexTypes = nub
+      [ stripSchemaType resultType
+      | (_, (_, resultType, Just ("inline", "array length"))) <-
+          Map.toList declarations
+      ]
+
     buildOne (funcName, (parameters, resultType, specification)) = do
       parameterTypes <- traverse
         (withContext funcName "parameter" . valueType . typ) parameters
       result <- withContext funcName "result" (returnType resultType)
-      kind <- externKind funcName parameterTypes specification
+      kind <- externKind funcName (map typ parameters) resultType
+        parameterTypes result specification
       pure (funcName, ExternInfo parameterTypes result kind)
 
-    externKind _ _ Nothing = Right EKRuntimeCall
-    externKind funcName parameterTypes (Just ("inline", instruction)) =
-      case llvmInstrBuilder instruction (length parameterTypes) of
-        Nothing -> Left ("extern '" ++ funcName ++ "' selects unsupported LLVM "
-          ++ "inline operation '" ++ instruction ++ "' with arity "
-          ++ show (length parameterTypes))
-        Just _ -> Right (EKInline instruction)
-    externKind funcName _ (Just ("llvm", intrinsicName))
+    externKind _ _ _ _ _ Nothing = Right EKRuntimeCall
+    externKind funcName sourceParameters sourceResult parameterTypes
+        resultStorage (Just ("inline", instruction))
+      | Just operation <- contiguousOperation instruction =
+          validateContiguousSchema funcName operation sourceParameters sourceResult
+      | instruction == "load indexed" && length parameterTypes == 2 =
+          Right (EKInline "load indexed")
+      | instruction == "truncate" || instruction == "zero extend" =
+          validateIntegerConversion funcName instruction parameterTypes resultStorage
+      | otherwise = case llvmInstrBuilder instruction (length parameterTypes) of
+          Nothing -> Left ("extern '" ++ funcName ++ "' selects unsupported LLVM "
+            ++ "inline operation '" ++ instruction ++ "' with arity "
+            ++ show (length parameterTypes))
+          Just _ -> Right (EKInline instruction)
+    externKind funcName _ _ _ _ (Just ("llvm", intrinsicName))
       | null intrinsicName = Left
           ("extern '" ++ funcName ++ "' has an empty LLVM intrinsic name")
       | otherwise = Right (EKLLVMIntrinsic intrinsicName)
-    externKind funcName _ (Just (kind, _)) = Left
+    externKind funcName _ _ _ _ (Just (kind, _)) = Left
       ("extern '" ++ funcName ++ "' uses unsupported provider kind '" ++ kind ++ "'")
+
+    validateIntegerConversion funcName instruction parameterTypes resultStorage =
+      case (parameterTypes, integerWidth resultStorage) of
+        ([parameterStorage], Just resultWidth) ->
+          case integerWidth parameterStorage of
+            Just parameterWidth
+              | instruction == "truncate" && parameterWidth > resultWidth ->
+                  Right (EKInline instruction)
+              | instruction == "zero extend" && parameterWidth < resultWidth ->
+                  Right (EKInline instruction)
+              | otherwise -> invalid
+            Nothing -> invalid
+        _ -> invalid
+      where
+        invalid = Left ("extern '" ++ funcName ++ "' has invalid LLVM "
+          ++ instruction ++ " storage widths: parameters="
+          ++ show parameterTypes ++ ", result=" ++ show resultStorage)
+
+    integerWidth storage = lookup storage
+      [ (LTBool, 1)
+      , (LTInt8, 8), (LTWord8, 8)
+      , (LTInt16, 16), (LTWord16, 16)
+      , (LTInt32, 32), (LTWord32, 32), (LTChar, 32)
+      , (LTInt64, 64), (LTWord64, 64)
+      ]
 
     withContext funcName role result = case result of
       Left problem -> Left ("extern '" ++ funcName ++ "' " ++ role ++ ": " ++ problem)
       Right value -> Right value
+
+    contiguousOperation instruction = lookup instruction
+      [ ("array length", ContiguousLength)
+      , ("array index", ContiguousIndex)
+      , ("array slice", ContiguousSlice)
+      , ("array update", ContiguousUpdate)
+      , ("array generate", ContiguousGenerate)
+      ]
+
+    validateContiguousSchema funcName operation sourceParameters sourceResult =
+      case contiguousSchema operation sourceParameters sourceResult of
+        Left problem -> Left ("extern '" ++ funcName
+          ++ "' has invalid representation-polymorphic ABI: " ++ problem)
+        Right containerName -> Right (EKContiguous operation containerName)
+
+    contiguousSchema ContiguousLength [containerType] resultType = do
+      (containerName, _) <- containerElement containerType
+      requireIndexType "length result" resultType
+      Right containerName
+    contiguousSchema ContiguousIndex [containerType, indexType] resultType = do
+      (containerName, elementType) <- containerElement containerType
+      requireIndexType "index parameter" indexType
+      requireSame "indexed result" elementType resultType
+      Right containerName
+    contiguousSchema ContiguousSlice [containerType, startType, endType] resultType = do
+      (containerName, _) <- containerElement containerType
+      requireIndexType "slice start" startType
+      requireIndexType "slice end" endType
+      requireSame "slice result" containerType resultType
+      Right containerName
+    contiguousSchema ContiguousUpdate [containerType, indexType, valueType] resultType = do
+      (containerName, elementType) <- containerElement containerType
+      requireIndexType "update index" indexType
+      requireSame "update value" elementType valueType
+      requireSame "update result" containerType resultType
+      Right containerName
+    contiguousSchema ContiguousGenerate [countType, functionType] resultType = do
+      requireIndexType "generate count" countType
+      (containerName, elementType) <- containerElement resultType
+      case stripSchemaType functionType of
+        Pi _ argumentType functionResult -> do
+          requireIndexType "generator parameter" argumentType
+          requireSame "generator result" elementType functionResult
+        _ -> Left "generator must have type Int -> a"
+      Right containerName
+    contiguousSchema operation parameters _ = Left
+      (show operation ++ " received " ++ show (length parameters)
+        ++ " parameter(s)")
+
+    containerElement expression = case stripSchemaType expression of
+      App (Id containerName) [elementType] -> Right (containerName, elementType)
+      _ -> Left "container must have one checked element type"
+
+    requireSame label expected actual
+      | stripSchemaType expected == stripSchemaType actual = Right ()
+      | otherwise = Left (label ++ " expected " ++ show expected
+          ++ ", got " ++ show actual)
+
+    requireIndexType label actual = case contiguousIndexTypes of
+      [indexType] -> requireSame label indexType actual
+      [] -> Left (label ++ " requires one array length schema to declare "
+        ++ "the contiguous operation family's index type")
+      indexTypes -> Left (label ++ " is ambiguous because array length schemas "
+        ++ "declare multiple index types: " ++ show indexTypes)
+
+    stripSchemaType expression = case expression of
+      Typed _ valueType -> stripSchemaType valueType
+      LevelConstrained _ valueType -> stripSchemaType valueType
+      other -> other
 
 -- | Resolve an extern function name to an LIR instruction builder.
 -- Uses the declarative ExternMap built from Native.tl declarations.
@@ -129,9 +254,19 @@ resolveExtern externMap funcName =
   case Map.lookup funcName externMap of
     Nothing -> Nothing
     Just info -> case eiKind info of
+      EKInline "load indexed" -> Just $ \ops -> case ops of
+        [container, index] -> LGepLoad container index (eiRetType info)
+        _ -> error "validated indexed load received the wrong arity"
+      EKInline "truncate" -> Just $ \ops -> case ops of
+        [value] -> LTrunc value (eiRetType info)
+        _ -> error "validated truncate received the wrong arity"
+      EKInline "zero extend" -> Just $ \ops -> case ops of
+        [value] -> LZext value (eiRetType info)
+        _ -> error "validated zero extend received the wrong arity"
       EKInline instr    -> llvmInstrBuilder instr (length (eiParamTypes info))
       EKLLVMIntrinsic n -> Just $ \ops -> LCall n ops (eiRetType info)
       EKRuntimeCall     -> Just $ \ops -> LCall funcName ops (eiRetType info)
+      EKContiguous _ _  -> Nothing
 
 -- | Map LLVM instruction name + arity to LIR constructor.
 -- This is GENERIC LLVM knowledge — not tulam-specific.
@@ -192,6 +327,7 @@ externDeclarations = map mkExtern . filter needsDecl . Map.toList
   where
     needsDecl (_, info) = case eiKind info of
       EKInline _        -> False   -- inlined at call site
+      EKContiguous _ _  -> False   -- specialized at the reachable call site
       EKLLVMIntrinsic _ -> True    -- needs declare @llvm.sqrt.f64(...)
       EKRuntimeCall     -> True    -- needs declare @__show_i64(...)
     mkExtern (name, info) =
@@ -227,6 +363,7 @@ data LowerState = LowerState
   , lsClassMeta    :: HashMap Name (Int, Int)  -- Phase N8: className -> (classTag, fieldCount)
   , lsMutableEnv   :: HashMap Name MutableStorage
   , lsMutableFunctions :: MutableFunctionStorage
+  , lsTypeStorage :: TypeStorageMap
   }
 
 type LowerM = ExceptT LowerError (StateT LowerState IO)
@@ -330,6 +467,37 @@ getOrCreateString str = do
 -- ============================================================================
 -- Core lowering: CLMExpr → LOperand
 -- ============================================================================
+
+-- RuntimeCore annotations preserve the checked semantic storage identity at
+-- aggregate projections and erased-polymorphic boundaries. Reapply that
+-- identity from the target provider's declarative representation map; tuple
+-- fields themselves intentionally use the uniform machine-word layout.
+lowerCheckedValue :: CLMExpr -> CLMExpr -> LowerM LOperand
+lowerCheckedValue inner valueType = do
+  operand <- lowerExpr inner
+  if isClosureValue inner
+    then pure operand
+    else do
+      typeStorage <- getsS lsTypeStorage
+      case checkedCLMStorage typeStorage valueType of
+        Nothing -> pure operand
+        Just expected -> coerceArg operand expected
+
+-- Historical checked CLM annotates a lambda node with its codomain while the
+-- node itself is a first-class closure pointer. Preserve that established
+-- internal contract until Stage-R carries the full Pi at this exact boundary.
+isClosureValue :: CLMExpr -> Bool
+isClosureValue CLMLAM{} = True
+isClosureValue (CLMTYPED value _) = isClosureValue value
+isClosureValue _ = False
+
+checkedCLMStorage :: TypeStorageMap -> CLMExpr -> Maybe LType
+checkedCLMStorage typeStorage valueType = case valueType of
+  CLMID typeName -> Map.lookup typeName typeStorage
+  CLMTYPED _ nestedType -> checkedCLMStorage typeStorage nestedType
+  CLMAPP (CLMID typeName) [] -> Map.lookup typeName typeStorage
+  CLMEMPTY -> Nothing
+  _ -> Nothing
 
 lowerExpr :: CLMExpr -> LowerM LOperand
 
@@ -455,19 +623,22 @@ lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr, valExpr])
 -- selected provider; there is no second hard-coded intrinsic registry here.
 lowerExpr (CLMAPP (CLMID funcName) args) = do
   extMap <- getsS lsExternMap
-  case resolveExtern extMap funcName of
-    Just mkInstr -> do
-      ops <- mapM lowerExpr args
-      -- For runtime calls, coerce args to expected param types
-      let ei = Map.lookup funcName extMap
-      coercedOps <- case ei of
-        Just info | not (null (eiParamTypes info)) ->
-          zipWithM coerceArg ops (eiParamTypes info ++ repeat LTInt64)
-        _ -> return ops
-      let instr = mkInstr coercedOps
-      emitFresh "t_" (instrResultType instr) instr
+  case Map.lookup funcName extMap of
+    Just info | EKContiguous operation containerName <- eiKind info ->
+      lowerContiguousOperation Nothing operation containerName args
+    _ -> case resolveExtern extMap funcName of
+      Just mkInstr -> do
+        ops <- mapM lowerExpr args
+        -- For runtime calls, coerce args to expected param types
+        let ei = Map.lookup funcName extMap
+        coercedOps <- case ei of
+          Just info | not (null (eiParamTypes info)) ->
+            zipWithM coerceArg ops (eiParamTypes info ++ repeat LTInt64)
+          _ -> return ops
+        let instr = mkInstr coercedOps
+        emitFresh "t_" (instrResultType instr) instr
 
-    Nothing -> do
+      Nothing -> do
         fmap' <- getsS lsFuncMap
         mLocalOp <- lookupVar funcName
         case (Map.lookup funcName fmap', mLocalOp) of
@@ -483,8 +654,13 @@ lowerExpr (CLMAPP (CLMID funcName) args) = do
             coercedOps <- zipWithM coerceArg ops (expectedPtys ++ repeat LTInt64)
             emitFresh "r_" retTy (LCall llvmName coercedOps retTy)
 
-          (Nothing, Nothing) -> throwL $ "unknown direct callee '" ++ funcName
-            ++ "' reached native LIR lowering"
+          (Nothing, Nothing) -> do
+            lexicalEnv <- getsS lsEnv
+            scopePrefix <- getsS lsGlobalPrefix
+            throwL $ "unknown direct callee '" ++ funcName
+              ++ "' reached native LIR lowering"
+              ++ "; lifted scope='" ++ scopePrefix ++ "'"
+              ++ "; lexical bindings=" ++ show (Map.keys lexicalEnv)
 
 -- Immediately-applied lambda: beta-reduce (let bindings, if/then/else)
 -- CLMAPP (CLMLAM (CLMLam [vars] body)) [args] → bind vars=args, lower body
@@ -594,9 +770,11 @@ lowerExpr (CLMERR msg _srcInfo) = do
 lowerExpr CLMEMPTY = return LLitNull
 lowerExpr (CLMU _) = return LLitNull
 
--- Inline guarded expression. A failed guard is a pattern-match failure; it
--- does not produce a placeholder value. In particular, using LLitNull as the
--- second phi input generated invalid LLVM such as `phi i64 [...], [null, ...]`.
+-- Inline guarded expression. A failed guard is a pattern-match failure and
+-- therefore has no edge to the merge block. The successful body is its only
+-- predecessor, so its value already dominates the merge and needs no phi.
+-- Avoiding a degenerate phi also keeps nested body CFGs (allocations, closure
+-- dispatch, and inner matches) from acquiring a stale entry-block label.
 lowerExpr (CLMCASE checks body)
   | null checks = lowerExpr body
   | otherwise = do
@@ -608,20 +786,24 @@ lowerExpr (CLMCASE checks body)
       sealBlock (LCondBr cond thenLabel elseLabel) thenLabel
 
       bodyOp <- lowerExpr body
-      thenBlockName <- getsS lsCurrentBlock
       sealBlock (LBr mergeLabel) elseLabel
 
       errStr <- getOrCreateString "pattern match failure"
       _ <- emitFresh "_err_" LTVoid
         (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
       sealBlock LUnreachable mergeLabel
+      pure bodyOp
 
-      let retTy = operandType bodyOp
-      emitFresh "phi_" retTy
-        (LPhi [(bodyOp, thenBlockName)] retTy)
-
--- Typed expression — just lower the inner
-lowerExpr (CLMTYPED inner _ty) = lowerExpr inner
+-- Checked type metadata specializes relational provider ABIs without becoming
+-- an executable dependency edge in RuntimeCore.
+lowerExpr (CLMTYPED inner valueType) = case inner of
+  CLMAPP (CLMID functionName) arguments -> do
+    externMap <- getsS lsExternMap
+    case Map.lookup functionName externMap of
+      Just info | EKContiguous operation containerName <- eiKind info ->
+        lowerContiguousOperation (Just valueType) operation containerName arguments
+      _ -> lowerCheckedValue inner valueType
+  _ -> lowerCheckedValue inner valueType
 
 -- Lambda value — lift to top-level function, return function pointer
 lowerExpr (CLMLAM (CLMLam vars body)) = liftLambda vars body
@@ -652,8 +834,9 @@ lowerExpr (CLMPAP func args) = lowerExpr (CLMAPP func args)
 
 -- Phase N8: OOP class construction. Look up the class's unique tag and
 -- field count from lsClassMeta, then emit inline bump-allocation identical
--- to CLMCON. Objects are plain tagged heap records; method dispatch lives
--- in CLMMCALL/CLMSCALL (still TODO for native — throws below).
+-- to CLMCON. Objects are plain tagged heap records. Shared class lowering
+-- rewrites method and super calls to portable direct dispatch functions before
+-- the target-provider boundary.
 lowerExpr (CLMNEW className args) = do
   meta <- getsS lsClassMeta
   case Map.lookup className meta of
@@ -674,11 +857,14 @@ lowerExpr (CLMNEW className args) = do
     Nothing ->
       throwL $ "CLMNEW: unknown class " ++ className
 
--- Phase N8: OOP method dispatch — still TODO. Implementing this requires a
--- tag→method switch per method name across all subclasses; there is no
--- alternate execution path to use as a fallback.
-lowerExpr (CLMMCALL _ _ _)    = throwL "CLMMCALL not yet supported (Phase N8)"
-lowerExpr (CLMSCALL _ _ _)    = throwL "CLMSCALL not yet supported (Phase N8)"
+-- These nodes are forbidden at the native provider boundary. Reaching this
+-- point means the shared portable class-dispatch rewrite was bypassed.
+lowerExpr (CLMMCALL _ method _) = throwL $
+  "runtime-core invariant violated: dynamic method call '" ++ method
+    ++ "' reached native LIR after class-dispatch lowering"
+lowerExpr (CLMSCALL _ method _) = throwL $
+  "runtime-core invariant violated: super method call '" ++ method
+    ++ "' reached native LIR after class-dispatch lowering"
 
 lowerExpr (CLMEFFECT request _) =
   throwL $ "unlowered effect request: " ++ show request
@@ -701,7 +887,13 @@ lowerExpr (CLMMUTARRAY arrayId) = throwL $
   "compile-time mutable-array handle escaped into native core: " ++ show arrayId
 
 -- Phase 3: Array literals
-lowerExpr (CLMARRAY elems) = do
+lowerExpr (CLMARRAY elems) = lowerContiguousValues elems
+lowerExpr (CLMVECTOR lanes) = lowerContiguousValues lanes
+
+lowerExpr CLMPRIMCALL = throwL "bare primitive marker reached native LIR lowering"
+
+lowerContiguousValues :: [CLMExpr] -> LowerM LOperand
+lowerContiguousValues elems = do
   ops <- mapM lowerExpr elems
   let n = length ops
       elementType = case ops of
@@ -723,7 +915,121 @@ lowerExpr (CLMARRAY elems) = do
       (LGepStore coercedVal arr idx elementType)
   return arr
 
-lowerExpr CLMPRIMCALL = throwL "bare primitive marker reached native LIR lowering"
+-- | Realize a checked relational contiguous-operation schema at one reachable
+-- call. The operation identity and container role come from Native.tl; only the
+-- concrete storage width comes from the frozen provider representation map.
+lowerContiguousOperation
+  :: Maybe CLMExpr
+  -> ContiguousOperation
+  -> Name
+  -> [CLMExpr]
+  -> LowerM LOperand
+lowerContiguousOperation expectedType operation containerName arguments =
+  case (operation, arguments) of
+    (ContiguousLength, [arrayExpression]) -> do
+      arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
+      emitFresh "array_len_" LTInt64 (LLoadRaw arrayOperand LTInt64)
+
+    (ContiguousIndex, [arrayExpression, indexExpression]) -> do
+      arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
+      indexOperand <- lowerExpr indexExpression >>= (`coerceArg` LTInt64)
+      fallback <- mutableElementType ArrayStorage arrayExpression LTPtr
+      elementType <- case expectedType of
+        Just resultType -> clmValueStorage resultType
+        Nothing -> return fallback
+      emitFresh "array_index_" elementType
+        (LGepLoad arrayOperand indexOperand elementType)
+
+    (ContiguousSlice, [arrayExpression, startExpression, endExpression]) -> do
+      arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
+      startOperand <- lowerExpr startExpression >>= (`coerceArg` LTInt64)
+      endOperand <- lowerExpr endExpression >>= (`coerceArg` LTInt64)
+      fallback <- mutableElementType ArrayStorage arrayExpression LTPtr
+      elementType <- expectedElementStorage containerName expectedType fallback
+      emitFresh "array_slice_" LTPtr (LCall "tlm_array_slice"
+        [ arrayOperand
+        , startOperand
+        , endOperand
+        , LLitInt (fromIntegral (typeSize elementType)) LTInt64
+        ] LTPtr)
+
+    (ContiguousUpdate, [arrayExpression, indexExpression, valueExpression]) -> do
+      arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
+      indexOperand <- lowerExpr indexExpression >>= (`coerceArg` LTInt64)
+      valueOperand <- lowerExpr valueExpression
+      elementType <- expectedElementStorage containerName expectedType
+        (operandType valueOperand)
+      storedValue <- coerceArg valueOperand elementType >>= packStorageWord
+      emitFresh "array_update_" LTPtr (LCall "tlm_array_update"
+        [ arrayOperand
+        , indexOperand
+        , storedValue
+        , LLitInt (fromIntegral (typeSize elementType)) LTInt64
+        ] LTPtr)
+
+    (ContiguousGenerate, [countExpression, functionExpression]) -> do
+      countOperand <- lowerExpr countExpression >>= (`coerceArg` LTInt64)
+      functionOperand <- lowerExpr functionExpression >>= (`coerceArg` LTPtr)
+      elementType <- expectedElementStorage containerName expectedType LTPtr
+      arrayOperand <- emitFresh "array_generate_" LTPtr
+        (LCall "tlm_mutarray_alloc"
+          [ countOperand
+          , LLitInt 0 LTInt64
+          , LLitInt (fromIntegral (typeSize elementType)) LTInt64
+          ] LTPtr)
+      lowerGenerateLoop arrayOperand countOperand functionOperand elementType
+      return arrayOperand
+
+    _ -> throwL $ "validated " ++ show operation ++ " operation received "
+      ++ show (length arguments) ++ " argument(s)"
+
+expectedElementStorage
+  :: Name
+  -> Maybe CLMExpr
+  -> LType
+  -> LowerM LType
+expectedElementStorage _ Nothing fallback = return fallback
+expectedElementStorage containerName (Just resultType) fallback = do
+  typeStorage <- getsS lsTypeStorage
+  return $ case containerElementType containerName resultType of
+    Just elementType -> clmBinderTypeToLType typeStorage elementType
+    Nothing -> fallback
+
+clmValueStorage :: CLMExpr -> LowerM LType
+clmValueStorage valueType = do
+  typeStorage <- getsS lsTypeStorage
+  return (clmBinderTypeToLType typeStorage valueType)
+
+containerElementType :: Name -> CLMExpr -> Maybe CLMExpr
+containerElementType containerName expression = case expression of
+  CLMAPP (CLMID actualName) [elementType]
+    | actualName == containerName -> Just elementType
+  CLMTYPED _ valueType -> containerElementType containerName valueType
+  _ -> Nothing
+
+lowerGenerateLoop :: LOperand -> LOperand -> LOperand -> LType -> LowerM ()
+lowerGenerateLoop arrayOperand countOperand functionOperand elementType = do
+  conditionLabel <- freshBlock "array_generate_cond_"
+  bodyLabel <- freshBlock "array_generate_body_"
+  doneLabel <- freshBlock "array_generate_done_"
+  indexSlot <- emitFresh "array_generate_index_slot_" LTPtr (LAlloca LTInt64)
+  _ <- emitFresh "_array_generate_index_init_" LTVoid
+    (LStoreRaw (LLitInt 0 LTInt64) indexSlot LTInt64)
+  sealBlock (LBr conditionLabel) conditionLabel
+  indexOperand <- emitFresh "array_generate_index_" LTInt64
+    (LLoadRaw indexSlot LTInt64)
+  inBounds <- emitFresh "array_generate_more_" LTBool
+    (LICmpLt indexOperand countOperand)
+  sealBlock (LCondBr inBounds bodyLabel doneLabel) bodyLabel
+  packedValue <- dispatchClosure functionOperand [indexOperand]
+  valueOperand <- unpackClosureWord packedValue elementType
+  _ <- emitFresh "_array_generate_store_" LTVoid
+    (LGepStore valueOperand arrayOperand indexOperand elementType)
+  nextOperand <- emitFresh "array_generate_next_" LTInt64
+    (LAdd indexOperand (LLitInt 1 LTInt64))
+  _ <- emitFresh "_array_generate_index_step_" LTVoid
+    (LStoreRaw nextOperand indexSlot LTInt64)
+  sealBlock (LBr conditionLabel) doneLabel
 
 -- | Lower an ANF/let argument, intercepting a locally bound newRef before the
 -- ordinary extern call allocates it on the heap.
@@ -808,7 +1114,56 @@ mutableStorageForExpression expression = case expression of
       Nothing -> getsS (maybe Nothing snd . Map.lookup name . lsMutableFunctions)
   CLMAPP (CLMID functionName) _ ->
     getsS (maybe Nothing snd . Map.lookup functionName . lsMutableFunctions)
-  CLMTYPED value _ -> mutableStorageForExpression value
+  CLMTYPED value valueType -> do
+    annotated <- contiguousStorageForType valueType
+    case annotated of
+      Just storage -> return (Just storage)
+      Nothing -> mutableStorageForExpression value
+  CLMARRAY (firstValue:_) -> do
+    elementType <- expressionValueStorage firstValue
+    return (ArrayStorage <$> elementType)
+  _ -> return Nothing
+
+contiguousStorageForType :: CLMExpr -> LowerM (Maybe MutableStorage)
+contiguousStorageForType valueType = do
+  externMap <- getsS lsExternMap
+  typeStorage <- getsS lsTypeStorage
+  let containerNames =
+        [ containerName
+        | info <- Map.elems externMap
+        , EKContiguous _ containerName <- [eiKind info]
+        ]
+      elementTypes =
+        [ clmBinderTypeToLType typeStorage elementType
+        | containerName <- containerNames
+        , Just elementType <- [containerElementType containerName valueType]
+        ]
+  return $ case elementTypes of
+    elementType:_ -> Just (ArrayStorage elementType)
+    [] -> Nothing
+
+expressionValueStorage :: CLMExpr -> LowerM (Maybe LType)
+expressionValueStorage expression = case expression of
+  CLMLIT (LInt _) -> return (Just LTInt64)
+  CLMLIT (LFloat _) -> return (Just LTFloat64)
+  CLMLIT (LChar _) -> return (Just LTChar)
+  CLMLIT (LString _) -> return (Just LTPtr)
+  CLMLIT (LInt8 _) -> return (Just LTInt8)
+  CLMLIT (LInt16 _) -> return (Just LTInt16)
+  CLMLIT (LInt32 _) -> return (Just LTInt32)
+  CLMLIT (LInt64 _) -> return (Just LTInt64)
+  CLMLIT (LWord8 _) -> return (Just LTWord8)
+  CLMLIT (LWord16 _) -> return (Just LTWord16)
+  CLMLIT (LWord32 _) -> return (Just LTWord32)
+  CLMLIT (LWord64 _) -> return (Just LTWord64)
+  CLMLIT (LFloat32 _) -> return (Just LTFloat32)
+  CLMID name -> getsS (fmap operandType . Map.lookup name . lsEnv)
+  CLMTYPED _ valueType -> Just <$> clmValueStorage valueType
+  CLMCON _ _ -> return (Just LTPtr)
+  CLMTUPLE _ -> return (Just LTPtr)
+  CLMLAM _ -> return (Just LTPtr)
+  CLMARRAY _ -> return (Just LTPtr)
+  CLMVECTOR _ -> return (Just LTPtr)
   _ -> return Nothing
 
 mutableElementType
@@ -943,15 +1298,17 @@ lowerOneCheck (CLMCheckLit lit scrutExpr) = do
 -- | Lower a named CLMLam to LFunctions + any generated globals.
 -- Returns a list of functions (main + any lambda-lifted helpers) and globals.
 -- The ExternMap provides declarative extern specs from Native.tl.
-lowerFunction :: Name -> CLMLam -> HashMap Name (Name, [LType], LType)
+lowerFunction :: TypeStorageMap -> Name -> CLMLam
+              -> HashMap Name (Name, [LType], LType)
               -> ExternMap
               -> HSet.HashSet Name   -- ^ Constructor names represented as null (from compilation plan)
               -> HashMap Name (Int, Int)  -- ^ Phase N8: className -> (tag, fieldCount)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
-lowerFunction = lowerFunctionWithEscapes Map.empty
+lowerFunction typeStorage = lowerFunctionWithEscapes typeStorage Map.empty
 
 lowerFunctionWithEscapes
-              :: NonEscapingParams
+              :: TypeStorageMap
+              -> NonEscapingParams
               -> Name
               -> CLMLam
               -> HashMap Name (Name, [LType], LType)
@@ -959,11 +1316,12 @@ lowerFunctionWithEscapes
               -> HSet.HashSet Name
               -> HashMap Name (Int, Int)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
-lowerFunctionWithEscapes nonEscapingParams =
-  lowerFunctionWithStorage nonEscapingParams Map.empty
+lowerFunctionWithEscapes typeStorage nonEscapingParams =
+  lowerFunctionWithStorage typeStorage nonEscapingParams Map.empty
 
 lowerFunctionWithStorage
-              :: NonEscapingParams
+              :: TypeStorageMap
+              -> NonEscapingParams
               -> MutableFunctionStorage
               -> Name
               -> CLMLam
@@ -972,7 +1330,7 @@ lowerFunctionWithStorage
               -> HSet.HashSet Name
               -> HashMap Name (Int, Int)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
-lowerFunctionWithStorage nonEscapingParams mutableFunctions name clmLam funcMap extMap
+lowerFunctionWithStorage typeStorage nonEscapingParams mutableFunctions name clmLam funcMap extMap
     nullaryTags classMeta = do
   case Map.lookup name funcMap of
     Nothing -> return $ Left $ LowerError
@@ -1018,6 +1376,7 @@ lowerFunctionWithStorage nonEscapingParams mutableFunctions name clmLam funcMap 
             , lsClassMeta = classMeta
             , lsMutableEnv = initMutableEnv
             , lsMutableFunctions = mutableFunctions
+            , lsTypeStorage = typeStorage
             }
       result <- runLowerM initState $ case clmLam of
         CLMLam _vars body -> do
@@ -1414,6 +1773,7 @@ emptyLowerState = LowerState
   , lsClassMeta = Map.empty
   , lsMutableEnv = Map.empty
   , lsMutableFunctions = Map.empty
+  , lsTypeStorage = Map.empty
   }
 
 clmLamParams :: CLMLam -> [CLMVar]
@@ -1524,7 +1884,10 @@ coerceToI64ForStore op = case operandType op of
   LTFloat32 -> do
     ext <- emitFresh "fext_" LTFloat64 (LFPExt op LTFloat64)
     emitFresh "f2i_" LTInt64 (LBitcast ext LTInt64)
-  _         -> return op
+  LTFunPtr _ _ -> emitFresh "fptoi_" LTInt64 (LPtrToInt op LTInt64)
+  -- Unit has no LLVM SSA value, but closure arguments and captures always use
+  -- one transport word. Materialize the unique erased Unit payload as zero.
+  LTVoid    -> return (LLitInt 0 LTInt64)
 
 -- ============================================================================
 -- Top-level function → closure wrapper
@@ -1737,6 +2100,7 @@ countVarUses = go
     go (CLMLAM (CLMLam _ b)) = go b
     go (CLMLAM (CLMLamCases _ cs)) = unionsWith (+) (map go cs)
     go (CLMARRAY es) = unionsWith (+) (map go es)
+    go (CLMVECTOR es) = unionsWith (+) (map go es)
     go (CLMMCALL obj _ args) = unionsWith (+) (map go (obj : args))
     go (CLMSCALL obj _ args) = unionsWith (+) (map go (obj : args))
     go (CLMNEW _ args) = unionsWith (+) (map go args)
@@ -1824,6 +2188,7 @@ localCaseUseCount nm cases = sum (map countInCase cases)
     countInExpr (CLMLAM (CLMLam _ b)) = countInExpr b
     countInExpr (CLMLAM (CLMLamCases _ cs)) = sum (map countInExpr cs)
     countInExpr (CLMARRAY es) = sum (map countInExpr es)
+    countInExpr (CLMVECTOR es) = sum (map countInExpr es)
     countInExpr (CLMMCALL obj _ args) = sum (map countInExpr (obj : args))
     countInExpr (CLMSCALL obj _ args) = sum (map countInExpr (obj : args))
     countInExpr (CLMNEW _ args) = sum (map countInExpr args)
@@ -1918,6 +2283,7 @@ expressionKeepsLocal summaries parameter expression = case expression of
   CLMCON _ fields -> all (not . containsName parameter) fields
   CLMTUPLE fields -> all (not . containsName parameter . snd) fields
   CLMARRAY values -> all (not . containsName parameter) values
+  CLMVECTOR values -> all (not . containsName parameter) values
   CLMMCALL receiver _ arguments ->
     not (containsName parameter receiver)
       && all (not . containsName parameter) arguments
@@ -2000,6 +2366,7 @@ containsName sought expression = case expression of
   CLMPROG values -> any (containsName sought) values
   CLMTYPED value _ -> containsName sought value
   CLMARRAY values -> any (containsName sought) values
+  CLMVECTOR values -> any (containsName sought) values
   CLMMCALL receiver _ arguments ->
     any (containsName sought) (receiver : arguments)
   CLMSCALL receiver _ arguments ->
@@ -2237,19 +2604,60 @@ freeVarsCLM (CLMU _)            = HSet.empty
 freeVarsCLM CLMPRIMCALL         = HSet.empty
 freeVarsCLM (CLMERR _ _)        = HSet.empty
 freeVarsCLM (CLMAPP f args)     = HSet.unions (freeVarsCLM f : map freeVarsCLM args)
+freeVarsCLM (CLMPAP f args)     = HSet.unions (freeVarsCLM f : map freeVarsCLM args)
 freeVarsCLM (CLMCON _ fields)   = HSet.unions (map freeVarsCLM fields)
 freeVarsCLM (CLMTUPLE fields)   = HSet.unions (map (freeVarsCLM . snd) fields)
 freeVarsCLM (CLMFieldAccess _ e)= freeVarsCLM e
 freeVarsCLM (CLMTYPED e _)     = freeVarsCLM e
-freeVarsCLM (CLMPROG es)        = HSet.unions (map freeVarsCLM es)
-freeVarsCLM (CLMBIND n e)       = HSet.delete n (freeVarsCLM e)
-freeVarsCLM (CLMCASE _ body)    = freeVarsCLM body  -- simplified: checks bind vars but we don't track
+freeVarsCLM (CLMPROG es)        = freeVarsSequence es
+freeVarsCLM (CLMBIND _ e)       = freeVarsCLM e
+freeVarsCLM (CLMCASE checks body) = HSet.unions
+  (freeVarsCLM body : map freeVarsCheck checks)
 freeVarsCLM (CLMIAP f args)     = HSet.unions (freeVarsCLM f : map freeVarsCLM args)
-freeVarsCLM (CLMLAM (CLMLam vars body)) =
-    HSet.difference (freeVarsCLM body) (HSet.fromList (map fst vars))
-freeVarsCLM (CLMLAM (CLMLamCases vars cases)) =
-    HSet.difference (HSet.unions (map freeVarsCLM cases)) (HSet.fromList (map fst vars))
-freeVarsCLM _ = HSet.empty  -- conservative: other nodes treated as no free vars
+freeVarsCLM (CLMLAM lambda) = freeVarsLambda lambda
+freeVarsCLM (CLMARRAY values) = HSet.unions (map freeVarsCLM values)
+freeVarsCLM (CLMVECTOR values) = HSet.unions (map freeVarsCLM values)
+freeVarsCLM (CLMMCALL receiver _ arguments) = HSet.unions
+  (freeVarsCLM receiver : map freeVarsCLM arguments)
+freeVarsCLM (CLMSCALL receiver _ arguments) = HSet.unions
+  (freeVarsCLM receiver : map freeVarsCLM arguments)
+freeVarsCLM (CLMNEW _ arguments) = HSet.unions (map freeVarsCLM arguments)
+freeVarsCLM (CLMEFFECT _ arguments) = HSet.unions (map freeVarsCLM arguments)
+freeVarsCLM (CLMREQUEST _ arguments continuation) = HSet.unions
+  (freeVarsLambda continuation : map freeVarsCLM arguments)
+freeVarsCLM (CLMRESUME value) = freeVarsCLM value
+freeVarsCLM (CLMHANDLE body handler) = HSet.union (freeVarsCLM body)
+  (freeVarsHandler handler)
+freeVarsCLM (CLMENSURE body finalizer) = HSet.union
+  (freeVarsCLM body) (freeVarsCLM finalizer)
+freeVarsCLM CLMREF{} = HSet.empty
+freeVarsCLM CLMMUTARRAY{} = HSet.empty
+
+freeVarsLambda :: CLMLam -> HSet.HashSet Name
+freeVarsLambda (CLMLam vars body) =
+  HSet.difference (freeVarsCLM body) (HSet.fromList (map fst vars))
+freeVarsLambda (CLMLamCases vars cases) =
+  HSet.difference (HSet.unions (map freeVarsCLM cases))
+    (HSet.fromList (map fst vars))
+
+freeVarsSequence :: [CLMExpr] -> HSet.HashSet Name
+freeVarsSequence [] = HSet.empty
+freeVarsSequence (CLMBIND binder value : rest) = HSet.union
+  (freeVarsCLM value) (HSet.delete binder (freeVarsSequence rest))
+freeVarsSequence (value : rest) = HSet.union
+  (freeVarsCLM value) (freeVarsSequence rest)
+
+freeVarsCheck :: CLMPatternCheck -> HSet.HashSet Name
+freeVarsCheck (CLMCheckTag _ value) = freeVarsCLM value
+freeVarsCheck (CLMCheckLit _ value) = freeVarsCLM value
+
+freeVarsHandler :: CLMHandler -> HSet.HashSet Name
+freeVarsHandler handler = HSet.unions
+  ( map (freeVarsCLM . snd) (clmHandlerLets handler)
+  ++ map (freeVarsCLM . snd) (clmHandlerOperations handler)
+  ++ maybe [] (pure . freeVarsCLM . snd) (clmHandlerReturn handler)
+  ++ maybe [] (pure . freeVarsCLM) (clmHandlerFinally handler)
+  )
 
 -- | Closure tag: reserved tag for closure heap objects.
 closureTag :: Int
@@ -2263,20 +2671,29 @@ closureTag = 65535
 -- At call sites, closure dispatch loads funcptr and calls with (closure, args...).
 liftLambda :: [CLMVar] -> CLMExpr -> LowerM LOperand
 liftLambda vars body = do
+  typeStorage <- getsS lsTypeStorage
   -- Determine free variables (captures)
   let paramNames = HSet.fromList (map fst vars)
       bodyFVs = freeVarsCLM body
       -- Free vars that aren't lambda params and aren't known functions/externs
   funcMap <- getsS lsFuncMap
   extMap <- getsS lsExternMap
+  outerEnv <- getsS lsEnv
   let isKnownFunc n = Map.member n funcMap || Map.member n extMap
                        || "__" `isPrefixOfStr` n  -- runtime/extern functions
+      isGeneratedSelf n = "#$effect_worker_self_" `isPrefixOfStr` n
+      -- An unbound generated self-name belongs to the closure currently being
+      -- lifted. If an outer scope already binds it, this is a nested
+      -- continuation and must capture the owning worker closure normally.
+      selfReferences = HSet.filter
+        (\n -> isGeneratedSelf n && not (Map.member n outerEnv)) bodyFVs
       captures = HSet.toList $ HSet.filter
-        (\n -> not (HSet.member n paramNames) && not (isKnownFunc n)) bodyFVs
+        (\n -> not (HSet.member n paramNames)
+            && not (isKnownFunc n)
+            && not (HSet.member n selfReferences)) bodyFVs
 
   -- Look up types of captured variables from current env
-  env <- getsS lsEnv
-  let captureOps = [(n, case Map.lookup n env of
+  let captureOps = [(n, case Map.lookup n outerEnv of
                           Just op -> op
                           Nothing -> LVar n LTInt64  -- fallback
                        ) | n <- captures]
@@ -2292,7 +2709,8 @@ liftLambda vars body = do
   -- block before lowering its body.
   let clsParam = ("_cls", LTPtr)
       lamParamBindings =
-        [(sourceName, sanitizeName sourceName, clmBinderTypeToLType binderType)
+        [(sourceName, sanitizeName sourceName,
+            clmBinderTypeToLType typeStorage binderType)
         | (sourceName, binderType) <- vars]
       lamParams = [(targetName, LTInt64)
         | (_, targetName, _) <- lamParamBindings]
@@ -2300,7 +2718,9 @@ liftLambda vars body = do
 
   -- Lower the body in a fresh sub-lowering context
   -- _cls and lambda params are in the initial env; captures will be loaded dynamically
-  let bodyEnv = Map.singleton "_cls" (LVar "_cls" LTPtr)
+  let bodyEnv = Map.fromList $
+        ("_cls", LVar "_cls" LTPtr) :
+        [(selfName, LVar "_cls" LTPtr) | selfName <- HSet.toList selfReferences]
   savedState <- getS
   let subState = emptyLowerState
         { lsEnv = bodyEnv
@@ -2311,6 +2731,8 @@ liftLambda vars body = do
         , lsLiftedCount = lsLiftedCount savedState  -- share counter
         , lsNullaryAsNull = lsNullaryAsNull savedState
         , lsClassMeta = lsClassMeta savedState
+        , lsMutableFunctions = lsMutableFunctions savedState
+        , lsTypeStorage = lsTypeStorage savedState
         }
 
   result <- liftIO $ runLowerM subState $ do
@@ -2375,26 +2797,12 @@ liftLambda vars body = do
   where
     isPrefixOfStr prefix' str = take (length prefix') str == prefix'
 
-clmBinderTypeToLType :: CLMExpr -> LType
-clmBinderTypeToLType binderType = case binderType of
-  CLMID "Int" -> LTInt64
-  CLMID "Int64" -> LTInt64
-  CLMID "Int32" -> LTInt32
-  CLMID "Int16" -> LTInt16
-  CLMID "Int8" -> LTInt8
-  CLMID "UInt64" -> LTWord64
-  CLMID "UInt32" -> LTWord32
-  CLMID "UInt16" -> LTWord16
-  CLMID "UInt8" -> LTWord8
-  CLMID "Byte" -> LTWord8
-  CLMID "Float64" -> LTFloat64
-  CLMID "Float32" -> LTFloat32
-  CLMID "Bool" -> LTBool
-  CLMID "Char" -> LTChar
-  CLMID "String" -> LTPtr
-  CLMID "Unit" -> LTPtr
-  CLMTYPED _ valueType -> clmBinderTypeToLType valueType
-  CLMEMPTY -> LTInt64
+clmBinderTypeToLType :: TypeStorageMap -> CLMExpr -> LType
+clmBinderTypeToLType typeStorage binderType = case binderType of
+  CLMID typeName -> Map.lookupDefault LTPtr typeName typeStorage
+  CLMTYPED _ valueType -> clmBinderTypeToLType typeStorage valueType
+  -- Parameterized carriers, Pi values, and aggregates use the provider's
+  -- pointer default unless a target operation specializes their payload.
   _ -> LTPtr
 
 -- ============================================================================
@@ -2476,7 +2884,10 @@ optimizeTailCalls blocks =
     optimizeBlock tailVars (LBlock bname instrs (LBr target)) =
         case reverse instrs of
             -- Non-void call whose result flows to return — check type compatibility
-            (cn, LCall fn args crt) : restRev | HSet.member cn tailVars && typeMatches crt ->
+            (cn, LCall fn args crt) : restRev
+              | HSet.member cn tailVars
+              , typeMatches crt
+              , flowsDirectlyToReturn cn target ->
                 LBlock bname (reverse restRev) (LTailCall fn args crt)
             -- Void call as last instruction before branch to merge/trampoline
             (_, LCall fn args LTVoid) : restRev | mergesIntoVoidRet target ->
@@ -2484,14 +2895,53 @@ optimizeTailCalls blocks =
             _ -> LBlock bname instrs (LBr target)
     optimizeBlock _ block = block
 
+    -- A value being returned somewhere downstream is not enough to make its
+    -- producer a tail call: the intervening CFG may still use it (for example,
+    -- as the storage allocated before a generated-array loop). Only cross
+    -- work-free trampoline and merge blocks here. Phi/copy nodes merely route
+    -- SSA values and therefore preserve tail position.
+    flowsDirectlyToReturn :: Name -> Name -> Bool
+    flowsDirectlyToReturn callName = go HSet.empty (HSet.singleton callName)
+      where
+        go visited routedNames target
+          | HSet.member target visited = False
+          | otherwise = case find ((== target) . lblockName) blocks of
+              Nothing -> False
+              Just (LBlock _ instrs term)
+                | all isRoutingInstruction instrs ->
+                  let routedNames' = foldl' routeInstruction routedNames instrs
+                  in case term of
+                    LBr next -> go (HSet.insert target visited) routedNames' next
+                    LRet (LVar resultName _) -> HSet.member resultName routedNames'
+                    _ -> False
+                | otherwise -> False
+
+        isRoutingInstruction (_, LPhi _ _) = True
+        isRoutingInstruction (_, LCopy _) = True
+        isRoutingInstruction _ = False
+
+        routeInstruction names (resultName, LPhi sources _)
+          | any (isRoutedOperand names . fst) sources = HSet.insert resultName names
+        routeInstruction names (resultName, LCopy source)
+          | isRoutedOperand names source = HSet.insert resultName names
+        routeInstruction names _ = names
+
+        isRoutedOperand names (LVar sourceName _) = HSet.member sourceName names
+        isRoutedOperand _ _ = False
+
     -- Check if a target label ultimately reaches ret void (through trampoline chains)
     mergesIntoVoidRet :: Name -> Bool
-    mergesIntoVoidRet target =
-        any (\b -> lblockName b == target &&
-                   case (lblockInstrs b, lblockTerm b) of
-                       ([], LBr next) -> mergesIntoVoidRet next
-                       (_, LRetVoid)  -> True
-                       _ -> False) blocks
+    mergesIntoVoidRet = go HSet.empty
+      where
+        go visited target
+          | HSet.member target visited = False
+          | otherwise =
+              any (\b -> lblockName b == target &&
+                    null (lblockInstrs b) &&
+                    case lblockTerm b of
+                      LBr next -> go (HSet.insert target visited) next
+                      LRetVoid -> True
+                      _ -> False) blocks
 
     -- Remove phi sources that come from blocks that now do tail calls
     -- (since those blocks no longer branch to the merge block).

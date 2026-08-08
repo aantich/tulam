@@ -281,6 +281,21 @@ unboxing, and representation. One shared layout map drives construction,
 projection, pattern matching, tracing/reference counting, transfer, and foreign
 ABI generation.
 
+### 5.8 Reflection boundary
+
+Semantic reflection and representation planning share stable semantic type
+identity but expose different information. `TypeRep`, `TypeCode`, `TypeView`,
+`DataShape`, and `DataCode` contain only checked target-neutral semantics.
+Compile-time derivation may traverse those semantic telescopes but cannot query
+primitive width, object offsets, packing, or instructions.
+
+After representation selection, each target freezes an internal `LayoutRep`
+for the semantic identity and specialization. It records parameter/result
+storage and aggregate ABI facts needed by the provider. `repr` evidence may
+influence that choice; it does not mutate semantic reflection or become an
+implicit cast. `RuntimeTypeRep` likewise exposes semantic identity rather than
+layout.
+
 ## 6. Conversion and Transfer
 
 The conversion hierarchy is:

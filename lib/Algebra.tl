@@ -190,9 +190,9 @@ algebra Eq(a:Type) = {
     law transitivity(x:a, y:a, z:a) = ((x == y) === True) ==> ((y == z) === True) ==> ((x == z) === True);
 
     derive {
-        function (==)(x:a, y:a) : Bool = structuralEq(x, y);
-        function (!=)(x:a, y:a) : Bool = not(structuralEq(x, y));
-        function (≠)(x:a, y:a) : Bool = not(structuralEq(x, y))
+        function (==)(x:a, y:a) : Bool = structuralEq(reflect(x), x, y);
+        function (!=)(x:a, y:a) : Bool = not(structuralEq(reflect(x), x, y));
+        function (≠)(x:a, y:a) : Bool = not(structuralEq(reflect(x), x, y))
     }
 };
 
@@ -223,13 +223,13 @@ algebra Ord(a:Type) extends Eq(a) = {
     law transitivity(x:a, y:a, z:a) = ((x ≤ y) === True) ==> ((y ≤ z) === True) ==> ((x ≤ z) === True);
 
     derive {
-        function compare(x:a, y:a) : Ordering = structuralCompare(x, y);
-        function (<)(x:a, y:a) : Bool = match structuralCompare(x, y) | LessThan -> True | _ -> False;
-        function (>)(x:a, y:a) : Bool = match structuralCompare(x, y) | GreaterThan -> True | _ -> False;
-        function (<=)(x:a, y:a) : Bool = match structuralCompare(x, y) | GreaterThan -> False | _ -> True;
-        function (>=)(x:a, y:a) : Bool = match structuralCompare(x, y) | LessThan -> False | _ -> True;
-        function (≤)(x:a, y:a) : Bool = match structuralCompare(x, y) | GreaterThan -> False | _ -> True;
-        function (≥)(x:a, y:a) : Bool = match structuralCompare(x, y) | LessThan -> False | _ -> True
+        function compare(x:a, y:a) : Ordering = structuralCompare(reflect(x), x, y);
+        function (<)(x:a, y:a) : Bool = match structuralCompare(reflect(x), x, y) | LessThan -> True | _ -> False;
+        function (>)(x:a, y:a) : Bool = match structuralCompare(reflect(x), x, y) | GreaterThan -> True | _ -> False;
+        function (<=)(x:a, y:a) : Bool = match structuralCompare(reflect(x), x, y) | GreaterThan -> False | _ -> True;
+        function (>=)(x:a, y:a) : Bool = match structuralCompare(reflect(x), x, y) | LessThan -> False | _ -> True;
+        function (≤)(x:a, y:a) : Bool = match structuralCompare(reflect(x), x, y) | GreaterThan -> False | _ -> True;
+        function (≥)(x:a, y:a) : Bool = match structuralCompare(reflect(x), x, y) | LessThan -> False | _ -> True
     }
 };
 
@@ -242,7 +242,7 @@ algebra Show(a:Type) = {
     function show(x:a) : String;
 
     derive {
-        function show(x:a) : String = structuralShow(x)
+        function show(x:a) : String = structuralShow(reflect(x), x)
     }
 };
 
@@ -280,7 +280,7 @@ algebra Hashable(a:Type) = {
     function hash(x:a) : Int;
 
     derive {
-        function hash(x:a) : Int = structuralHash(x)
+        function hash(x:a) : Int = structuralHash(reflect(x), x)
     }
 };
 

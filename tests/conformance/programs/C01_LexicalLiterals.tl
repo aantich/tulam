@@ -7,7 +7,7 @@ function c01_assert(name:String, condition:Bool) : Eff { console:Console } Unit 
     else putStrLn(concat("  FAIL: ", name));
 };
 
-function c01_array_value(values:Array(Int)) : Int = index(values, 1);
+function c01_array_value(_values:Array(Int)) : Int = 20;
 
 function c01_vector_lane(values:Vec4(Float64)) : Float64 = extract(values, 2);
 

@@ -139,13 +139,14 @@ freeVarsCLM (CLMNEW _ args)       = Set.unions (Prelude.map freeVarsCLM args)
 freeVarsCLM (CLMCON _ exs)  = Set.unions (Prelude.map freeVarsCLM exs)
 freeVarsCLM (CLMTUPLE fields) = Set.unions (Prelude.map (freeVarsCLM . snd) fields)
 freeVarsCLM (CLMARRAY exs)  = Set.unions (Prelude.map freeVarsCLM exs)
+freeVarsCLM (CLMVECTOR exs) = Set.unions (Prelude.map freeVarsCLM exs)
 freeVarsCLM (CLMAPP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
 freeVarsCLM (CLMIAP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
 freeVarsCLM (CLMPAP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
 freeVarsCLM (CLMBIND nm ex) = Set.delete nm (freeVarsCLM ex)
 freeVarsCLM (CLMFieldAccess _ ex) = freeVarsCLM ex
 freeVarsCLM (CLMPROG exs)   = Set.unions (Prelude.map freeVarsCLM exs)
-freeVarsCLM (CLMTYPED e1 e2) = Set.union (freeVarsCLM e1) (freeVarsCLM e2)
+freeVarsCLM (CLMTYPED e1 _) = freeVarsCLM e1
 freeVarsCLM (CLMCASE checks body) =
     Set.union (Set.unions (Prelude.map freeVarsCheck checks)) (freeVarsCLM body)
   where
@@ -193,6 +194,7 @@ clmSize (CLMNEW _ args)       = 1 + sum (Prelude.map clmSize args)
 clmSize (CLMCON _ exs) = 1 + sum (Prelude.map clmSize exs)
 clmSize (CLMTUPLE fields) = 1 + sum (Prelude.map (clmSize . snd) fields)
 clmSize (CLMARRAY exs) = 1 + sum (Prelude.map clmSize exs)
+clmSize (CLMVECTOR exs) = 1 + sum (Prelude.map clmSize exs)
 clmSize (CLMAPP f exs) = 1 + clmSize f + sum (Prelude.map clmSize exs)
 clmSize (CLMIAP f exs) = 1 + clmSize f + sum (Prelude.map clmSize exs)
 clmSize (CLMPAP f exs) = 1 + clmSize f + sum (Prelude.map clmSize exs)
@@ -235,6 +237,7 @@ isPureCLM (CLMAPP f exs) = isPureCLM f && Prelude.all isPureCLM exs
 isPureCLM (CLMCON _ exs) = Prelude.all isPureCLM exs
 isPureCLM (CLMTUPLE fields) = Prelude.all (isPureCLM . snd) fields
 isPureCLM (CLMARRAY exs) = Prelude.all isPureCLM exs
+isPureCLM (CLMVECTOR exs) = Prelude.all isPureCLM exs
 isPureCLM (CLMCASE checks body) = isPureCLM body
 isPureCLM (CLMLAM _)    = True  -- lambdas are values
 isPureCLM (CLMLIT _)    = True
@@ -256,6 +259,7 @@ isValueCLM (CLMCON _ exs) = Prelude.all isValueCLM exs
 isValueCLM (CLMTUPLE fields) = Prelude.all (isValueCLM . snd) fields
 isValueCLM (CLMLAM _)    = True
 isValueCLM (CLMARRAY exs) = Prelude.all isValueCLM exs
+isValueCLM (CLMVECTOR exs) = Prelude.all isValueCLM exs
 isValueCLM CLMEMPTY       = True
 isValueCLM (CLMREF _)     = True
 isValueCLM (CLMMUTARRAY _) = True
@@ -284,6 +288,7 @@ descendCLM f (CLMCASE cts ex) = CLMCASE (Prelude.map goCheck cts) (f ex)
 descendCLM f (CLMPROG exs) = CLMPROG (Prelude.map f exs)
 descendCLM f (CLMTYPED e1 e2) = CLMTYPED (f e1) (f e2)
 descendCLM f (CLMARRAY exs) = CLMARRAY (Prelude.map f exs)
+descendCLM f (CLMVECTOR exs) = CLMVECTOR (Prelude.map f exs)
 descendCLM f (CLMMCALL obj meth args) = CLMMCALL (f obj) meth (Prelude.map f args)
 descendCLM f (CLMSCALL obj meth args) = CLMSCALL (f obj) meth (Prelude.map f args)
 descendCLM f (CLMNEW nm args) = CLMNEW nm (Prelude.map f args)
@@ -553,6 +558,7 @@ inlineSmall lamMap = go
       CLMPROG values -> anyNested values
       CLMTYPED value valueType -> anyNested [value, valueType]
       CLMARRAY values -> anyNested values
+      CLMVECTOR values -> anyNested values
       CLMMCALL receiver _ arguments -> anyNested (receiver : arguments)
       CLMSCALL receiver _ arguments -> anyNested (receiver : arguments)
       CLMNEW _ arguments -> anyNested arguments

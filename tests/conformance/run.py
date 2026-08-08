@@ -152,21 +152,41 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
 
     focused_cases = [case for case in cases if "focusedPhase" in case]
     focused_phases = {case["focusedPhase"] for case in focused_cases}
-    completed_through = max(
-        gate["phase"] for gate in catalog.get("completedPhaseGates", [])
-    )
-    expected_focused_phases = set(range(completed_through + 1))
+    declared_phases = [
+        gate["phase"]
+        for gate_name in ("completedPhaseGates", "plannedPhaseGates")
+        for gate in catalog.get(gate_name, [])
+    ]
+    declared_through = max(declared_phases)
+    expected_focused_phases = set(range(declared_through + 1))
     if focused_phases != expected_focused_phases:
         raise ValueError(
-            "focused phase programs must cover completed Phases 0 through "
-            f"{completed_through}"
+            "focused phase programs must cover declared Phases 0 through "
+            f"{declared_through}"
         )
+    completed_phases = {
+        gate["phase"] for gate in catalog.get("completedPhaseGates", [])
+    }
+    planned_phases = {
+        gate["phase"] for gate in catalog.get("plannedPhaseGates", [])
+    }
     for case in focused_cases:
-        if (case["baseline"] != "pass" or case["expectation"] != "execute"
+        phase = case["focusedPhase"]
+        common_invalid = (case["expectation"] != "execute"
                 or "llvm" not in case["targets"]
-                or "llvm" not in case.get("assertions", {})):
+                or "llvm" not in case.get("assertions", {}))
+        if common_invalid:
             raise ValueError(
-                f"focused phase case {case['id']} must pass LLVM execution"
+                f"focused phase case {case['id']} must define LLVM execution"
+            )
+        if phase in completed_phases and case["baseline"] != "pass":
+            raise ValueError(
+                f"focused completed-phase case {case['id']} must pass LLVM execution"
+            )
+        if (phase in planned_phases and case["baseline"] == "xfail"
+                and case.get("knownGap", {}).get("phase") != phase):
+            raise ValueError(
+                f"focused planned-phase case {case['id']} has the wrong gap owner"
             )
 
     undercovered = [

@@ -18,7 +18,7 @@ module Compiler.RuntimeCore
   ) where
 
 import CLM
-import Logs (SourceInfo)
+import ElabMetadata (ElabOrigin)
 import Surface (Expr, Name)
 
 import qualified Data.HashMap.Strict as Map
@@ -42,7 +42,7 @@ data RuntimeCoreProgram = RuntimeCoreProgram
   { runtimeEntryPoints :: [Name]
   , runtimeFunctions :: HashMap Name CLMLam
   , runtimeSignatures :: HashMap Name RuntimeSignature
-  , runtimeOrigins :: HashMap Name SourceInfo
+  , runtimeOrigins :: HashMap Name ElabOrigin
   } deriving (Show, Eq, Generic)
 
 -- | Target capabilities enforced at the last shared-core boundary.
@@ -127,6 +127,8 @@ validateRuntimeCore policy program = entryProblems ++ concatMap validateFunction
           CLMMUTARRAY arrayId | runtimeRejectOpaqueHandles policy ->
             [problem owner "compile-time mutable-array handle escaped"
               ("mutable array " ++ show arrayId)]
+          CLMERR message _ ->
+            [problem owner "error node escaped into runtime core" message]
           CLMTUPLE fields -> widthProblem owner "tuple" (length fields)
           CLMCON tag fields -> widthProblem owner ("constructor " ++ show tag) (length fields)
           CLMNEW className fields -> widthProblem owner ("class " ++ className) (length fields)
@@ -143,8 +145,11 @@ validateRuntimeCore policy program = entryProblems ++ concatMap validateFunction
           CLMFieldAccess _ value -> scan owner value
           CLMCASE checks body -> concatMap scanCheck checks ++ scan owner body
           CLMPROG values -> concatMap (scan owner) values
-          CLMTYPED value valueType -> scan owner value ++ scan owner valueType
+          -- Type metadata is checked before RuntimeCore and is not an
+          -- executable reference edge.
+          CLMTYPED value _ -> scan owner value
           CLMARRAY values -> concatMap (scan owner) values
+          CLMVECTOR values -> concatMap (scan owner) values
           CLMMCALL receiver _ arguments -> scan owner receiver ++ concatMap (scan owner) arguments
           CLMSCALL receiver _ arguments -> scan owner receiver ++ concatMap (scan owner) arguments
           CLMNEW _ arguments -> concatMap (scan owner) arguments
@@ -194,6 +199,7 @@ runtimeCoreNodeCount = sum . map lambdaSize . Map.elems . runtimeFunctions
       CLMPROG values -> sum (map expressionSize values)
       CLMTYPED value valueType -> expressionSize value + expressionSize valueType
       CLMARRAY values -> sum (map expressionSize values)
+      CLMVECTOR values -> sum (map expressionSize values)
       CLMMCALL receiver _ arguments -> expressionSize receiver + sum (map expressionSize arguments)
       CLMSCALL receiver _ arguments -> expressionSize receiver + sum (map expressionSize arguments)
       CLMNEW _ arguments -> sum (map expressionSize arguments)
@@ -236,8 +242,9 @@ runtimeCoreReferences = Set.unions . map lambdaReferences
       CLMFieldAccess _ value -> references value
       CLMCASE checks body -> Set.unions (references body : map checkReferences checks)
       CLMPROG values -> programReferences Set.empty values
-      CLMTYPED value valueType -> unionAll [value, valueType]
+      CLMTYPED value _ -> unionAll [value]
       CLMARRAY values -> unionAll values
+      CLMVECTOR values -> unionAll values
       CLMMCALL receiver _ arguments -> unionAll (receiver : arguments)
       CLMSCALL receiver _ arguments -> unionAll (receiver : arguments)
       CLMNEW _ arguments -> unionAll arguments

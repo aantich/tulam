@@ -9,10 +9,10 @@ module Compiler.TargetProvider
   ( TargetProfileId(..)
   , SemanticTypeId(..)
   , ProviderOperationId(..)
-  , TypeRepresentation(..)
+  , LayoutRep(..)
   , TargetProviderPlan(..)
   , semanticTypeId
-  , lookupTypeRepresentation
+  , lookupLayoutRep
   , lookupProviderOperation
   ) where
 
@@ -70,7 +70,7 @@ semanticTypeId expression = SemanticTypeId (go expression)
 -- | A type can have a value representation distinct from its ABI return
 -- representation.  Native Unit, for example, remains a value internally but
 -- is returned as C/LLVM void by foreign functions.
-data TypeRepresentation storage = TypeRepresentation
+data LayoutRep storage = LayoutRep
   { providerValueStorage :: storage
   , providerReturnStorage :: storage
   } deriving (Show, Eq, Generic)
@@ -81,16 +81,16 @@ data TypeRepresentation storage = TypeRepresentation
 data TargetProviderPlan storage operation = TargetProviderPlan
   { providerTargetProfile :: TargetProfileId
   , providerTypeRepresentations :: HashMap SemanticTypeId
-      (TypeRepresentation storage)
-  , providerDefaultRepresentation :: TypeRepresentation storage
+      (LayoutRep storage)
+  , providerDefaultRepresentation :: LayoutRep storage
   , providerOperations :: HashMap ProviderOperationId operation
   } deriving (Show, Eq, Generic)
 
-lookupTypeRepresentation
+lookupLayoutRep
   :: SemanticTypeId
   -> TargetProviderPlan storage operation
-  -> TypeRepresentation storage
-lookupTypeRepresentation typeId plan = Map.lookupDefault
+  -> LayoutRep storage
+lookupLayoutRep typeId plan = Map.lookupDefault
   (providerDefaultRepresentation plan) typeId
   (providerTypeRepresentations plan)
 

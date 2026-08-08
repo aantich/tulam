@@ -21,6 +21,8 @@ Use these documents when the guide's user-facing explanation is not enough.
 - [Effect Design](../EffectDesign.md) — rows, handlers, resumptions.
 - [Class Design](../ClassDesign.md) — classes and nominal subtyping.
 - [Primitive Design](../PrimitiveDesign.md) — intrinsics, repr, numerical work.
+- [Reflection Design](../ReflectionDesign.md) — typed codes, computed data,
+  procedural derivation, runtime metadata, and layout separation.
 - [Concurrency Design](../ConcurrencyDesign.md) — structured concurrency.
 - [Diagnostic Design](../DiagnosticDesign.md) — diagnostics and events.
 - [Codegen Design](../CodegenDesign.md) — canonical executable pipeline.
@@ -35,4 +37,3 @@ Use these documents when the guide's user-facing explanation is not enough.
 
 Focused and historical documents never override the authority order defined in
 [Design Index](../DesignIndex.md).
-

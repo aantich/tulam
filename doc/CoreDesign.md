@@ -190,6 +190,14 @@ Refinements are branch-local and cannot leak through unresolved metavariables.
 Strict positivity is mandatory for types used in compile-time normalization or
 logical evidence. Negative occurrences are compile errors.
 
+### 6.1 Computed inductive declarations
+
+A computed data declaration evaluates to a checked `DataCode`, validates that
+code, and materializes the same constructor telescope registered by a written
+declaration. Positivity, GADT result checking, constructor tags, and interface
+identity are applied after materialization. Generated data therefore adds no
+second inductive calculus and no alternate backend representation.
+
 ## 7. Equality
 
 ### 7.1 Definitional equality
@@ -222,6 +230,18 @@ preserving concrete mismatch rejection.
 The compiler marks definitions eligible for type-level reduction after
 termination and effect checks. Runtime functions remain callable from terms but
 opaque to conversion unless separately proved total.
+
+### 7.4 Scope-safe semantic codes
+
+Compile-time reflection codes are a quoted view of already checked core types,
+not raw Surface syntax. Bound variables use de Bruijn-style scope indices;
+nominal references retain semantic identity; Pi, telescope, effect, and row
+nodes preserve their core structure. A code is indexed by context and universe.
+
+Quoting and reification validate every binder index. Reification cannot move a
+code under fewer binders, fabricate a nominal identity, or transform an n-ary
+telescope into binary Sigma nesting. Opaque interfaces omit representation and
+constructor code before export.
 
 ## 8. Evidence and Coherence
 
@@ -286,6 +306,12 @@ reachable code. Every node carries or can recover:
 - relevance and multiplicity;
 - normalized target-neutral call kind;
 - representation/transfer boundaries where semantically requested.
+
+Semantic type descriptors used by interfaces, reflection, and derivation are
+constructed from this checked layer. Computed-data evaluation and derivation
+must finish before closed Stage-R. `TypeRep`, `TypeCode`, `DataCode`,
+`TypeView`, `DataShape`, derivation effects, and structural plan primitives are
+compile-time values and are rejected if reachable in RuntimeCore.
 
 Fallback `ESurface` nodes are permitted only for declarations proven unreachable
 or syntax erased before all backends. A reachable fallback is a compiler error.

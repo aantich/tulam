@@ -22,6 +22,9 @@ target and is enforced structurally in the implementation:
 Source
   -> parse and source desugaring
   -> name/module/interface resolution
+  -> evaluate and materialize checked computed data declarations
+  -> build target-neutral semantic type descriptors
+  -> execute requested algebra derivation and infer evidence requirements
   -> positivity, required termination, and coverage checks
   -> bidirectional type/effect/elaboration
   -> explicit evidence, coercions, handlers, Pi/telescope terms (Stage-R)
@@ -57,7 +60,7 @@ The following are architectural invariants, not migration preferences:
 1. `Pipeline.hs` owns source desugaring and environment construction only. It
    does not create executable core or emit target code.
 2. `Environment` stores source declarations, checked/elaborated declarations,
-   Stage-R, and semantic metadata. It never stores an environment-wide
+   Stage-R, and target-neutral semantic type descriptors. It never stores an environment-wide
    RuntimeCore/CLM program or target artifact.
 3. `RuntimeCoreProgram` is created once per requested artifact from closed,
    reachable Stage-R. It is immutable and contains its own entry points,
@@ -70,6 +73,9 @@ The following are architectural invariants, not migration preferences:
 6. Interactive tools, when rebuilt, must call this exact artifact builder. An
    evaluator, REPL cache, or convenience command is never allowed to become a
    second compiler pipeline.
+7. Computed `DataCode` declarations and procedural derivation finish before
+   closed Stage-R. Compile-time reflection values, derivation operations, and
+   structural plan primitives are illegal in RuntimeCore.
 
 The compiled REPL now satisfies this invariant. Its hidden expression entries
 flow through the same artifact builder and provider boundary as batch native
@@ -107,6 +113,16 @@ Contains:
 
 Reachable generic `ESurface` fallback is forbidden.
 
+The checked environment also carries one `SemanticTypeDescriptor` per nominal
+declaration. Descriptors retain semantic IDs, universes, visibility, type
+parameters, flat constructor/field telescopes, GADT results, and class method
+signatures. They contain no provider layout. Public interfaces remove private
+descriptors and erase opaque representation/constructor details before hashing.
+
+Computed data and derivation consume this descriptor layer. Their output is
+ordinary checked declarations/evidence represented in Stage-R; the descriptor
+itself is metadata, not an executable IR alternative.
+
 ### 3.3 CLM
 
 CLM remains a useful strict, flat tuple/constructor/function IR for evaluated code. It
@@ -116,7 +132,10 @@ not unsupported lowering.
 
 For compiled artifacts, CLM bodies are carried in an immutable
 `RuntimeCoreProgram` together with their entry points, checked runtime
-signatures, and source origins. This aggregate is the canonical executable-core
+signatures, and complete Stage-R origin chains. A specialized declaration
+retains its source origin and appends its deterministic specialization identity;
+the chain is never collapsed back to an unstructured source point. This
+aggregate is the canonical executable-core
 boundary. Target providers consume it without consulting Surface declarations,
 or mutable compiler state. There is no environment-wide CLM program and no
 Surface-to-CLM compatibility converter. Runtime CLM exists only inside the
@@ -183,6 +202,14 @@ contributing executable code. Trace telemetry records each bounded selection
 decision. Retaining evidence is an explicit observed decision, never a silent
 fallback caused by losing the provider tag or duplicating an encoded key.
 
+Stage-R evidence witnesses retain their semantic type arguments as structured
+type terms. A rendered semantic type key may name a specialization or cache
+entry, but it is never reparsed to recover `Maybe(Int)`, a dependent index, or
+another parameterized type. Specialization substitutes those terms
+structurally, then closes lexical evidence against the specialized requirement
+telescope. Hidden evidence binders and witness arguments therefore remain
+positionally aligned through specialization and RuntimeCore closure.
+
 ### 4.1 Frozen declarative provider plans
 
 Backend libraries own associations; provider implementations own encodings.
@@ -203,6 +230,13 @@ freezing is the registered `provider.freeze` pass between shared optimization
 and provider-owned LIR lowering, so diagnostics and tracing apply uniformly to
 future providers.
 
+Each selected semantic type/specialization maps to one provider `LayoutRep`
+inside this frozen plan. `LayoutRep` records value and result storage plus the
+provider ABI facts needed by retained fields and aggregates. It is derived from
+semantic identity and checked representation evidence after all compile-time
+reflection has finished. Portable `TypeRep`/`DataCode` consumers cannot inspect
+it.
+
 The provider still defines the finite vocabulary and mechanics of its target.
 For example, it defines how `LLVMI64` is represented by LIR/LLVM, how the
 provider operation `add` is emitted, how an LLVM intrinsic declaration is
@@ -214,6 +248,14 @@ Unknown storage descriptors, unsupported operations/arity, incomplete
 representation instances, and invalid extern kinds fail while the plan is
 frozen. A provider must never silently recover a missing declaration using a
 source-name heuristic or a second built-in operation registry.
+
+Provider freezing validates the selected target overlay as one complete schema
+before artifact reachability removes unused operations. Supporting declarations
+may therefore constrain and validate a representation-polymorphic operation
+family without becoming executable dependencies. Only after that validation
+does the provider plan retain operations referenced by the verified optimized
+artifact. A checked direct target extern lowers directly to the corresponding
+provider operation; it must not be reconstructed as residual evidence dispatch.
 
 The current native plan covers primitive value/return storage and all reachable
 declared extern operations. Native mutable references and homogeneous arrays
@@ -233,6 +275,16 @@ typed stack slot; ordinary LLVM scalar promotion can then erase the slot. This
 analysis never guesses through an unknown call, returned value, stored value,
 or captured continuation. Aggregate reuse remains gated on the ownership model
 because nonescape alone does not prove uniqueness.
+
+Immutable `Array(a)` operation providers use the same representation discipline.
+The canonical `Indexable(Array)` evidence is polymorphic in `a`, so it never
+selects a monomorphic `Array(Int)` extern for every specialization. Artifact
+planning retains the checked element type, provider freezing derives its storage
+descriptor, and the frozen operation ABI carries that descriptor into indexed
+load, slice, and update lowering. Literal, parameter, compact scalar, pointer,
+nested-array, and closure element representations pass native acceptance.
+Future bulk operations must extend this relational schema; source-name
+heuristics and target-side Tulam type switches remain forbidden.
 
 Aggregate/object layout defaults, constructor roles, unboxed Boolean
 constructor identity, discovery of specialized mutable-operation roles, runtime
@@ -272,7 +324,8 @@ Backends may retain generics (managed), erase them (JS), or monomorphize
 ## 6. Erasure and Layout
 
 One shared erasure pass removes compile-time-only universes, indices, proofs,
-evidence, and placement values. It emits typed-to-runtime layout maps for:
+evidence, reflection codes, derivation operations, and placement values. It
+emits typed-to-runtime layout maps for:
 
 - constructor/telescope fields;
 - closure captures;
@@ -292,6 +345,11 @@ debug metadata, and transfer use the same result.
 Resolved direct calls use stable declaration IDs. Evidence calls either inline,
 specialize, pass a dictionary, or use a target dispatch table. Unresolved
 implicit dispatch is a plan error.
+
+Evidence dispatch is closed from the structured witness terms in Stage-R.
+RuntimeCore may contain an explicit retained dictionary call, but it cannot
+contain a pretty-printed type reconstructed as a nominal identifier or an
+unresolved lexical evidence name after specialization.
 
 ### 7.2 Classes
 
@@ -339,6 +397,14 @@ Noncapturing closures may become function pointers/static methods. Nonescaping
 closures can stack allocate/inline. Escaping closures use target-native
 delegates/functions/objects or native closure records.
 
+The current native closure fallback transports each argument, result, and
+capture in one machine word and restores provider-selected atomic storage at the
+lifted entry. A semantic `Unit` result has no LLVM SSA value, so crossing a
+closure boundary materializes its unique payload as the zero transport word.
+A lambda expression is always a closure pointer even when historical CLM
+annotations describe its codomain; those annotations may guide invocation but
+must not coerce the closure object itself.
+
 Portable cross-target closures require explicit portable-function evidence and
 capture validation. Arbitrary closures do not move between targets.
 
@@ -367,6 +433,30 @@ The target-neutral effect lowering pipeline:
 
 Effectful optimization preserves order, handler scope, resume count,
 cancellation, and failure. Pure code does not carry a universal handler stack.
+
+For a statically known lexical handler whose handled body reaches a recursive
+or mutually recursive effectful call graph, shared effect lowering emits one
+handler-local recursive worker closure before the target-provider boundary.
+The worker ABI is target-neutral:
+
+```text
+worker(function-selector, flat-argument-tuple, on-success, on-abort)
+```
+
+The selector identifies a member of the closed reachable call graph. The
+argument payload is one canonical flat n-tuple, never a nested pair encoding.
+Normal function exits invoke `on-success`; an abortive handler arm invokes
+`on-abort`, bypassing every pending success continuation. Only the root success
+continuation applies the handler `return` clause. The root abort continuation
+does not. The handler `finally` clause encloses the worker invocation once and
+therefore runs exactly once on either exit path.
+
+The worker is a lexical RuntimeCore binding, not an environment-wide generated
+function or a target-provider special case. Effect reification must preserve
+such administrative bindings and their sequential scope. Nested continuations
+capture the owning worker closure; only the worker's own recursive reference
+uses its closure self parameter. RuntimeCore verification and backend tests
+must reject any unbound generated worker reference.
 
 ## 12. Laziness
 

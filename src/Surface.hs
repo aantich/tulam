@@ -299,6 +299,9 @@ data Expr =
   | Statements [Expr] -- for Action body, simply a list of statements to execute in order
   | SumType Lambda -- sum type definition, which is also basically a lambda with 
   -- body expression being a tuple of Lambdas which are constructors
+  | ComputedType Expr
+    -- Compile-time DataCode expression used only as a SumType Lambda body.
+    -- It is materialized before checking and cannot reach executable IR.
   | UnaryOp Name Expr
   | BinaryOp Name Expr Expr
   | U Level -- Universe hierarchy: U (LConst 0) = Type, U (LConst 1) = Kind, etc.
@@ -488,6 +491,7 @@ traverseExpr f (Function lam) = Function $ lam { body = f $ traverseExpr f (body
 traverseExpr f (Action lam) = Action $ lam { body = f $ traverseExpr f (body lam) }
 traverseExpr f (Structure lam si) = Structure (lam { body = f $ traverseExpr f (body lam) }) si
 traverseExpr f (SumType lam) = SumType $ lam { body = f $ traverseExpr f (body lam) }
+traverseExpr f (ComputedType e) = ComputedType (f $ traverseExpr f e)
 -- TODO: CHECK IF THIS IS THE CORRECT TRAVERSAL: !!!!
 traverseExpr f (Constructors lams) = Constructors $ map (\l-> l {body = f $ traverseExpr f (body l) } ) lams
 traverseExpr f (Binding (Var nm tp val)) = Binding (Var nm (f $ traverseExpr f tp) (f $ traverseExpr f val))
@@ -716,6 +720,7 @@ instance PrettyPrint Expr where
     ++ showListRoBr ppr (params lam)
     ++ pprTyp (lamType lam) ++ " = "
     ++ pprConstructors (body lam)
+  ppr (ComputedType e) = ppr e
   ppr (Instance nm mTag targs impls reqs) = (as [bold,green] "instance ") ++ nm
     ++ showListRoBr ppr targs
     ++ maybe "" (\t -> " as " ++ t) mTag

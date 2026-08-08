@@ -39,6 +39,7 @@ import qualified Data.Text.Encoding as TE
 import qualified Data.ByteString as BS
 import Compiler.JITWorker (JITWorker)
 import Compiler.Toolchain (ToolchainBundle)
+import Compiler.SemanticType (SemanticTypeDescriptor, publicTypeDescriptor)
 
 type NameMap = HashMap Name
 type LTProgram = [(Expr, SourceInfo)]
@@ -163,6 +164,7 @@ emptyModuleEnv = ModuleEnv {
 allEnvNames :: Environment -> Set.Set Name
 allEnvNames env = Set.unions
     [ Set.fromList (Map.keys (types env))
+    , Set.fromList (Map.keys (semanticTypes env))
     , Set.fromList (Map.keys (constructors env))
     , Set.fromList (Map.keys (topLambdas env))
     , Set.fromList (Map.keys (topBindings env))
@@ -177,6 +179,8 @@ allEnvNames env = Set.unions
 removeNames :: Set.Set Name -> Environment -> Environment
 removeNames names env = env
     { types = Map.filterWithKey (\k _ -> not (Set.member k names)) (types env)
+    , semanticTypes = Map.filterWithKey (\k _ -> not (Set.member k names))
+        (semanticTypes env)
     , constructors = Map.filterWithKey (\k _ -> not (Set.member k names)) (constructors env)
     , topLambdas = Map.filterWithKey (\k _ -> not (Set.member k names)) (topLambdas env)
     , topBindings = Map.filterWithKey (\k _ -> not (Set.member k names)) (topBindings env)
@@ -201,6 +205,10 @@ removeNames names env = env
 sliceEnvironment :: Set.Set Name -> Environment -> Environment
 sliceEnvironment keepNames env = env
     { types = Map.filterWithKey (\k _ -> Set.member k keepNames) (types env)
+    , semanticTypes = Map.mapMaybeWithKey
+        (\k descriptor -> if Set.member k keepNames
+          then publicTypeDescriptor descriptor else Nothing)
+        (semanticTypes env)
     , constructors = Map.filterWithKey (\k _ -> Set.member k keepNames) (constructors env)
     , topLambdas = Map.filterWithKey (\k _ -> Set.member k keepNames) (topLambdas env)
     , topBindings = Map.filterWithKey (\k _ -> Set.member k keepNames) (topBindings env)
@@ -255,6 +263,7 @@ instanceKeyMatches key keepNames =
 mergeEnvironment :: Environment -> Environment -> Environment
 mergeEnvironment base overlay = Environment
     { types = Map.union (types overlay) (types base)
+    , semanticTypes = Map.union (semanticTypes overlay) (semanticTypes base)
     , constructors = Map.union (constructors overlay) (constructors base)
     , topLambdas = Map.union (topLambdas overlay) (topLambdas base)
     , topBindings = Map.union (topBindings overlay) (topBindings base)
@@ -321,8 +330,11 @@ data HandlerDeclInfo = HandlerDeclInfo
 instance Binary HandlerDeclInfo
 
 data Environment = Environment {
-    -- Map that keeps all our TypeReps in the current environment
+    -- Canonical source declarations keyed by their public/compiler name.
     types        :: NameMap Expr,
+    -- Checked target-neutral descriptors shared by derivation, reflection,
+    -- interfaces, and runtime-metadata planning.
+    semanticTypes :: NameMap SemanticTypeDescriptor,
     constructors :: NameMap (Lambda, Int),
     -- constructors are stored with their number inside the sum type
     topLambdas   :: NameMap Lambda,
@@ -420,6 +432,7 @@ instance Binary ClassMeta where
 instance Binary Environment where
     put env = do
         putHashMap (types env)
+        putHashMap (semanticTypes env)
         putHashMap (constructors env)
         putHashMap (topLambdas env)
         putHashMap (topBindings env)
@@ -446,7 +459,7 @@ instance Binary Environment where
         putNestedHashMap (targetInstances env)
         putNestedHashMap (targetHandlers env)
         putNestedHashMap (targetExterns env)
-    get = Environment <$> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
+    get = Environment <$> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
@@ -456,6 +469,7 @@ instance Binary Environment where
 
 initialEnvironment = Environment {
     types       = Map.empty,
+    semanticTypes = Map.empty,
     constructors = Map.empty,
     topLambdas  = Map.empty,
     topBindings = Map.empty,
@@ -1318,6 +1332,15 @@ addEvidenceDecl decl env =
                 : lawValidations law }
         laws' = Map.adjust (Prelude.map attach) (evidenceStructure decl) (lawDecls env)
     in env { evidenceDecls = evidence', lawDecls = laws' }
+
+setEvidenceRequirements :: EM.SemanticId -> [Expr] -> Environment -> Environment
+setEvidenceRequirements wanted requirements env = env
+    { evidenceDecls = Map.map (Prelude.map update) (evidenceDecls env) }
+  where
+    update declaration
+      | evidenceDeclId declaration == wanted = declaration
+          { evidenceRequires = requirements }
+      | otherwise = declaration
 
 lookupEvidenceDecls :: Name -> [Expr] -> Maybe Name -> Environment -> [EvidenceDecl]
 lookupEvidenceDecls structureName typeArgs tag env =

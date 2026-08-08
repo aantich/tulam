@@ -311,6 +311,64 @@ extern "C" void* tlm_mutarray_alloc(int64_t size, uint64_t initBits,
     return storage;
 }
 
+static size_t checked_array_bytes(int64_t size, int64_t elementBytes) {
+    if (size < 0 || elementBytes <= 0 || elementBytes > 8) {
+        std::fprintf(stderr, "tulam runtime error: invalid array layout\n");
+        std::abort();
+    }
+    const auto count = static_cast<size_t>(size);
+    const auto stride = static_cast<size_t>(elementBytes);
+    if (count > (std::numeric_limits<size_t>::max() - sizeof(int64_t)) / stride) {
+        std::fprintf(stderr, "tulam runtime error: array size overflow\n");
+        std::abort();
+    }
+    return sizeof(int64_t) + count * stride;
+}
+
+extern "C" void* tlm_array_slice(const void* source, int64_t start,
+                                  int64_t end, int64_t elementBytes) {
+    int64_t length = 0;
+    std::memcpy(&length, source, sizeof(length));
+    if (start < 0 || end < start || end > length) {
+        std::fprintf(stderr, "tulam runtime error: array slice out of bounds\n");
+        std::abort();
+    }
+    const int64_t resultLength = end - start;
+    const size_t resultBytes = checked_array_bytes(resultLength, elementBytes);
+    auto* result = static_cast<unsigned char*>(std::malloc(resultBytes));
+    if (result == nullptr) {
+        std::fprintf(stderr, "tulam runtime error: out of memory\n");
+        std::abort();
+    }
+    std::memcpy(result, &resultLength, sizeof(resultLength));
+    const auto* sourcePayload = static_cast<const unsigned char*>(source)
+        + sizeof(int64_t) + static_cast<size_t>(start * elementBytes);
+    std::memcpy(result + sizeof(int64_t), sourcePayload,
+                static_cast<size_t>(resultLength * elementBytes));
+    return result;
+}
+
+extern "C" void* tlm_array_update(const void* source, int64_t index,
+                                   uint64_t valueBits, int64_t elementBytes) {
+    int64_t length = 0;
+    std::memcpy(&length, source, sizeof(length));
+    if (index < 0 || index >= length) {
+        std::fprintf(stderr, "tulam runtime error: array update out of bounds\n");
+        std::abort();
+    }
+    const size_t totalBytes = checked_array_bytes(length, elementBytes);
+    auto* result = static_cast<unsigned char*>(std::malloc(totalBytes));
+    if (result == nullptr) {
+        std::fprintf(stderr, "tulam runtime error: out of memory\n");
+        std::abort();
+    }
+    std::memcpy(result, source, totalBytes);
+    std::memcpy(result + sizeof(int64_t)
+                    + static_cast<size_t>(index * elementBytes),
+                &valueBits, static_cast<size_t>(elementBytes));
+    return result;
+}
+
 // Compatibility ABI for declarative externs used as first-class values. The
 // specialized direct path above is the canonical mutable-array lowering.
 

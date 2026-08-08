@@ -66,6 +66,7 @@ data CLMExpr =
   | CLMLIT Literal
   | CLMU Level -- Universe hierarchy: CLMU (LConst 0) = Type, CLMU (LConst 1) = Kind, etc.
   | CLMARRAY [CLMExpr] -- array of CLM expressions
+  | CLMVECTOR [CLMExpr] -- fixed-lane portable vector value
   | CLMREF Int -- opaque mutable reference handle (backed by IORef at runtime)
   | CLMMUTARRAY Int -- opaque mutable array handle (backed by IORef [CLMExpr] at runtime)
   -- Class system nodes
@@ -93,7 +94,13 @@ evalPatternChecks [] = True
 evalPatternChecks (ct:cts) = if runPatternCheck ct then evalPatternChecks cts else False
 
 runPatternCheck :: CLMPatternCheck -> Bool
+runPatternCheck (CLMCheckTag ct (CLMTYPED value _)) =
+    runPatternCheck (CLMCheckTag ct value)
+runPatternCheck (CLMCheckLit lit (CLMTYPED value _)) =
+    runPatternCheck (CLMCheckLit lit value)
 runPatternCheck (CLMCheckTag (ConsTag _ i) (CLMCON (ConsTag _ i1) _)) = (i == i1)
+runPatternCheck (CLMCheckTag (ConsTag expected _) (CLMNEW actual _)) =
+    expected == actual
 runPatternCheck (CLMCheckLit lit (CLMLIT lit2)) = (lit == lit2)
 -- Handle field access in pattern checks: evaluate the access inline
 runPatternCheck (CLMCheckTag ct (CLMFieldAccess ("", n) (CLMCON tag tuple)))
@@ -104,6 +111,10 @@ runPatternCheck (CLMCheckTag ct (CLMFieldAccess (nm, n) (CLMCON tag tuple)))
     | n >= 0 && n < length tuple = runPatternCheck (CLMCheckTag ct (tuple !! n))
 runPatternCheck (CLMCheckLit lit (CLMFieldAccess (nm, n) (CLMCON _ tuple)))
     | n >= 0 && n < length tuple = runPatternCheck (CLMCheckLit lit (tuple !! n))
+runPatternCheck (CLMCheckTag ct (CLMFieldAccess (_, n) (CLMNEW _ fields)))
+    | n >= 0 && n < length fields = runPatternCheck (CLMCheckTag ct (fields !! n))
+runPatternCheck (CLMCheckLit lit (CLMFieldAccess (_, n) (CLMNEW _ fields)))
+    | n >= 0 && n < length fields = runPatternCheck (CLMCheckLit lit (fields !! n))
 runPatternCheck (CLMCheckTag ct (CLMFieldAccess (_, n) (CLMTUPLE fields)))
     | n >= 0 && n < length fields = runPatternCheck (CLMCheckTag ct (snd (fields !! n)))
 runPatternCheck (CLMCheckLit lit (CLMFieldAccess (_, n) (CLMTUPLE fields)))
@@ -203,6 +214,7 @@ simultBetaReduce subst
     go (CLMPROG exs) = CLMPROG (map go exs)
     go (CLMTYPED ex1 ex2) = CLMTYPED (go ex1) (go ex2)
     go (CLMARRAY exs) = CLMARRAY (map go exs)
+    go (CLMVECTOR exs) = CLMVECTOR (map go exs)
     go (CLMMCALL obj meth args) = CLMMCALL (go obj) meth (map go args)
     go (CLMSCALL obj meth args) = CLMSCALL (go obj) meth (map go args)
     go (CLMNEW nm args) = CLMNEW nm (map go args)
@@ -259,6 +271,7 @@ betaReduceCLM (nm,val) expr = go expr
         go (CLMPROG exs) = CLMPROG (map go exs)
         go (CLMTYPED ex1 ex2) = CLMTYPED (go ex1) (go ex2)
         go (CLMARRAY exs) = CLMARRAY (map go exs)
+        go (CLMVECTOR exs) = CLMVECTOR (map go exs)
         go (CLMMCALL obj meth args) = CLMMCALL (go obj) meth (map go args)
         go (CLMSCALL obj meth args) = CLMSCALL (go obj) meth (map go args)
         go (CLMNEW nm args) = CLMNEW nm (map go args)
@@ -307,6 +320,7 @@ traverseCLMExpr f (CLMCASE cts ex) = CLMCASE (map traverseCheck cts) (f $ traver
 traverseCLMExpr f (CLMPROG exs) = CLMPROG (map f (map (traverseCLMExpr f) exs) )
 traverseCLMExpr f (CLMTYPED ex1 ex2) = CLMTYPED (f $ traverseCLMExpr f ex1) (f $ traverseCLMExpr f ex2)
 traverseCLMExpr f (CLMARRAY exs) = CLMARRAY (map f (map (traverseCLMExpr f) exs))
+traverseCLMExpr f (CLMVECTOR exs) = CLMVECTOR (map f (map (traverseCLMExpr f) exs))
 traverseCLMExpr f (CLMMCALL obj meth args) = CLMMCALL (f $ traverseCLMExpr f obj) meth (map f (map (traverseCLMExpr f) args))
 traverseCLMExpr f (CLMSCALL obj meth args) = CLMSCALL (f $ traverseCLMExpr f obj) meth (map f (map (traverseCLMExpr f) args))
 traverseCLMExpr f (CLMNEW nm args) = CLMNEW nm (map f (map (traverseCLMExpr f) args))
@@ -354,6 +368,7 @@ countCLMIAP = go
     go (CLMPROG es) = sum (map go es)
     go (CLMTYPED a b) = go a + go b
     go (CLMARRAY es) = sum (map go es)
+    go (CLMVECTOR es) = sum (map go es)
     go (CLMMCALL obj _ args) = go obj + sum (map go args)
     go (CLMSCALL obj _ args) = go obj + sum (map go args)
     go (CLMNEW _ args) = sum (map go args)
@@ -405,6 +420,7 @@ residualCLMIAPCallees = Set.toList . Set.fromList . inLambda
       CLMPROG values -> Prelude.concatMap go values
       CLMTYPED value valueType -> go value ++ go valueType
       CLMARRAY values -> Prelude.concatMap go values
+      CLMVECTOR values -> Prelude.concatMap go values
       CLMMCALL receiver _ arguments -> go receiver ++ Prelude.concatMap go arguments
       CLMSCALL receiver _ arguments -> go receiver ++ Prelude.concatMap go arguments
       CLMNEW _ arguments -> Prelude.concatMap go arguments
@@ -472,6 +488,7 @@ instance PrettyPrint CLMExpr where
     ppr (CLMLIT (LFloat32 f)) = show f ++ "f32"
     ppr (CLMLIT l) = show l
     ppr (CLMARRAY exs) = "[" ++ showListPlainSep ppr ", " exs ++ "]"
+    ppr (CLMVECTOR exs) = "<" ++ showListPlainSep ppr ", " exs ++ ">"
     ppr (CLMREF n) = "<ref:" ++ show n ++ ">"
     ppr (CLMMUTARRAY n) = "<mutarray:" ++ show n ++ ">"
     ppr (CLMMCALL obj meth args) = ppr obj ++ "." ++ as [bold,cyan] meth ++ showListRoBr ppr args
@@ -582,6 +599,7 @@ inferTypePure consLookup (CLMCON (ConsTag consNm _) _) = consLookup consNm
 inferTypePure _ (CLMTUPLE _) = Just "Tuple"
 inferTypePure _ (CLMLIT lit) = litTypeName lit
 inferTypePure _ (CLMARRAY _) = Just "Array"
+inferTypePure _ (CLMVECTOR _) = Just "Vector"
 -- Type-level arguments: extract head type name for associated type dispatch
 inferTypePure _ (CLMID name) | not (Prelude.null name) && Data.Char.isUpper (Prelude.head name) = Just name
 inferTypePure _ (CLMAPP (CLMID name) _) | not (Prelude.null name) && Data.Char.isUpper (Prelude.head name) = Just name

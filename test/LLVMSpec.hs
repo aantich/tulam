@@ -7,26 +7,30 @@ import System.Directory (doesFileExist, removeFile)
 import Control.Exception (bracket_)
 import qualified Data.HashMap.Strict as Map
 
-import Surface (Expr(..), ConsTag(..), Literal(LInt, LFloat), Level(LConst))
+import Surface (Expr(..), Var(..), Lambda, ConsTag(..), Literal(LInt, LFloat),
+                Level(LConst), mkLambda)
 import CLM
 import Backends.LLVM.LIR
 import Backends.LLVM.LIRToLLVM (EmitOptions(..), defaultEmitOptions,
                                 emitModule, emitModuleWithOptions,
                                 addRuntimeExterns)
 import Backends.LLVM.NativeCompile (fpContractClangArgs)
+import Backends.LLVM.NativeArtifact (computeNullaryAsNull)
 import Backends.LLVM.NativeProvider (nativeMutableStorageMap)
 import qualified Data.HashSet as HSet
-import Backends.LLVM.CLMToLIR (lowerFunction, lowerFunctionWithEscapes,
-                                analyzeNonEscapingParameters,
+import Backends.LLVM.CLMToLIR (analyzeNonEscapingParameters,
                                 MutableStorage(..),
                                 LowerError(..), sanitizeName,
-                                ExternInfo(..), ExternKind(..), ExternMap)
+                                ExternInfo(..), ExternKind(..),
+                                ContiguousOperation(..), ExternMap)
+import qualified Backends.LLVM.CLMToLIR as CLMToLIR
 import Backends.LLVM.ProviderPlan
 import Compiler.TargetProvider
 import Compiler.RuntimeCore
 import Compiler.Toolchain
-import State (CurrentFlags(fpContractMode), FPContractMode(..), defaultFlags,
-              fpContractModeName, parseFPContractMode)
+import State (Environment(..), CurrentFlags(fpContractMode), FPContractMode(..),
+              defaultFlags, initialEnvironment, fpContractModeName,
+              parseFPContractMode)
 
 testIntegerExterns :: ExternMap
 testIntegerExterns = Map.fromList
@@ -34,22 +38,62 @@ testIntegerExterns = Map.fromList
   , ("__mul_i64", ExternInfo [LTInt64, LTInt64] LTInt64 (EKInline "mul"))
   ]
 
+testTypeStorage :: Map.HashMap String LType
+testTypeStorage = Map.fromList
+  [ ("Int", LTInt64)
+  , ("Int8", LTInt8)
+  , ("Int16", LTInt16)
+  , ("Int32", LTInt32)
+  , ("Int64", LTInt64)
+  , ("UInt8", LTWord8)
+  , ("UInt16", LTWord16)
+  , ("UInt32", LTWord32)
+  , ("UInt64", LTWord64)
+  , ("Byte", LTWord8)
+  , ("Float32", LTFloat32)
+  , ("Float64", LTFloat64)
+  , ("Bool", LTBool)
+  , ("Char", LTChar)
+  , ("String", LTPtr)
+  , ("Unit", LTPtr)
+  ]
+
+lowerFunction = CLMToLIR.lowerFunction testTypeStorage
+lowerFunctionWithEscapes = CLMToLIR.lowerFunctionWithEscapes testTypeStorage
+
 testProviderPlan :: LLVMProviderPlan
 testProviderPlan = TargetProviderPlan
   { providerTargetProfile = TargetProfileId "native-test"
   , providerTypeRepresentations = Map.fromList
-      [ (SemanticTypeId "Int", TypeRepresentation LTInt64 LTInt64)
-      , (SemanticTypeId "Bool", TypeRepresentation LTBool LTBool)
-      , (SemanticTypeId "Float32", TypeRepresentation LTFloat32 LTFloat32)
-      , (SemanticTypeId "Unit", TypeRepresentation LTPtr LTVoid)
+      [ (SemanticTypeId "Int", LayoutRep LTInt64 LTInt64)
+      , (SemanticTypeId "Bool", LayoutRep LTBool LTBool)
+      , (SemanticTypeId "Float32", LayoutRep LTFloat32 LTFloat32)
+      , (SemanticTypeId "Unit", LayoutRep LTPtr LTVoid)
       ]
-  , providerDefaultRepresentation = TypeRepresentation LTPtr LTPtr
+  , providerDefaultRepresentation = LayoutRep LTPtr LTPtr
   , providerOperations = Map.empty
   }
+
+testConstructor :: String -> [Var] -> Lambda
+testConstructor name parameters =
+  mkLambda name parameters UNDEFINED (App (Id "Maybe") [Id "a"])
 
 -- | All LLVM backend tests.
 llvmTests :: Spec
 llvmTests = describe "LLVM Backend (Phase A.1)" $ do
+  describe "native constructor layout planning" $ do
+    it "treats type-level constructor parameters as erased when selecting the sole nullary constructor" $ do
+      let typeBinder = Var "a" (U (LConst 0)) UNDEFINED
+          nothing = testConstructor "Nothing" [typeBinder]
+          just = testConstructor "Just" [typeBinder, Var "value" (Id "a") UNDEFINED]
+          env = initialEnvironment
+            { constructors = Map.fromList
+                [ ("Nothing", (nothing, 0))
+                , ("Just", (just, 1))
+                ]
+            }
+      computeNullaryAsNull env `shouldBe` HSet.singleton "Nothing"
+
   describe "floating-point contraction policy" $ do
     it "defaults to preserving separate multiply and add operations" $
       fpContractMode defaultFlags `shouldBe` FPContractOff
@@ -109,7 +153,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           boolFunction = Pi Nothing (Id "Int") annotatedBool
       llvmValueType testProviderPlan annotatedBool `shouldBe` LTBool
       llvmReturnType testProviderPlan annotatedUnit `shouldBe` LTVoid
-      llvmReturnType testProviderPlan boolFunction `shouldBe` LTBool
+      llvmReturnType testProviderPlan boolFunction `shouldBe` LTPtr
 
     it "lifts selected atomic storage through mutable containers" $ do
       let program = RuntimeCoreProgram
@@ -133,6 +177,62 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
               , Just (ArrayStorage LTInt64)
               ))
           ]
+
+    it "validates relational arrays and integer conversions from target schemas" $ do
+      let storage expression = Right $ case expression of
+            Id "Int" -> LTInt64
+            Id "Byte" -> LTWord8
+            _ -> LTPtr
+          declarations = Map.fromList
+            [ ("arrayLength",
+                ( [Var "xs" (App (Id "Array") [Id "a"]) UNDEFINED]
+                , Id "Int"
+                , Just ("inline", "array length")
+                ))
+            , ("arrayIndex",
+                ( [ Var "xs" (App (Id "Array") [Id "a"]) UNDEFINED
+                  , Var "i" (Id "Int") UNDEFINED
+                  ]
+                , Id "a"
+                , Just ("inline", "array index")
+                ))
+            , ("intToByte",
+                ( [Var "n" (Id "Int") UNDEFINED]
+                , Id "Byte"
+                , Just ("inline", "truncate")
+                ))
+            , ("byteToInt",
+                ( [Var "b" (Id "Byte") UNDEFINED]
+                , Id "Int"
+                , Just ("inline", "zero extend")
+                ))
+            ]
+      case CLMToLIR.buildExternMapWith storage storage declarations of
+        Left problems -> expectationFailure (unlines problems)
+        Right externs -> do
+          eiKind (externs Map.! "arrayIndex") `shouldBe`
+            EKContiguous ContiguousIndex "Array"
+          case CLMToLIR.resolveExtern externs "intToByte" of
+            Nothing -> expectationFailure "missing checked truncate builder"
+            Just build -> build [LVar "n" LTInt64] `shouldBe`
+              LTrunc (LVar "n" LTInt64) LTWord8
+          case CLMToLIR.resolveExtern externs "byteToInt" of
+            Nothing -> expectationFailure "missing checked zero-extend builder"
+            Just build -> build [LVar "b" LTWord8] `shouldBe`
+              LZext (LVar "b" LTWord8) LTInt64
+
+    it "rejects declarative integer conversions with reversed storage widths" $ do
+      let storage expression = Right $ case expression of
+            Id "Int" -> LTInt64
+            Id "Byte" -> LTWord8
+            _ -> LTPtr
+          declarations = Map.singleton "badWiden"
+            ( [Var "n" (Id "Int") UNDEFINED]
+            , Id "Byte"
+            , Just ("inline", "zero extend")
+            )
+      show (CLMToLIR.buildExternMapWith storage storage declarations)
+        `shouldContain` "invalid LLVM zero extend storage widths"
 
   describe "LLVM IR emission" $ do
     it "emits valid fibonacci module" $ do
@@ -173,11 +273,14 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
                 (LVar "index" LTInt64) LTFloat32)]
               (LRet (LVar "item" LTFloat32))]
             False []
-          ir = emitModule (LModule "typed_array" [] [arrayFunction] [])
+          ir = emitModule (addRuntimeExterns
+            (LModule "typed_array" [] [arrayFunction] []))
       ir `shouldContain` "getelementptr i8, ptr %array, i64 8"
       ir `shouldContain` "getelementptr float"
       ir `shouldContain` "load float"
       ir `shouldContain` "align 4"
+      ir `shouldContain` "declare ptr @tlm_array_slice"
+      ir `shouldContain` "declare ptr @tlm_array_update"
 
   describe "Native compilation" $ do
     it "compiles and runs fibonacci(10) = 55" $ do
@@ -283,6 +386,27 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
                   (tripleFuncs ++ updateFuncs ++ [mainFunc]) []
           out <- compileAndRun (emitModule lmod)
           out `shouldBe` Right "15\n"
+
+    it "does not tail-call an allocation whose result feeds a generated loop" $ do
+      let generator = CLMLAM (CLMLam [("i", CLMID "Int")] (CLMID "i"))
+          generatedType = CLMAPP (CLMID "Array") [CLMID "Int"]
+          generated = CLMTYPED
+            (CLMAPP (CLMID "arrayGenerate") [CLMLIT (LInt 3), generator])
+            generatedType
+          rootLam = CLMLam [] generated
+          funcMap = Map.singleton "root" ("tulam_root", [], LTPtr)
+          externs = Map.singleton "arrayGenerate"
+            (ExternInfo [LTInt64, LTPtr] LTPtr
+              (EKContiguous ContiguousGenerate "Array"))
+      result <- lowerFunction "root" rootLam funcMap externs
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $ "array generate lowering failed: " ++ show err
+        Right (functions, _) -> do
+          show functions `shouldContain` "LAlloca LTInt64"
+          show functions `shouldContain` "array_generate_cond_"
+          show functions `shouldNotContain`
+            "LTailCall \"tlm_mutarray_alloc\""
 
     it "keeps references local through closed recursive helper parameters" $ do
       let workerLam = CLMLam [("r", CLMID "Ref"), ("n", CLMID "Int")] $
@@ -418,6 +542,37 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           Prelude.map lfuncRetType lifted `shouldBe` [LTInt64]
           Prelude.map lfuncParams lifted `shouldBe` [[("_cls", LTPtr)]]
 
+    it "materializes void results as Unit words at closure calls" $ do
+      let rootLam = CLMLam [] $ CLMPROG
+            [ CLMBIND "continue" $
+                CLMLAM (CLMLam [("unit", CLMID "Unit")] (CLMLIT (LInt 42)))
+            , CLMAPP (CLMID "continue") [CLMAPP (CLMID "emitUnit") []]
+            ]
+          funcMap = Map.fromList
+            [ ("root", ("tulam_root", [], LTInt64))
+            , ("emitUnit", ("tulam_emitUnit", [], LTVoid))
+            ]
+      result <- lowerFunction "root" rootLam funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $
+          "Unit closure argument lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          let emitUnit = LFunction "tulam_emitUnit" [] LTVoid
+                [LBlock "entry" [] LRetVoid] False []
+              mainFunc = LFunction "main" [] LTInt32
+                [LBlock "entry"
+                  [("result", LCall "tulam_root" [] LTInt64)]
+                  (LRet (LLitInt 0 LTInt32))]
+                False []
+              ir = emitModule (addRuntimeExterns
+                (LModule "unit_closure_argument" globals
+                  (funcs ++ [emitUnit, mainFunc]) []))
+          ir `shouldContain` "call void @tulam_emitUnit()"
+          ir `shouldContain` "i64 0"
+          ir `shouldNotContain` "void %"
+          compileAndRun ir `shouldReturn` Right ""
+
     it "restores typed binders at lifted closure entry" $ do
       let invokeBoolLam = CLMLam [] $
             CLMPROG
@@ -457,6 +612,109 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           out <- compileAndRun (emitModule lmod)
           out `shouldBe` Right "42\n"
 
+    it "keeps guarded allocation results valid across nested CFG blocks" $ do
+      let guardedAlloc = CLMLam [("flag", CLMID "Bool")] $
+            CLMCASE
+              [CLMCheckTag (ConsTag "True" 0) (CLMID "flag")]
+              (CLMCON (ConsTag "GuardedBox" 7) [CLMLIT (LInt 42)])
+          funcMap = Map.singleton "guardedAlloc"
+            ("tulam_guardedAlloc", [LTBool], LTPtr)
+      result <- lowerFunction "guardedAlloc" guardedAlloc funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $
+          "Guarded allocation lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          let mainFunc = LFunction "main" [] LTInt32
+                [ LBlock "entry"
+                    [("box", LCall "tulam_guardedAlloc"
+                      [LLitBool True] LTPtr)]
+                    (LRet (LLitInt 0 LTInt32))
+                ] False []
+              lmod = addRuntimeExterns $
+                LModule "guarded_allocation" globals (funcs ++ [mainFunc]) []
+          compileAndRun (emitModule lmod) `shouldReturn` Right ""
+
+    it "restores declarative atomic storage after flat tuple projection" $ do
+      let inspectPayload = CLMLam [] (CLMPROG
+            [ CLMBIND "payload" (CLMTUPLE
+                [(Nothing, CLMCON (ConsTag "True" 0) [])])
+            , CLMAPP (CLMLAM (CLMLamCases [("flag", CLMID "Bool")]
+                [ CLMCASE
+                    [CLMCheckTag (ConsTag "True" 0) (CLMID "flag")]
+                    (CLMLIT (LInt 42))
+                , CLMCASE
+                    [CLMCheckTag (ConsTag "False" 1) (CLMID "flag")]
+                    (CLMLIT (LInt 0))
+                ]))
+                [CLMTYPED
+                  (CLMFieldAccess ("", 0) (CLMID "payload"))
+                  (CLMID "Bool")]
+            ])
+          funcMap = Map.singleton "inspectPayload"
+            ("tulam_inspectPayload", [], LTInt64)
+          typeStorage = Map.singleton "Bool" LTBool
+      result <- CLMToLIR.lowerFunction typeStorage "inspectPayload"
+        inspectPayload funcMap Map.empty HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $
+          "Typed tuple projection lower failed: " ++ show err
+        Right (funcs, globals) -> do
+          let mainFunc = LFunction "main" [] LTInt32
+                [ LBlock "entry"
+                    [ ("result", LCall "tulam_inspectPayload" [] LTInt64)
+                    , ("_print", LCall "tlm_print_int"
+                        [LVar "result" LTInt64] LTVoid)
+                    , ("_newline", LCall "tlm_print_newline" [] LTVoid)
+                    ]
+                    (LRet (LLitInt 0 LTInt32))
+                ] False []
+              lmod = addRuntimeExterns $
+                LModule "typed_tuple_projection" globals
+                  (funcs ++ [mainFunc]) []
+          compileAndRun (emitModule lmod) `shouldReturn` Right "42\n"
+
+    it "keeps codomain-annotated lambda values as closure pointers" $ do
+      let makePredicate = CLMLam []
+            (CLMTYPED
+              (CLMLAM (CLMLam [("item", CLMID "Int")]
+                (CLMTYPED (CLMCON (ConsTag "True" 0) [])
+                  (CLMID "Bool"))))
+              (CLMID "Bool"))
+          funcMap = Map.singleton "makePredicate"
+            ("tulam_makePredicate", [], LTPtr)
+      result <- CLMToLIR.lowerFunction testTypeStorage "makePredicate"
+        makePredicate funcMap Map.empty HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $
+          "Codomain-annotated closure lower failed: " ++ show err
+        Right (functions, globals) -> do
+          let ir = emitModule (addRuntimeExterns
+                (LModule "annotated_closure" globals functions []))
+          ir `shouldContain` "define ptr @tulam_makePredicate"
+          ir `shouldNotContain` "trunc i64"
+
+    it "captures an owning recursive worker from nested continuations" $ do
+      let selfName = "#$effect_worker_self_test"
+          nestedContinuation = CLMLAM (CLMLam [("next", CLMID "Int")]
+            (CLMAPP (CLMID selfName) [CLMID "next"]))
+          worker = CLMLAM (CLMLam [("item", CLMID "Int")]
+            nestedContinuation)
+          rootLam = CLMLam [] (CLMPROG
+            [ CLMBIND selfName worker
+            , CLMAPP (CLMID selfName) [CLMLIT (LInt 1)]
+            ])
+          funcMap = Map.singleton "recursiveClosure"
+            ("tulam_recursiveClosure", [], LTPtr)
+      result <- lowerFunction "recursiveClosure" rootLam funcMap Map.empty
+        HSet.empty Map.empty
+      case result of
+        Left err -> expectationFailure $
+          "Recursive closure capture lower failed: " ++ show err
+        Right (funcs, _) -> do
+          show funcs `shouldContain` "LCallPtr"
+          show funcs `shouldContain` "LLoad"
+
     it "adapts top-level Float64 functions to the uniform closure ABI" $ do
       let asValueLam = CLMLam [] (CLMID "floatIdentity")
           funcMap = Map.fromList
@@ -492,7 +750,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           funcMap = Map.singleton "bad" ("tulam_bad", [], LTInt64)
       result <- lowerFunction "bad" badLam funcMap Map.empty HSet.empty Map.empty
       result `shouldBe` Left (LowerError
-        "unknown direct callee 'undeclared' reached native LIR lowering")
+        "unknown direct callee 'undeclared' reached native LIR lowering; lifted scope='bad_'; lexical bindings=[]")
 
     it "rejects unresolved global values instead of guessing a pointer ABI" $ do
       let badLam = CLMLam [] (CLMID "undeclared")

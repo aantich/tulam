@@ -85,6 +85,7 @@ nav .links a.gh {
   text-align: center;
   padding: 6rem 2rem 4rem;
   position: relative;
+  overflow-x: hidden;
 }
 .hero::before {
   content: '';
