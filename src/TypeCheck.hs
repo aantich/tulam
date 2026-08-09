@@ -19,7 +19,8 @@ module TypeCheck
     -- * Bidirectional checking
   , infer, check
     -- * Polymorphism
-  , instantiate, generalize, substTyVar, freeTermNames
+  , instantiate, instantiateDeclarationScheme, closeEnvironmentSchemeBinders
+  , generalize, substTyVar, freeTermNames
     -- * Internal helpers (for testing)
   , tcBind, tcPure, tcWarn, tcWarnOrFail, tcHardWarn, tcTry, tcLocal, tcWithContext, tcFail, tcModify, withCompilerEnv
   , checkTopLevel, buildTCEnvFromEnvironment, inferLambda, inferLamType
@@ -1215,26 +1216,43 @@ instantiate (LevelConstrained cs ty) =
   tcMapM_ recordLevelConstraint cs `tcBind` \_ -> instantiate ty
 instantiate ty = tcPure ty
 
+-- | Instantiate only the quantifiers owned by a declaration's checked type
+-- scheme.  Quantifiers already represented by leading Pi binders are handled
+-- by 'instantiate'; the metadata supplies binders erased from the runtime
+-- Lambda (for example source @[a:Type]@ parameters and data indices).
+instantiateDeclarationScheme :: [SchemeBinder] -> Expr -> TC Expr
+instantiateDeclarationScheme binders ty =
+  let encoded = Set.fromList (leadingSchemeBinderNames ty)
+      extras = Prelude.filter
+        (\binder -> Set.notMember (schemeBinderName binder) encoded) binders
+  in instantiateExtraBinders extras ty `tcBind` instantiate
+  where
+    instantiateExtraBinders [] current = tcPure current
+    instantiateExtraBinders (binder:rest) current =
+      let binderName = schemeBinderName binder
+          occurs = Set.member binderName (freeTermNamesSet current)
+            || Set.member binderName (freeRowVariables current)
+            || Set.member binderName (freeLevelVars current)
+      in if not occurs
+         then instantiateExtraBinders rest current
+         else if isLevelDomain (schemeBinderDomain binder)
+              then freshLevelName `tcBind` \freshName ->
+                instantiateExtraBinders rest
+                  (substTyVar binderName (U (LVar freshName)) current)
+              else freshMeta `tcBind` \fresh ->
+                instantiateExtraBinders rest
+                  (substTyVar binderName fresh current)
+
+    leadingSchemeBinderNames (Pi (Just binderName) domain codomain)
+      | isLevelDomain domain || isUniverseLike domain =
+          binderName : leadingSchemeBinderNames codomain
+    leadingSchemeBinderNames (LevelConstrained _ constrained) =
+      leadingSchemeBinderNames constrained
+    leadingSchemeBinderNames _ = []
+
 isLevelDomain :: Expr -> Bool
 isLevelDomain (Id "Level") = True
 isLevelDomain _ = False
-
--- | Instantiate free lowercase type variable Ids with fresh metas.
--- Used for constructor types (which use rigid type names from the type definition).
--- Each unique free lowercase Id gets a consistent fresh meta.
-instantiateFreeTypeVars :: Environment -> Expr -> TC Expr
-instantiateFreeTypeVars cenv ty =
-  let freeVars = Set.toList (collectFreeTypeVarIds ty)
-      unboundVars = Prelude.filter (\n -> isLowercaseTypeVar n && not (isKnownType n)) freeVars
-  in if Prelude.null unboundVars
-     then tcPure ty
-     else tcMapM (\_ -> freshMeta) unboundVars `tcBind` \freshVars ->
-       let mapping = Prelude.zip unboundVars freshVars
-           result = Prelude.foldl (\t (n, fv) -> substTyVar n fv t) ty mapping
-       in tcPure result
-  where
-    isKnownType n = Map.member n (types cenv)
-                 || Map.member n (constructors cenv)
 
 -- | Check if an expression represents a universe type (for instantiation).
 -- Recognizes U _, Id "Type", Id "Type1", Id "Type2", etc.
@@ -1363,6 +1381,188 @@ freeTermNamesSet (Lit (LVec es)) = Set.unions (Prelude.map freeTermNamesSet es)
 freeTermNamesSet (Lit (LNTuple fields)) = Set.unions (Prelude.map (freeTermNamesSet . snd) fields)
 freeTermNamesSet e = Set.unions (Prelude.map freeTermNamesSet (typeChildren e))
 
+-- | Close every declaration namespace over explicit scheme binders and over
+-- legacy implicitly generalized variables that remain genuinely unresolved
+-- after global name resolution.  The latter compatibility path is
+-- binder-aware and never converts a resolved declaration identity into a
+-- metavariable.
+closeEnvironmentSchemeBinders :: Environment -> Environment
+closeEnvironmentSchemeBinders env = env
+  { topLambdaSchemeBinders = closeLambdaMap
+      (topLambdas env) (topLambdaSchemeBinders env)
+  , instanceLambdaSchemeBinders = closeLambdaMap
+      (instanceLambdas env) (instanceLambdaSchemeBinders env)
+  , constructorSchemeBinders = closeConstructorMap
+      (constructors env) (constructorSchemeBinders env)
+  , handlerSchemeBinders = closeHandlerMap
+      (effectHandlers env) (handlerSchemeBinders env)
+  }
+  where
+    globalNames = allEnvNames env `Set.union` compilerTypeNames
+
+    closeLambdaMap declarations prior = Map.mapWithKey
+      (\declarationName lambda -> closeSignature declarationName
+        (lambdaSignatureSyntax lambda)
+        (maybe [] id (Map.lookup declarationName prior)))
+      declarations
+
+    closeConstructorMap declarations prior = Map.mapWithKey
+      (\declarationName (lambda, _) -> closeSignature declarationName
+        (lambdaSignatureSyntax lambda)
+        (maybe [] id (Map.lookup declarationName prior)))
+      declarations
+
+    closeHandlerMap declarations prior = Map.mapWithKey
+      (\declarationName handler -> closeSignature declarationName
+        (handlerSignatureSyntax handler)
+        (maybe [] id (Map.lookup declarationName prior)))
+      declarations
+
+    closeSignature declarationName signature prior =
+      let rowVariables = freeRowVariables signature
+          levelVariables = freeLevelVars signature
+          signatureFree = freeTermNamesSet signature
+            `Set.union` rowVariables
+            `Set.union` levelVariables
+          registered = Prelude.filter
+            (\binder -> schemeBinderOrigin binder == SchemeExplicit
+              || Set.member (schemeBinderName binder) signatureFree) prior
+          registeredNames = Set.fromList
+            (Prelude.map schemeBinderName registered)
+          unresolved = signatureFree
+            `Set.difference` globalNames
+            `Set.difference` registeredNames
+          inferredNames = Prelude.filter isLowercaseTypeVar
+            (Set.toAscList unresolved)
+          appHeads = appHeadNames signature
+          inferred = Prelude.map
+            (inferredBinder rowVariables levelVariables appHeads) inferredNames
+          -- A declaration name is global even while rebuilding its own entry.
+          withoutSelf = Prelude.filter
+            ((/= declarationName) . schemeBinderName) inferred
+      in registered ++ withoutSelf
+
+    inferredBinder rowVariables levelVariables appHeads binderName = SchemeBinder
+      { schemeBinderName = binderName
+      , schemeBinderDomain = inferredDomain rowVariables levelVariables
+          appHeads binderName
+      , schemeBinderOrigin = SchemeInferred
+      }
+
+    inferredDomain rowVariables levelVariables appHeads binderName
+      | Set.member binderName levelVariables = Id "Level"
+      | Set.member binderName rowVariables = Id "Row"
+      | Set.member binderName appHeads = U (LConst 1)
+      | otherwise = U (LConst 0)
+
+    compilerTypeNames = Set.fromList
+      [ "Type", "Type1", "Type2", "Level", "Eff", "Row", "Void"
+      , "__EffectHandler"
+      ]
+
+-- A pure signature view used only to discover scheme ownership.  Leading
+-- implicit source binders remain quantifiers; ordinary binders remain proper
+-- dependent Pi binders and therefore scope over the codomain.
+lambdaSignatureSyntax :: Lambda -> Expr
+lambdaSignatureSyntax lambda =
+  let (implicitParameters, valueParameters) =
+        span isImplicitVar (params lambda)
+      resultType = case lamType lambda of
+        Function nested -> lambdaSignatureSyntax nested
+        other -> other
+      withValues = Prelude.foldr valuePi resultType valueParameters
+  in Prelude.foldr implicitPi withValues implicitParameters
+  where
+    valuePi variable codomain = Pi (binderName variable)
+      (stripImplicit (typ variable)) codomain
+    implicitPi variable codomain = Pi (Just (name variable))
+      (stripImplicit (typ variable)) codomain
+    binderName variable
+      | name variable == "" || name variable == "_" = Nothing
+      | otherwise = Just (name variable)
+    stripImplicit (Implicit domain) = domain
+    stripImplicit domain = domain
+
+handlerSignatureSyntax :: HandlerDeclInfo -> Expr
+handlerSignatureSyntax handler = Prelude.foldr
+  (\parameter result -> Pi (handlerBinderName parameter)
+      (handlerDomain parameter) result)
+  (App (Id "__EffectHandler") [handlerEffectType handler])
+  (handlerParameters handler)
+  where
+    handlerBinderName parameter
+      | name parameter == "" || name parameter == "_" = Nothing
+      | otherwise = Just (name parameter)
+    handlerDomain parameter = case typ parameter of
+      Implicit domain -> domain
+      domain -> domain
+
+appHeadNames :: Expr -> Set.Set Name
+appHeadNames (App (Id headName) arguments) = Set.insert headName
+  (Set.unions (Prelude.map appHeadNames arguments))
+appHeadNames (Pi (Just binderName) domain codomain) =
+  appHeadNames domain `Set.union` Set.delete binderName (appHeadNames codomain)
+appHeadNames (Sigma (Just binderName) domain codomain) =
+  appHeadNames domain `Set.union` Set.delete binderName (appHeadNames codomain)
+appHeadNames expression = Set.unions
+  (Prelude.map appHeadNames (typeChildren expression))
+
+-- | Free variables used specifically as effect-row tails. Surface effect rows
+-- retain a named tail as the final @RecordType (name, UNDEFINED)@ marker until
+-- type normalization; normalized signatures carry the same role as an Id at
+-- the end of a RowExtend chain. Generic expression traversal cannot recover a
+-- variable stored in a field label, so scheme closure handles the row grammar
+-- explicitly and respects every enclosing dependent binder.
+freeRowVariables :: Expr -> Set.Set Name
+freeRowVariables = go Set.empty
+  where
+    go bound (Pi (Just binderName) domain codomain) =
+      go bound domain `Set.union` go (Set.insert binderName bound) codomain
+    go bound (Pi Nothing domain codomain) =
+      go bound domain `Set.union` go bound codomain
+    go bound (Sigma (Just binderName) domain codomain) =
+      go bound domain `Set.union` go (Set.insert binderName bound) codomain
+    go bound (Sigma Nothing domain codomain) =
+      go bound domain `Set.union` go bound codomain
+    go bound (Telescope fields) = goTelescope bound fields
+    go bound (Exists binders payload) = goExists bound binders payload
+    go bound (Unpack package witness payload bodyExpr) =
+      go bound package `Set.union`
+        go (Set.insert witness (Set.insert payload bound)) bodyExpr
+    go bound (EffType row resultTy) =
+      goRow bound row `Set.union` go bound resultTy
+    go bound expression = Set.unions
+      (Prelude.map (go bound) (typeChildren expression))
+
+    goTelescope _ [] = Set.empty
+    goTelescope bound ((maybeName, fieldTy):rest) =
+      go bound fieldTy `Set.union`
+        goTelescope (maybe bound (`Set.insert` bound) maybeName) rest
+
+    goExists bound [] payload = go bound payload
+    goExists bound (variable:rest) payload =
+      go bound (typ variable) `Set.union`
+        goExists (Set.insert (name variable) bound) rest payload
+
+    goRow bound (RecordType fields isOpen) =
+      let (ordinaryFields, sourceTail) = case Prelude.reverse fields of
+            (tailName, UNDEFINED):rest | isOpen ->
+              (Prelude.reverse rest, Just tailName)
+            _ -> (fields, Nothing)
+          fieldVariables = Set.unions
+            (Prelude.map (go bound . snd) ordinaryFields)
+          tailVariables = case sourceTail of
+            Just tailName | Set.notMember tailName bound -> Set.singleton tailName
+            _ -> Set.empty
+      in fieldVariables `Set.union` tailVariables
+    goRow bound (RowExtend _ fieldTy tailRow) =
+      go bound fieldTy `Set.union` goRow bound tailRow
+    goRow bound (Id rowName)
+      | Set.notMember rowName bound = Set.singleton rowName
+    goRow _ (Meta _) = Set.empty
+    goRow _ RowEmpty = Set.empty
+    goRow bound expression = go bound expression
+
 freshBinderName :: Name -> Set.Set Name -> Name
 freshBinderName base used = Prelude.head
   [candidate i | i <- [(0 :: Int)..], Set.notMember (candidate i) used]
@@ -1434,7 +1634,7 @@ levelVars _ = Set.empty
 -- convention is that top-level lambdas are implicitly polymorphic over their
 -- type variables. Downstream code (monomorphization, CLM) treats Id "tN" as
 -- a type variable the same way it treats user-written names.
-generalizeLambdaMetas :: Lambda -> TC Lambda
+generalizeLambdaMetas :: Lambda -> TC (Lambda, [SchemeBinder])
 generalizeLambdaMetas lam =
   tcAsk `tcBind` \env ->
     let paramTys  = Prelude.map typ (params lam)
@@ -1447,16 +1647,33 @@ generalizeLambdaMetas lam =
              envMetas      = freeEnvVars env
              uniqMetas     = Data.List.nub (metasInParams ++ metasInRet)
              genMetas      = Prelude.filter (`Prelude.notElem` envMetas) uniqMetas
-             -- Fresh rigid name per meta. Prefix with 't' so they look like
-             -- user-written type vars. Use the meta index so names are stable
-             -- across reruns for the same lambda.
-             nameFor n     = "t" ++ show n
-             subs          = [(m, Id (nameFor m)) | m <- genMetas]
+             appHeadMetas  = Prelude.foldl IntSet.union IntSet.empty
+               (Prelude.map collectAppHeadMetas (retTy' : paramTys'))
+             metaKind metaId = if IntSet.member metaId appHeadMetas
+               then U (LConst 1) else U (LConst 0)
+             compilerNames = maybe Set.empty allEnvNames (envCompiler env)
+             usedNames = compilerNames `Set.union`
+               Set.unions (Prelude.map freeTermNamesSet (retTy' : paramTys'))
+             chooseName metaId alreadyUsed =
+               let base = "t" ++ show metaId
+                   candidates = base : [base ++ "$" ++ show index
+                     | index <- [(0 :: Int)..]]
+                   selected = Prelude.head
+                     (Prelude.filter (`Set.notMember` alreadyUsed) candidates)
+               in (selected, Set.insert selected alreadyUsed)
+             (names, _) = Prelude.foldl
+               (\(acc, alreadyUsed) metaId ->
+                 let (selected, nextUsed) = chooseName metaId alreadyUsed
+                 in (acc ++ [(metaId, selected)], nextUsed))
+               ([], usedNames) genMetas
+             subs          = [(m, Id rigidName) | (m, rigidName) <- names]
+             binders       = [SchemeBinder rigidName (metaKind metaId) SchemeInferred
+                             | (metaId, rigidName) <- names]
              substType t   = Prelude.foldl (\acc (m, rigid) -> replaceMeta m rigid acc) t subs
              newParams     = Prelude.zipWith (\v t -> v { typ = substType t }) (params lam) paramTys'
              newRetTy      = substType retTy'
          in if Prelude.null genMetas
-            then tcPure lam
+            then tcPure (lam, [])
             else
               -- Register each generalized meta in the TC substitution too.
               -- This makes the post-TC resolveMetasInEnvironment pass see
@@ -1465,7 +1682,7 @@ generalizeLambdaMetas lam =
               tcModify (\st -> st { substitution =
                 Prelude.foldl (\acc (m, rigid) -> Map.insert m rigid acc)
                               (substitution st) subs }) `tcBind` \_ ->
-              tcPure (lam { params = newParams, lamType = newRetTy })
+              tcPure (lam { params = newParams, lamType = newRetTy }, binders)
 
 -- | Collect metavariable IDs that appear as the head of an App node.
 -- These represent type constructors and should be quantified at U 1.
@@ -2042,8 +2259,11 @@ lookupHandlerType handlerName =
             signature = Prelude.foldr
               (\parameter result -> Pi (Just (name parameter)) (typ parameter) result)
               resultTy (handlerParameters handlerInfo)
-        in instantiateFreeTypeVars cenv signature `tcBind` \instantiated ->
-             tcPure (Just instantiated)
+        in normalizeTypeExpr signature `tcBind` \normalized ->
+             instantiateDeclarationScheme
+               (lookupHandlerSchemeBinders handlerName cenv) normalized
+               `tcBind` \instantiated ->
+               tcPure (Just instantiated)
 
 handlerEffectFromType :: Expr -> Maybe Expr
 handlerEffectFromType (App (Id "__EffectHandler") [effectTy]) = Just effectTy
@@ -2055,10 +2275,9 @@ lookupFromCompilerEnv :: Name -> Environment -> TC (Maybe Expr)
 lookupFromCompilerEnv name cenv =
   case lookupConstructor name cenv of
     Just (lam, _tag) -> inferLamType lam `tcBind` \ty ->
-      -- Constructors of parameterized types use rigid type names (Id "a", Id "b")
-      -- from the type definition. Instantiate these with fresh metas so each use
-      -- gets its own copy (standard Hindley-Milner polymorphism).
-      instantiateFreeTypeVars cenv ty `tcBind` \ty' -> tcPure (Just ty')
+      instantiateDeclarationScheme
+        (lookupConstructorSchemeBinders name cenv) ty
+        `tcBind` \ty' -> tcPure (Just ty')
     Nothing ->
       case lookupParameterizedTypeKind name cenv of
         Just kind -> tcPure (Just kind)
@@ -2070,12 +2289,9 @@ lookupFromCompilerEnv name cenv =
                else tcPure ()) `tcBind` \_ ->
                 -- Emit effect constraint if this function is an effect operation
                 emitEffectConstraint name cenv `tcBind` \_ ->
-                -- Instantiate free type variables (standard HM polymorphism).
-                -- After instantiate strips Pi-bound type vars, remaining lowercase
-                -- Ids (like 'a', 'b' in structure method sigs) need fresh metas.
-                instantiate ty `tcBind` \ty' ->
-                  instantiateFreeTypeVars cenv ty' `tcBind` \ty'' ->
-                    tcPure (Just ty'')
+                instantiateDeclarationScheme
+                  (lookupTopLambdaSchemeBinders name cenv) ty
+                  `tcBind` \ty' -> tcPure (Just ty')
           Nothing -> case lookupType name cenv of
             Just _ -> tcPure (Just (U (LConst 0)))
             Nothing -> tcPure Nothing
@@ -4561,12 +4777,11 @@ dischargeRequiredConstraints requirements =
     suppliedBy names (CStructure structureName _ _ _) = structureName `Prelude.elem` names
     suppliedBy _ _ = False
 
--- | Elaborate a top-level declaration and return elaborated Lambdas.
--- Returns a list of (name, elaboratedLambda) pairs.
--- For Function: returns [(lamName, elabLam)]
--- For Instance: returns [(instanceKey, elabLam)] for each impl
+-- | Elaborate a top-level declaration and return elaborated Lambdas together
+-- with the exact metavariables generalized into their declaration schemes.
+-- Returns a list of (name, elaboratedLambda, inferredSchemeBinders) triples.
 -- For others: returns []
-checkTopLevelElab :: Expr -> TC [(Name, Lambda)]
+checkTopLevelElab :: Expr -> TC [(Name, Lambda, [SchemeBinder])]
 checkTopLevelElab (Function lam) =
   let setSrcInfo env = case lamSrcInfo lam of
         SourceInteractive -> env
@@ -4581,12 +4796,12 @@ checkTopLevelElab (Function lam) =
             -- before zonking. This is classic Hindley-Milner generalization: free
             -- metas that don't escape through the environment become polymorphic
             -- type params, so downstream passes see `(t0)` not `?t0`.
-            generalizeLambdaMetas elabLam `tcBind` \genLam ->
+            generalizeLambdaMetas elabLam `tcBind` \(genLam, schemeBinders) ->
             zonkExpr (body genLam) `tcBind` \zonkedBody ->
               tcMapM (\v -> zonk (typ v) `tcBind` \t -> tcPure (v { typ = t })) (params genLam) `tcBind` \zonkedParams ->
                 zonk (lamType genLam) `tcBind` \zonkedRetTy ->
                   let finalLam = genLam { body = zonkedBody, params = zonkedParams, lamType = zonkedRetTy }
-                  in tcPure [(lamName finalLam, finalLam)]
+                  in tcPure [(lamName finalLam, finalLam, schemeBinders)]
           _ -> tcPure []
     )
 
@@ -4600,7 +4815,7 @@ checkTopLevelElab (Instance structName mTag targs impls reqs) =
           case mResult of
             Just (Function elabLam, _) ->
               -- T1.3: same generalization as for top-level functions.
-              generalizeLambdaMetas elabLam `tcBind` \genLam ->
+              generalizeLambdaMetas elabLam `tcBind` \(genLam, schemeBinders) ->
               zonkExpr (body genLam) `tcBind` \zonkedBody ->
                 tcMapM (\v -> zonk (typ v) `tcBind` \t -> tcPure (v { typ = t })) (params genLam) `tcBind` \zonkedParams ->
                   zonk (lamType genLam) `tcBind` \zonkedRetTy ->
@@ -4610,7 +4825,7 @@ checkTopLevelElab (Instance structName mTag targs impls reqs) =
                           { body = zonkedBody
                           , params = zonkedParams
                           , lamType = zonkedRetTy
-                          })]
+                          }, schemeBinders)]
             _ -> tcPure []
       _ -> tcPure []
     ) impls `tcBind` \results ->
@@ -4638,7 +4853,7 @@ checkTopLevelElab reprDecl@(Repr userType storageType _ members _) =
           tcTry (inferLambdaElab conversion) `tcBind` \result ->
             case result of
               Just (Function elaborated, _) ->
-                generalizeLambdaMetas elaborated `tcBind` \generalized ->
+                generalizeLambdaMetas elaborated `tcBind` \(generalized, schemeBinders) ->
                   zonkExpr (body generalized) `tcBind` \zonkedBody ->
                     tcMapM (\variable -> zonk (typ variable) `tcBind` \resolvedType ->
                       tcPure (variable { typ = resolvedType }))
@@ -4653,7 +4868,7 @@ checkTopLevelElab reprDecl@(Repr userType storageType _ members _) =
                                 , params = zonkedParams
                                 , lamType = zonkedResult
                                 }
-                          in tcPure (Just (key, finalLambda))
+                          in tcPure (Just (key, finalLambda, schemeBinders))
               _ -> tcPure Nothing
     elaborateConversion _ = tcPure Nothing
 
@@ -4678,7 +4893,7 @@ checkTopLevelElab classDecl@(ClassDecl classLam cinfo) =
             resolveConstraints `tcBind` \_ ->
               case elabExpr of
                 Function elabLam ->
-                  generalizeLambdaMetas elabLam `tcBind` \genLam ->
+                  generalizeLambdaMetas elabLam `tcBind` \(genLam, schemeBinders) ->
                     zonkExpr (body genLam) `tcBind` \zonkedBody ->
                       tcMapM (\v -> zonk (typ v) `tcBind` \t ->
                           tcPure (v { typ = t })) (params genLam) `tcBind` \zonkedParams ->
@@ -4695,9 +4910,9 @@ checkTopLevelElab classDecl@(ClassDecl classLam cinfo) =
                               instanceLam = finalLam { lamName = lamName methodLam }
                           in tcPure $
                             if isStatic (lamName methodLam)
-                              then [(compilerName, finalLam)]
-                              else [ (compilerName, finalLam)
-                                   , (instanceName, instanceLam)
+                              then [(compilerName, finalLam, schemeBinders)]
+                              else [ (compilerName, finalLam, schemeBinders)
+                                   , (instanceName, instanceLam, schemeBinders)
                                    ]
                 _ -> tcFail (OtherError $ "class method '" ++ lamName methodLam
                     ++ "' did not elaborate to a function")
@@ -4714,7 +4929,7 @@ checkTopLevelElab expr = checkTopLevel expr `tcBind` \_ -> tcPure []
 typeCheckPass :: IntState ()
 typeCheckPass = do
     st <- get
-    let env = currentEnvironment st
+    let env = closeEnvironmentSchemeBinders (currentEnvironment st)
         md  = parsedModule st
         isStrict = strictTypes (currentFlags st)
         mode = if isStrict then TCStrict else TCRelaxed
@@ -4788,6 +5003,7 @@ typeCheckPass = do
         useOptimized other = other
         exprToName = semanticTypeKey
         md' = Prelude.map useOptimized md
+    modify (\state -> state { currentEnvironment = env })
     (tcStFinal, allElabLams) <- foldM (\(accSt, accLams) (expr, srcInfo) ->
         case runTC (checkTopLevelElab expr) tcEnv accSt of
             Left errs -> do
@@ -4807,7 +5023,7 @@ typeCheckPass = do
     let envMid = currentEnvironment stMid
         wmap = witnessMap tcStFinal
         stageReadyLams = Prelude.map
-          (\(name', lambda) -> (name', elaborateLambda envMid lambda))
+          (\(name', lambda, _) -> (name', elaborateLambda envMid lambda))
           allElabLams
         stageRLams = Maybe.mapMaybe (toStageRLambda envMid wmap) stageReadyLams
     modify (\s -> s { currentEnvironment = Prelude.foldl (\e (n, elam) -> storeElaboratedLambdaR n elam e) envMid stageRLams })
@@ -4820,7 +5036,10 @@ typeCheckPass = do
                   let e' = storeElaboratedLambda n lam e
                   in storeElaboratedBinderInfo n (Prelude.map binderInfoFromVar (params lam)) e'
                ) env2 stageReadyLams
-    modify (\s -> s { currentEnvironment = env3 })
+        envWithSchemes = Prelude.foldl
+          (\e (n, _, binders) -> storeInferredSchemeBinders n binders e)
+          env3 allElabLams
+    modify (\s -> s { currentEnvironment = envWithSchemes })
     -- Phase 1.2: Post-TC meta resolution — resolve all remaining metas in raw lambda maps
     -- using the final TC substitution. This ensures downstream passes (TypeElaborate,
     -- Monomorphize) see concrete types instead of Meta n placeholders.
@@ -4836,7 +5055,8 @@ typeCheckPass = do
     --   (2) rename Id "?tN" → Id "tN" (drop the "unresolved" marker)
     -- Both are classic Hindley-Milner top-level generalization: free type
     -- variables at top level become implicitly polymorphic.
-    modify (\s -> s { currentEnvironment = generalizeEnvironmentMetas (currentEnvironment s) })
+    modify (\s -> s { currentEnvironment = closeEnvironmentSchemeBinders
+        (generalizeEnvironmentMetas (currentEnvironment s)) })
     -- Some declarations enter through module/declaration paths that validate
     -- them without returning a checkTopLevelElab result. Give every remaining
     -- lambda a typed Stage-R form so compiled targets never need a wholesale

@@ -2,4 +2,11 @@ module App.Main;
 
 import App.Math;
 
-function main() : Int = projectAnswer();
+function importedProjectEquivalence() : ProjectEquiv(Int) = ProjectEquiv(
+    projectForward,
+    projectBackward,
+    projectLeftInverse,
+    projectRightInverse
+);
+
+function main() : Int = projectApply(importedProjectEquivalence(), projectAnswer());

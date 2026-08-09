@@ -476,6 +476,28 @@
       "features": ["classes.subtyping-casts", "classes.objects", "static.conversion", "static.subtyping", "laws.semantics"]
     },
     {
+      "id": "dependent-scheme-identities",
+      "focusedPhase": 2,
+      "file": "tests/programs/P83_DependentSchemeIdentities.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["types.pi", "types.application", "data.dependent-fields", "functions.named", "functions.application", "static.bidirectional", "static.conversion", "static.strict"]
+    },
+    {
+      "id": "polymorphic-dependent-schemes",
+      "focusedPhase": 2,
+      "file": "tests/programs/P84_PolymorphicDependentSchemes.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["types.pi", "types.forall", "types.application", "data.dependent-fields", "functions.implicit", "functions.named", "functions.application", "static.bidirectional", "static.conversion", "static.strict"]
+    },
+    {
       "id": "flat-telescope-values",
       "focusedPhase": 3,
       "file": "tests/programs/P43_Phase3_TelescopeValues.tl",
@@ -2244,6 +2266,15 @@
       "targets": ["frontend"],
       "diagnosticPattern": "TLC-DERIVE-0002.*DeriveUnresolvedClosedEvidence.*N59Requirement",
       "features": ["derivation.procedural", "derivation.capability", "derivation.inferred-evidence", "evidence.derive-block", "static.strict"]
+    },
+    {
+      "id": "reject-dependent-scheme-mismatch",
+      "file": "tests/conformance/negative/N60_DependentSchemeMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-TYPE-0001.*Subtype mismatch.*n60_identity.*Succ",
+      "features": ["types.pi", "types.application", "data.dependent-fields", "functions.named", "functions.application", "static.bidirectional", "static.conversion", "static.strict"]
     }
   ]
 }

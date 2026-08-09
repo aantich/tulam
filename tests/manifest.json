@@ -9,9 +9,9 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 116,
-        "programs": 186,
-        "resultRows": 186,
-        "passRows": 172,
+        "programs": 189,
+        "resultRows": 189,
+        "passRows": 175,
         "knownGapRows": 14,
         "failures": 0,
         "unexpectedPasses": 0
@@ -60,7 +60,7 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 777},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 783},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "tulam-toolchain"]
     },
@@ -96,7 +96,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 50, "nativeAssertions": 266, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 52, "nativeAssertions": 270, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "tulam-toolchain"]
     },

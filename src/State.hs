@@ -185,6 +185,15 @@ removeNames names env = env
     , constructors = Map.filterWithKey (\k _ -> not (Set.member k names)) (constructors env)
     , topLambdas = Map.filterWithKey (\k _ -> not (Set.member k names)) (topLambdas env)
     , topBindings = Map.filterWithKey (\k _ -> not (Set.member k names)) (topBindings env)
+    , topLambdaSchemeBinders = Map.filterWithKey
+        (\k _ -> not (Set.member k names)) (topLambdaSchemeBinders env)
+    , instanceLambdaSchemeBinders = Map.filterWithKey
+        (\k _ -> not (instanceKeyMatches k names))
+        (instanceLambdaSchemeBinders env)
+    , constructorSchemeBinders = Map.filterWithKey
+        (\k _ -> not (Set.member k names)) (constructorSchemeBinders env)
+    , handlerSchemeBinders = Map.filterWithKey
+        (\k _ -> not (Set.member k names)) (handlerSchemeBinders env)
     , conversionTransparent = Map.filterWithKey
         (\k _ -> not (Set.member k names) && not (instanceKeyMatches k names))
         (conversionTransparent env)
@@ -227,6 +236,14 @@ sliceEnvironment keepNames env = env
         (\k _ -> Set.member k keepNames) (topLambdaBinderInfo env)
     , instanceLambdaBinderInfo = Map.filterWithKey
         (\k _ -> instanceKeyMatches k keepNames) (instanceLambdaBinderInfo env)
+    , topLambdaSchemeBinders = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (topLambdaSchemeBinders env)
+    , instanceLambdaSchemeBinders = Map.filterWithKey
+        (\k _ -> instanceKeyMatches k keepNames) (instanceLambdaSchemeBinders env)
+    , constructorSchemeBinders = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (constructorSchemeBinders env)
+    , handlerSchemeBinders = Map.filterWithKey
+        (\k _ -> Set.member k keepNames) (handlerSchemeBinders env)
     , conversionTransparent = Map.filterWithKey
         (\k _ -> Set.member k keepNames || instanceKeyMatches k keepNames)
         (conversionTransparent env)
@@ -275,6 +292,10 @@ mergeEnvironment base overlay = Environment
     , instanceLambdasR = Map.union (instanceLambdasR overlay) (instanceLambdasR base)
     , topLambdaBinderInfo = Map.union (topLambdaBinderInfo overlay) (topLambdaBinderInfo base)
     , instanceLambdaBinderInfo = Map.union (instanceLambdaBinderInfo overlay) (instanceLambdaBinderInfo base)
+    , topLambdaSchemeBinders = Map.union (topLambdaSchemeBinders overlay) (topLambdaSchemeBinders base)
+    , instanceLambdaSchemeBinders = Map.union (instanceLambdaSchemeBinders overlay) (instanceLambdaSchemeBinders base)
+    , constructorSchemeBinders = Map.union (constructorSchemeBinders overlay) (constructorSchemeBinders base)
+    , handlerSchemeBinders = Map.union (handlerSchemeBinders overlay) (handlerSchemeBinders base)
     , conversionTransparent = Map.union (conversionTransparent overlay) (conversionTransparent base)
     , evidenceDecls = Map.unionWith (uniqueOn evidenceDeclId) (evidenceDecls overlay) (evidenceDecls base)
     , lawDecls = Map.unionWith (uniqueOn lawDeclId) (lawDecls overlay) (lawDecls base)
@@ -330,6 +351,23 @@ data HandlerDeclInfo = HandlerDeclInfo
 
 instance Binary HandlerDeclInfo
 
+-- | One declaration-owned binder in a checked type scheme. Tulam's
+-- unified Expr representation contains both terms and types, so use-site
+-- instantiation must be driven by these checked binders rather than by an
+-- identifier spelling heuristic.
+data SchemeBinderOrigin = SchemeExplicit | SchemeInferred
+  deriving (Show, Eq, Generic)
+
+instance Binary SchemeBinderOrigin
+
+data SchemeBinder = SchemeBinder
+  { schemeBinderName :: Name
+  , schemeBinderDomain :: Expr
+  , schemeBinderOrigin :: SchemeBinderOrigin
+  } deriving (Show, Eq, Generic)
+
+instance Binary SchemeBinder
+
 data Environment = Environment {
     -- Canonical source declarations keyed by their public/compiler name.
     types        :: NameMap Expr,
@@ -356,6 +394,13 @@ data Environment = Environment {
     -- Produced by TypeCheck and preserved by compatibility elaboration.
     topLambdaBinderInfo      :: NameMap [BinderInfo],
     instanceLambdaBinderInfo :: NameMap [BinderInfo],
+    -- Quantifiers owned by declaration type schemes.  Bodies remain the
+    -- authoritative Lambda/handler signatures, avoiding a second stale copy
+    -- of each type while making the forall boundary explicit.
+    topLambdaSchemeBinders      :: NameMap [SchemeBinder],
+    instanceLambdaSchemeBinders :: NameMap [SchemeBinder],
+    constructorSchemeBinders    :: NameMap [SchemeBinder],
+    handlerSchemeBinders        :: NameMap [SchemeBinder],
     -- Declarations admitted for unfolding by definitional conversion.
     -- Keys are ordinary lambda names or canonical instance keys.
     conversionTransparent :: NameMap Bool,
@@ -444,6 +489,10 @@ instance Binary Environment where
         putHashMap (instanceLambdasR env)
         putHashMap (topLambdaBinderInfo env)
         putHashMap (instanceLambdaBinderInfo env)
+        putHashMap (topLambdaSchemeBinders env)
+        putHashMap (instanceLambdaSchemeBinders env)
+        putHashMap (constructorSchemeBinders env)
+        putHashMap (handlerSchemeBinders env)
         putHashMap (conversionTransparent env)
         putHashMap (evidenceDecls env)
         putHashMap (lawDecls env)
@@ -462,7 +511,9 @@ instance Binary Environment where
         putNestedHashMap (targetExterns env)
     get = Environment <$> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
+                      <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
+                      <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> getHashMap <*> getHashMap <*> getHashMap <*> getHashMap
                       <*> Bin.get <*> Bin.get <*> getHashMap
@@ -481,6 +532,10 @@ initialEnvironment = Environment {
     instanceLambdasR = Map.empty,
     topLambdaBinderInfo = Map.empty,
     instanceLambdaBinderInfo = Map.empty,
+    topLambdaSchemeBinders = Map.empty,
+    instanceLambdaSchemeBinders = Map.empty,
+    constructorSchemeBinders = Map.empty,
+    handlerSchemeBinders = Map.empty,
     conversionTransparent = Map.empty,
     evidenceDecls = Map.empty,
     lawDecls = Map.empty,
@@ -881,6 +936,56 @@ storeElaboratedBinderInfo n infos env
     | Map.member n (instanceLambdas env) =
         env { instanceLambdaBinderInfo = Map.insert n infos (instanceLambdaBinderInfo env) }
     | otherwise = env
+
+storeTopLambdaSchemeBinders :: Name -> [SchemeBinder] -> Environment -> Environment
+storeTopLambdaSchemeBinders n binders env = env
+    { topLambdaSchemeBinders = Map.insert n binders
+        (topLambdaSchemeBinders env) }
+
+storeInstanceLambdaSchemeBinders :: Name -> [SchemeBinder] -> Environment -> Environment
+storeInstanceLambdaSchemeBinders n binders env = env
+    { instanceLambdaSchemeBinders = Map.insert n binders
+        (instanceLambdaSchemeBinders env) }
+
+storeConstructorSchemeBinders :: Name -> [SchemeBinder] -> Environment -> Environment
+storeConstructorSchemeBinders n binders env = env
+    { constructorSchemeBinders = Map.insert n binders
+        (constructorSchemeBinders env) }
+
+storeHandlerSchemeBinders :: Name -> [SchemeBinder] -> Environment -> Environment
+storeHandlerSchemeBinders n binders env = env
+    { handlerSchemeBinders = Map.insert n binders
+        (handlerSchemeBinders env) }
+
+-- | Replace compiler-inferred quantifiers while retaining declaration-owned
+-- explicit binders.  The namespace follows the same routing as elaborated
+-- lambdas, so top-level and instance schemes cannot overwrite one another.
+storeInferredSchemeBinders :: Name -> [SchemeBinder] -> Environment -> Environment
+storeInferredSchemeBinders n inferred env
+    | Map.member n (topLambdas env) =
+        let explicit = Prelude.filter
+                ((== SchemeExplicit) . schemeBinderOrigin)
+                (lookupTopLambdaSchemeBinders n env)
+        in storeTopLambdaSchemeBinders n (explicit ++ inferred) env
+    | Map.member n (instanceLambdas env) =
+        let existing = maybe [] id
+                (Map.lookup n (instanceLambdaSchemeBinders env))
+            explicit = Prelude.filter
+                ((== SchemeExplicit) . schemeBinderOrigin) existing
+        in storeInstanceLambdaSchemeBinders n (explicit ++ inferred) env
+    | otherwise = env
+
+lookupTopLambdaSchemeBinders :: Name -> Environment -> [SchemeBinder]
+lookupTopLambdaSchemeBinders n env =
+    maybe [] id (Map.lookup n (topLambdaSchemeBinders env))
+
+lookupConstructorSchemeBinders :: Name -> Environment -> [SchemeBinder]
+lookupConstructorSchemeBinders n env =
+    maybe [] id (Map.lookup n (constructorSchemeBinders env))
+
+lookupHandlerSchemeBinders :: Name -> Environment -> [SchemeBinder]
+lookupHandlerSchemeBinders n env =
+    maybe [] id (Map.lookup n (handlerSchemeBinders env))
 
 storeElaboratedLambdaR :: Name -> ElabLambda -> Environment -> Environment
 storeElaboratedLambdaR n lam env

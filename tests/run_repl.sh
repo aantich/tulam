@@ -53,6 +53,9 @@ run_all()
 run_all()
 :load tests/programs/BCTest_Classes.tl
 run_all()
+:load tests/programs/P83_DependentSchemeIdentities.tl
+:type p83_left_inverse
+run_all()
 :worker
 :worker restart
 replScale(1)
@@ -84,6 +87,8 @@ assert_contains "repl-effect-output"
 assert_contains "PASS: general structure"
 assert_contains "PASS: round trip"
 assert_contains "PASS: lexical super dispatch"
+assert_contains "(x:Nat) -> PropEq(Nat, p83_backward(p83_forward(x)), x)"
+assert_contains "PASS: named dependent scheme identities"
 assert_contains "JIT worker: running"
 assert_contains "JIT worker stopped"
 assert_contains "5"

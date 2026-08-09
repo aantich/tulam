@@ -26,7 +26,7 @@ Source
   -> build target-neutral semantic type descriptors
   -> execute requested algebra derivation and infer evidence requirements
   -> positivity, required termination, and coverage checks
-  -> bidirectional type/effect/elaboration
+  -> bidirectional type/effect/elaboration and checked scheme closure
   -> explicit evidence, coercions, handlers, Pi/telescope terms (Stage-R)
   -> artifact/region planning, reachability, and specialization
   -> per-region representation, erasure, and layout decisions
@@ -48,6 +48,14 @@ executable core from Surface, read a mutable environment-wide core map, or run
 a private copy of shared optimizations. A target may omit a provider-owned
 low-level IR when its platform does not need one, but it must consume the
 verified, optimized `RuntimeCoreProgram` produced by the shared pipeline.
+
+Checked declaration schemes quantify only registered type, row, level, and
+index binders. Binding-aware closure preserves the `Row` role of named open
+effect-row tails even before their surface marker is normalized. Use-site
+instantiation preserves resolved global term identities inside dependent
+signatures. Scheme metadata is part of module interfaces and is finalized
+before Stage-R; no later pass may rediscover polymorphism by scanning
+identifier spellings.
 
 The two runtime-core verification points are intentional. The first prevents
 an optimizer from hiding an illegal residual semantic node; the second proves

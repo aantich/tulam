@@ -48,6 +48,12 @@ Snapshot refreshed on 2026-08-09 from the current worktree.
   structure, effect, repr, module, and target-block baseline.
 - Strict type checking is the default. The standard library reaches zero strict
   type errors and zero residual type metavariables in the current test suite.
+- Declaration-owned scheme quantifiers are serialized in module interfaces and
+  instantiated explicitly. Named term applications in dependent signatures
+  retain their resolved identities across lookup, polymorphic reuse, the REPL,
+  and cross-module project caches. Named open effect-row tails are retained as
+  `Row` binders by role-aware scheme closure; lowercase-name scanning is no
+  longer a use-site polymorphism mechanism.
 - Bidirectional checking, row unification, cumulative universes, positivity,
   termination, coverage, GADT refinement, nominal class subtyping, structure
   constraints, and type elaboration have useful implementations.
@@ -455,9 +461,17 @@ self-maximum equations, contradictions, and positive successor cycles. The
 conversion audit and negative subtype/conversion regressions satisfy the core
 gate. Runtime-reachable first-class type constructors preserve their type-level
 argument while erasing it exactly once at the Stage-R -> RuntimeCore boundary.
+Declaration schemes now distinguish quantified type/level/index binders from
+resolved term references in the unified expression representation. Named
+dependent proofs compose exactly like inline proofs, while mismatched helpers
+still fail conversion. Scheme metadata survives interface serialization and
+cross-module project loading.
 `P41_Phase2_PiUniverses.tl`,
 `P41B_Phase2_FirstClassTypeConstructor.tl`, and
-`P42_Phase2_EqualitySubtyping.tl` pass LLVM native.
+`P42_Phase2_EqualitySubtyping.tl`,
+`P83_DependentSchemeIdentities.tl`, and
+`P84_PolymorphicDependentSchemes.tl` pass LLVM native;
+`N60_DependentSchemeMismatch.tl` pins the corresponding negative rule.
 
 ### Goals
 

@@ -92,11 +92,11 @@ This requires no `equiv` keyword, new declaration form, or new typing rule. It
 is distinct from the current `Iso(a,b)` morphism: `Iso` records round trips as
 laws, while this telescope carries terms of the equality propositions.
 
-The current implementation accepts the declaration and an identity value with
-expected-type-directed inline functions. Passing separately declared helper
-functions into the same dependent constructor currently exposes a
-higher-order/dependent elaboration mismatch. That is an implementation gap in
-composition of existing features, not a reason to add new surface syntax.
+The implementation accepts both expected-type-directed inline functions and
+separately declared helpers in this construction. Declaration-owned type
+schemes preserve the resolved identities of `forward` and `backward` through
+use-site instantiation, interface caches, and dependent telescope checking.
+No dedicated `equiv` surface syntax is needed.
 
 ## 3. Proof-Carrying Invariants and Decisions
 

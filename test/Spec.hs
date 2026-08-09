@@ -69,6 +69,7 @@ import Compiler.JITProtocol
 import Compiler.Toolchain (pinnedLLVMVersion)
 import Data.Aeson (eitherDecode, encode)
 import qualified Data.ByteString.Lazy.Char8 as LazyByteString
+import qualified Data.Binary as Binary
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -1296,6 +1297,143 @@ main = do
                         Left errs -> expectationFailure $ "Unexpected error: " ++ show errs
 
             describe "Polymorphism" $ do
+                it "preserves resolved term identities in dependent declaration schemes" $ do
+                    let forward = mkLambda "schemeForward"
+                          [Var "x" (Id "Nat") UNDEFINED]
+                          (Id "x") (Id "Nat")
+                        proofType = App (Id "PropEq")
+                          [ Id "Nat"
+                          , App (Id "schemeForward") [Id "x"]
+                          , Id "x"
+                          ]
+                        proof = mkLambda "schemeProof"
+                          [Var "x" (Id "Nat") UNDEFINED]
+                          (Id "Refl") proofType
+                        cenv = closeEnvironmentSchemeBinders initialEnvironment
+                          { topLambdas = Map.fromList
+                              [("schemeForward", forward), ("schemeProof", proof)] }
+                        tcEnv = env0 { envCompiler = Just cenv }
+                    case runTC (infer (Id "schemeProof")) tcEnv st0 of
+                        Right (Pi (Just "x") (Id "Nat") result, _) ->
+                          result `shouldBe` proofType
+                        Right (other, _) -> expectationFailure $
+                          "Expected named dependent signature, got: " ++ show other
+                        Left errors -> expectationFailure $
+                          "Dependent scheme lookup failed: " ++ show errors
+
+                it "instantiates only explicitly registered erased binders" $ do
+                    let polymorphic = mkLambda "schemeIdentity"
+                          [Var "item" (Id "a") UNDEFINED]
+                          (Id "item") (Id "a")
+                        binder = SchemeBinder "a" (U (LConst 0)) SchemeExplicit
+                        cenv = closeEnvironmentSchemeBinders initialEnvironment
+                          { topLambdas = Map.singleton "schemeIdentity" polymorphic
+                          , topLambdaSchemeBinders = Map.singleton
+                              "schemeIdentity" [binder]
+                          }
+                        tcEnv = env0 { envCompiler = Just cenv }
+                    case runTC (infer (Id "schemeIdentity")) tcEnv st0 of
+                        Right (Pi (Just "item") (Meta domainMeta) (Meta resultMeta), _)
+                          | domainMeta == resultMeta -> pure ()
+                        Right (other, _) -> expectationFailure $
+                          "Expected one freshly instantiated binder, got: " ++ show other
+                        Left errors -> expectationFailure $
+                          "Explicit scheme lookup failed: " ++ show errors
+
+                it "records and instantiates named open effect-row binders" $ do
+                    let callbackType = Pi Nothing (Id "a")
+                          (EffType (RecordType [("e", UNDEFINED)] True) (Id "a"))
+                        polymorphic = mkLambda "schemeEffectApply"
+                          [ Var "callback" callbackType UNDEFINED
+                          , Var "item" (Id "a") UNDEFINED
+                          ]
+                          (App (Id "callback") [Id "item"])
+                          (EffType (RecordType [("e", UNDEFINED)] True) (Id "a"))
+                        cenv = closeEnvironmentSchemeBinders initialEnvironment
+                          { topLambdas = Map.singleton "schemeEffectApply" polymorphic }
+                        binders = lookupTopLambdaSchemeBinders "schemeEffectApply" cenv
+                        tcEnv = env0 { envCompiler = Just cenv }
+                    Prelude.map schemeBinderName binders `shouldBe` ["a", "e"]
+                    schemeBinderDomain (binders Prelude.!! 1) `shouldBe` Id "Row"
+                    case runTC (infer (Id "schemeEffectApply")) tcEnv st0 of
+                        Right (Pi (Just "callback")
+                            (Pi Nothing (Meta argumentType)
+                              (EffType (Meta callbackRow) (Meta callbackResult)))
+                            (Pi (Just "item") (Meta itemType)
+                              (EffType (Meta resultRow) (Meta resultType))), _)
+                          | argumentType == callbackResult
+                          , callbackResult == itemType
+                          , itemType == resultType
+                          , callbackRow == resultRow -> pure ()
+                        Right (other, _) -> expectationFailure $
+                          "Expected independently fresh type and row binders, got: "
+                            ++ show other
+                        Left errors -> expectationFailure $
+                          "Open-row scheme lookup failed: " ++ show errors
+
+                it "instantiates open-row binders in raw handler signatures" $ do
+                    let callbackType = Pi Nothing (Id "a")
+                          (EffType (RecordType [("e", UNDEFINED)] True) (Id "a"))
+                        handler = HandlerDeclInfo
+                          (Id "SchemeEffect") False
+                          [Var "callback" callbackType UNDEFINED] []
+                        cenv = closeEnvironmentSchemeBinders initialEnvironment
+                          { effectHandlers = Map.singleton "SchemeHandler" handler }
+                        binders = lookupHandlerSchemeBinders "SchemeHandler" cenv
+                        tcEnv = env0 { envCompiler = Just cenv }
+                    Prelude.map schemeBinderName binders `shouldBe` ["a", "e"]
+                    case runTC (infer (Id "SchemeHandler")) tcEnv st0 of
+                        Right (Pi (Just "callback")
+                            (Pi Nothing (Meta argumentType)
+                              (EffType (Meta callbackRow) (Meta callbackResult)))
+                            (App (Id "__EffectHandler") [Id "SchemeEffect"]), _)
+                          | argumentType == callbackResult
+                          , callbackRow /= argumentType -> pure ()
+                        Right (other, _) -> expectationFailure $
+                          "Expected fresh type and row binders in handler signature, got: "
+                            ++ show other
+                        Left errors -> expectationFailure $
+                          "Open-row handler scheme lookup failed: " ++ show errors
+
+                it "instantiates parameterized constructors from owner binders" $ do
+                    let constructor = mkLambda "SchemeSome"
+                          [Var "item" (Id "a") UNDEFINED]
+                          UNDEFINED (App (Id "SchemeMaybe") [Id "a"])
+                        binder = SchemeBinder "a" (U (LConst 0)) SchemeExplicit
+                        cenv = closeEnvironmentSchemeBinders initialEnvironment
+                          { constructors = Map.singleton "SchemeSome" (constructor, 1)
+                          , constructorSchemeBinders = Map.singleton
+                              "SchemeSome" [binder]
+                          }
+                        tcEnv = env0 { envCompiler = Just cenv }
+                    case runTC (infer (Id "SchemeSome")) tcEnv st0 of
+                        Right (Pi (Just "item") (Meta fieldMeta)
+                            (App (Id "SchemeMaybe") [Meta resultMeta]), _)
+                          | fieldMeta == resultMeta -> pure ()
+                        Right (other, _) -> expectationFailure $
+                          "Expected constructor owner binder instantiation, got: "
+                            ++ show other
+                        Left errors -> expectationFailure $
+                          "Constructor scheme lookup failed: " ++ show errors
+
+                it "round-trips scheme quantifiers through module cache serialization" $ do
+                    let binder = SchemeBinder "a" (U (LConst 1)) SchemeExplicit
+                        env = initialEnvironment
+                          { topLambdaSchemeBinders = Map.singleton "f" [binder]
+                          , instanceLambdaSchemeBinders = Map.singleton "f\0Int" [binder]
+                          , constructorSchemeBinders = Map.singleton "Some" [binder]
+                          , handlerSchemeBinders = Map.singleton "Handle" [binder]
+                          }
+                        restored = Binary.decode (Binary.encode env) :: Environment
+                    topLambdaSchemeBinders restored `shouldBe`
+                      topLambdaSchemeBinders env
+                    instanceLambdaSchemeBinders restored `shouldBe`
+                      instanceLambdaSchemeBinders env
+                    constructorSchemeBinders restored `shouldBe`
+                      constructorSchemeBinders env
+                    handlerSchemeBinders restored `shouldBe`
+                      handlerSchemeBinders env
+
                 it "instantiates Pi (Just with fresh variable" $ do
                     let polyTy = Pi (Just "a") (U (LConst 0)) (Pi Nothing (Id "a") (Id "a"))
                     let Right (ty, _) = runTC (instantiate polyTy) env0 st0

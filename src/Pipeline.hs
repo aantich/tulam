@@ -362,6 +362,22 @@ handlerEffectName (App (Id effectName) _) = effectName
 handlerEffectName (Typed effectType _) = handlerEffectName effectType
 handlerEffectName effectType = ppr effectType
 
+explicitSchemeBinders :: [Var] -> [SchemeBinder]
+explicitSchemeBinders = Prelude.map toBinder . Prelude.filter isImplicitVar
+  where
+    toBinder variable = SchemeBinder
+      { schemeBinderName = name variable
+      , schemeBinderDomain = case typ variable of
+          Implicit domain -> domain
+          domain -> domain
+      , schemeBinderOrigin = SchemeExplicit
+      }
+
+registerTopScheme :: Name -> [Var] -> Environment -> Environment
+registerTopScheme declarationName variables =
+    storeTopLambdaSchemeBinders declarationName
+      (explicitSchemeBinders variables)
+
 processBinding :: (Expr, SourceInfo) -> Environment -> IntState Environment
 -- function definition
 -- Standalone intrinsic functions (e.g., reflection primitives) get a dummy implicit param
@@ -371,15 +387,18 @@ processBinding (Function lam, si) env
         let implParams = [Var "__refl" (Implicit Type) UNDEFINED]
             opBody = CaseOf [] (Function lam) si
             wrapper = (mkLambda (lamName lam) implParams (PatternMatches [opBody]) (Function lam)) { lamSrcInfo = si }
-        in pure $ addNamedLambda wrapper env
+        in pure $ registerTopScheme (lamName lam) (params lam)
+             (addNamedLambda wrapper env)
     | hasImplicit lam =
         -- Standalone function with implicit type params (e.g., function foo [s:Type] (x:s) : Int = ...)
         -- Type params are erased at compile time; register as regular function with value params only.
         -- Inner calls to algebra methods handle their own dispatch through CLMIAP.
         let valueParams = Prelude.dropWhile isImplicitVar (params lam)
             lam' = lam { params = valueParams }
-        in pure $ addLambda (lamName lam') lam' env
-    | otherwise = pure $ addLambda (lamName lam) lam env
+        in pure $ registerTopScheme (lamName lam) (params lam)
+             (addLambda (lamName lam') lam' env)
+    | otherwise = pure $ registerTopScheme (lamName lam) (params lam)
+        (addLambda (lamName lam) lam env)
 processBinding (Value value valueBody, si) env =
     let valueName = name value
         valueLambda = (mkLambda valueName [] valueBody (typ value))
@@ -430,7 +449,19 @@ processBinding ( tp@(SumType lam@(Lambda typName typArgs (Constructors cons) typ
             else
                 let retBody = App (Id typName) (Prelude.map (\v -> Id (name v)) typArgs)
                 in Just $ (mkLambda typName typArgs retBody (U (LConst 0))) { lamSrcInfo = lamSrcInfo lam }
-    let env1 = addManyNamedConstructors 0 newCons (addNamedSumType newTp env)
+    let constructorBinders = Prelude.map (\variable -> SchemeBinder
+            { schemeBinderName = name variable
+            , schemeBinderDomain = case typ variable of
+                Implicit domain -> domain
+                domain -> domain
+            , schemeBinderOrigin = SchemeExplicit
+            }) typArgs
+    let env1WithConstructors = addManyNamedConstructors 0 newCons
+            (addNamedSumType newTp env)
+    let env1 = Prelude.foldl (\current constructor ->
+            storeConstructorSchemeBinders (lamName constructor)
+                constructorBinders current)
+            env1WithConstructors newCons
     env2 <- registerSemanticType si (ST.descriptorForData
       ST.TypePublicTransparent newTp) env1
     pure $ case typeLevelLam of
@@ -631,7 +662,8 @@ processBinding ( st@(Structure lam sinfo), si) env = do
     where fixStr env1 (Function l) = do
             let body' = CaseOf [] (Function l) (lamSrcInfo l)
             let res = (mkLambda (lamName l) (params lam) (PatternMatches [body']) (Function l)) { lamSrcInfo = lamSrcInfo l }
-            let env1' = addNamedLambda res env1
+            let env1' = registerTopScheme (lamName l) (params lam ++ params l)
+                    (addNamedLambda res env1)
             return env1'
           -- value declarations are desugared to nullary functions by afterparse,
           -- so they appear as Function here; but if raw Value slips through:
@@ -639,7 +671,8 @@ processBinding ( st@(Structure lam sinfo), si) env = do
             let l = mkLambda (name v) [] ex (typ v)
             let body' = CaseOf [] (Function l) si
             let res = (mkLambda (name v) (params lam) (PatternMatches [body']) (Function l)) { lamSrcInfo = si }
-            let env1' = addNamedLambda res env1
+            let env1' = registerTopScheme (name v) (params lam)
+                    (addNamedLambda res env1)
             return env1'
           fixStr env1 (Law _ _) = pure env1  -- skip law declarations
           fixStr env1 _ = pure env1
@@ -1006,7 +1039,8 @@ processBinding (EffectDecl effName effParams requirements ops, si) env = do
                 | otherwise = [Var "__eff" (Implicit Type) UNDEFINED]
             opBody = CaseOf [] (Function op) (lamSrcInfo op)
             wrapper = (mkLambda (lamName op) implParams (PatternMatches [opBody]) (Function op)) { lamSrcInfo = lamSrcInfo op }
-        in addNamedLambda wrapper env0
+        in registerTopScheme (lamName op) (eParams ++ params op)
+             (addNamedLambda wrapper env0)
 
 -- Handler declaration: register handler implementations
 processBinding (HandlerDecl handlerName effType isDefault hParams impls, si) env = do

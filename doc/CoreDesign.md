@@ -73,6 +73,32 @@ runtime erasure; multiplicity controls legal variable use and continuation or
 resource duplication. Neither property is inferred from capitalization or
 ad-hoc `Type` checks after elaboration.
 
+### 3.1 Declaration type schemes
+
+Every polymorphic declaration has an internal checked type scheme consisting
+of an ordered list of quantified binders plus the declaration's authoritative
+signature. Quantifier ownership is explicit metadata and is preserved by
+module interfaces, environment slicing/merging, and interactive state.
+
+Use-site instantiation may replace only binders listed by that scheme. A
+resolved global term in a dependent type remains the same declaration identity;
+it must never be generalized merely because its source name is lowercase or
+because terms and types share the `Expr` representation. For example, the
+stored and instantiated result below retains both calls:
+
+```text
+(x:Nat) -> PropEq(Nat, backward(forward(x)), x)
+```
+
+Explicit source type/index parameters supply scheme binders directly. Effect
+row tails are declaration-owned `Row` binders even while the surface AST
+retains them as named open-row markers; universe-level binders retain their
+`Level` role. Residual inference metavariables may be generalized only after
+name resolution and the usual scope/escape checks. Legacy implicit
+generalization uses a binding- and role-aware signature analysis after resolved
+declaration identities are excluded. Instantiation is fresh per use and
+capture-avoiding.
+
 ## 4. Pi Types
 
 ### 4.1 Formation and application
