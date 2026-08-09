@@ -128,6 +128,27 @@ function bench_string_loop(i:Int, acc:Int) : Int =
 
 function bench_strings() : Int = bench_string_loop(200, 0);
 
+/// --- Ownership through control-flow joins ---
+type BenchJoinBox = BenchJoinBox * stored:Int * delta:Int;
+
+function bench_join_rebuild(flag:Int, acc:Int) : BenchJoinBox =
+    let selected = if flag == 0
+        then BenchJoinBox(acc, 1)
+        else BenchJoinBox(acc, 2) in
+    match selected
+        | BenchJoinBox(stored, delta) -> BenchJoinBox(stored + delta, delta);
+
+function bench_join_stored(box:BenchJoinBox) : Int = match box
+    | BenchJoinBox(stored, _delta) -> stored;
+
+function bench_join_loop(remaining:Int, flag:Int, acc:Int) : Int =
+    if remaining <= 0 then acc else
+    bench_join_loop(remaining - 1, 1 - flag,
+        bench_join_stored(bench_join_rebuild(flag, acc)));
+
+function bench_join_ownership() : Int =
+    bench_join_loop(5000000, 0, 0);
+
 /// --- Static effect handler specialization ---
 effect BenchIncrement requires Resumption(Linear) = {
     function bench_increment(item:Int) : Int
@@ -166,6 +187,7 @@ function run_bench_closures()   : Eff { console:Console } Unit = action { let { 
 function run_bench_trees()      : Eff { console:Console } Unit = action { let { r = bench_trees() } in putStrLn(show(r)); };
 function run_bench_nats()       : Eff { console:Console } Unit = action { let { r = bench_nats() } in putStrLn(show(r)); };
 function run_bench_strings()    : Eff { console:Console } Unit = action { let { r = bench_strings() } in putStrLn(show(r)); };
+function run_bench_join_ownership() : Eff { console:Console } Unit = action { let { r = bench_join_ownership() } in putStrLn(show(r)); };
 function run_bench_effect_direct()  : Eff { console:Console } Unit = action { let { r = bench_effect_direct() } in putStrLn(show(r)); };
 function run_bench_effect_handled() : Eff { console:Console } Unit = action { let { r = bench_effect_handled() } in putStrLn(show(r)); };
 
@@ -205,7 +227,7 @@ NAT_BASELINE=$((NAT_BASE_TOTAL / 3))
 echo -e "${CYAN}${NAT_BASELINE} ms${NC}"
 echo ""
 
-BENCHMARKS="${NATIVE_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings effect_direct effect_handled}"
+BENCHMARKS="${NATIVE_BENCHMARKS:-arithmetic fibonacci lists closures trees nats strings join_ownership effect_direct effect_handled}"
 
 expected_result() {
     case "$1" in
@@ -216,6 +238,7 @@ expected_result() {
         trees) echo 3276800 ;;
         nats) echo 80000 ;;
         strings) echo 100000 ;;
+        join_ownership) echo 7500000 ;;
         effect_direct) echo 10000000 ;;
         effect_handled) echo 10000000 ;;
     esac
@@ -285,6 +308,12 @@ done
 echo ""
 if [ -n "$effect_direct_ms" ] && [ -n "$effect_handled_ms" ]; then
     effect_ratio=$(awk "BEGIN { printf \"%.2f\", $effect_handled_ms / $effect_direct_ms }")
-    echo -e "Static-handler/direct ratio: ${CYAN}${effect_ratio}x${NC}"
+    max_effect_ratio="${TULAM_MAX_STATIC_HANDLER_RATIO:-5.0}"
+    echo -e "Static-handler/direct ratio: ${CYAN}${effect_ratio}x${NC} (gate <= ${max_effect_ratio}x)"
+    if ! awk -v ratio="$effect_ratio" -v maximum="$max_effect_ratio" \
+            'BEGIN { exit !(maximum > 0 && ratio <= maximum) }'; then
+        echo -e "${RED}Static handled-effect overhead exceeded ${max_effect_ratio}x.${NC}" >&2
+        exit 1
+    fi
 fi
 echo -e "Native process-start baseline subtracted: ${NAT_BASELINE}ms"

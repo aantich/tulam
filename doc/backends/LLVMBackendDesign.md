@@ -1514,8 +1514,11 @@ Phase 7D realizes this shape for proved local, nonescaping aggregates whose
 strong field has one opening: the LIR ownership planner selects a consuming
 field operation, the runtime moves the edge when the object is unique, and the
 conservative shared fallback retains it. Same-block scalar replacement removes
-the allocation entirely where the aggregate does not escape. Broader
-inter-block opening and general lifetime-region placement remain tracked in
+the allocation entirely where the aggregate does not escape. Phase 7F also
+reuses independently owned pointer phis and scalar-replaces fully initialized
+immediate aggregates across strictly proved branch joins and linear lowering
+trampolines. Borrowed aliases, managed fields, escaping values, arbitrary
+inter-block opening, and general lifetime-region placement remain tracked in
 `ImplementationPlan.md`; zero-allocation traversal is claimed only where the
 verified transformation actually fires.
 
@@ -1707,4 +1710,4 @@ in this table are retained only for design history.
 | Effect system | IO monad | None (algebraic effects planned) | None | do notation | Algebraic effects | None | **Algebraic effects (CPS)** |
 | SIMD | Limited | None | None | None | None | Excellent | **Designed; full provider lowering planned** |
 | Target | NCG / LLVM | x86/ARM | x86 | C | C | LLVM | **LLVM** |
-| Math performance | Good (after strictness) | Good | Excellent | Good | Good | Excellent | **Current AWFY geometric mean: 1.17x C++** |
+| Math performance | Good (after strictness) | Good | Excellent | Good | Good | Excellent | **Current AWFY geometric mean: 1.04x C++** |

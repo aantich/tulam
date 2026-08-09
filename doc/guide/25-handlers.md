@@ -71,11 +71,12 @@ handler StdConsole : Console = default { ... };
 A default handler is deployment convenience. It does not remove `Console` from
 the declared function type and must be coherent in the target context.
 
-## Current limitation
+## Current lowering
 
-Non-recursive lexical handler cases execute on native. Recursive calls crossing
-a lexical handler installation remain a catalogued gap requiring specialized
-recursive workers or equivalent runtime frames.
+Statically known acyclic handler scopes specialize to direct code. Recursive
+and mutually recursive effectful components use one handler-local worker with
+a flat tuple payload and explicit success/abort continuations. Both paths
+preserve deep scope, return transformation, and finalization.
 
 ## Common mistakes
 

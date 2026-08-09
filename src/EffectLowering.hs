@@ -25,6 +25,7 @@ module EffectLowering
 import Control.Monad (foldM)
 import Control.Monad.State.Strict (StateT, evalStateT, get, modify, put)
 import Control.Monad.Trans.Class (lift)
+import Data.Graph (SCC(..), stronglyConnComp)
 import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
 import Data.Hashable (Hashable)
@@ -809,9 +810,24 @@ buildWorkerAlternative context handler payloadName continuationName choiceName
       (lowerFunction context) functionName)
 
 recursiveWorkerFunctions :: LowerContext -> CLMExpr -> [Name]
-recursiveWorkerFunctions context bodyExpr = sort (Set.toList (go Set.empty seeds))
+recursiveWorkerFunctions context bodyExpr = sort
+  [ functionName
+  | CyclicSCC functionNames <- components
+  , functionName <- functionNames
+  ]
   where
+    -- Acyclic helpers can be expanded and beta-reduced in direct style. Only
+    -- cyclic SCCs need the runtime selector/continuation worker.
     seeds = workerExpressionDirectCalls bodyExpr
+    reachable = go Set.empty seeds
+    components = stronglyConnComp
+      [ (functionName, functionName, dependencies functionName)
+      | functionName <- Set.toList reachable
+      ]
+    dependencies functionName = case Map.lookup functionName (lowerProgram context) of
+      Nothing -> []
+      Just lambda -> Prelude.filter (`Set.member` reachable)
+        (workerLambdaDirectCalls lambda)
     go seen [] = seen
     go seen (functionName:rest)
       | Set.member functionName seen = go seen rest

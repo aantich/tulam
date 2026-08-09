@@ -178,7 +178,9 @@
         "phase7c-allocation-soak",
         "phase7c-class-string-ownership",
         "phase7d-ownership-transfers",
-        "phase7d-aggregate-ownership"
+        "phase7d-aggregate-ownership",
+        "phase7e-static-handlers",
+        "phase7e-handler-exits"
       ],
       "negativeCases": [
         "reject-abstract-construction",
@@ -205,6 +207,7 @@
         {"id": "explicit-class-derivation-mode", "cases": ["class-owned-algebra", "class-structural-derive", "reject-implicit-class-derive", "reject-open-class-structural-derive"]},
         {"id": "ownership-aliasing-and-open", "cases": ["phase7c-ownership-aliasing", "phase7c-reconstruction-reuse", "phase7d-aggregate-ownership"]},
         {"id": "ownership-closures-and-effects", "cases": ["phase7c-closure-effects", "phase7-recursive-handlers"]},
+        {"id": "static-handler-specialization", "cases": ["phase7e-static-handlers", "phase7e-handler-exits", "phase7-recursive-handlers"]},
         {"id": "ownership-mutation-and-cycles", "cases": ["phase7c-mutable-ownership", "phase7-immutable-arrays", "phase7d-ownership-transfers"]},
         {"id": "ownership-bounded-reclamation", "cases": ["phase7c-allocation-soak", "phase7c-reconstruction-reuse", "phase7d-ownership-transfers"]},
         {"id": "ownership-classes-and-strings", "cases": ["phase7c-class-string-ownership", "phase7-class-dispatch", "phase7c-closure-effects"]}
@@ -2134,6 +2137,50 @@
       "targets": ["llvm"],
       "assertions": {"llvm": 5},
       "features": ["data.sum-fields", "data.implicit-constructor", "data.construction", "functions.application", "control.let", "control.match", "lexical.literals", "types.effects", "effects.rows", "actions.expression", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7e-static-handlers",
+      "focusedPhase": 7,
+      "file": "tests/programs/P79_Phase7E_StaticHandlers.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["functions.application", "control.if", "types.effects", "effects.rows", "effects.handlers", "effects.resumption", "actions.expression", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7e-handler-exits",
+      "focusedPhase": 7,
+      "file": "tests/programs/P80_Phase7E_HandlerExits.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["functions.application", "types.effects", "effects.rows", "effects.handlers", "effects.resumption", "effects.return", "effects.finalization", "actions.expression", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7f-control-flow-reuse",
+      "focusedPhase": 7,
+      "file": "tests/programs/P81_Phase7F_ControlFlowReuse.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "data.construction", "functions.application", "control.let", "control.if", "control.match", "lexical.literals", "types.effects", "effects.rows", "actions.expression", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7f-borrowed-join-aliases",
+      "focusedPhase": 7,
+      "file": "tests/programs/P82_Phase7F_BorrowedJoinAliases.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "data.construction", "functions.application", "control.let", "control.if", "control.match", "lexical.literals", "types.effects", "effects.rows", "actions.expression", "static.bidirectional", "static.strict"]
     },
     {
       "id": "reject-opaque-data-code",

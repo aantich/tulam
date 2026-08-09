@@ -449,6 +449,14 @@ The target-neutral effect lowering pipeline:
 Effectful optimization preserves order, handler scope, resume count,
 cancellation, and failure. Pure code does not carry a universal handler stack.
 
+For a statically known lexical handler, the compiler computes the closed
+reachable effectful call graph. Acyclic helper components are hygienically
+expanded into the handler and reduced through the shared pipeline; they must
+not acquire a runtime selector, handler frame, or continuation closure merely
+because they are effectful. Runtime worker construction is restricted to
+cyclic strongly connected components. Acyclic wrappers leading to a cyclic SCC
+are expanded until only the cyclic boundary remains.
+
 For a statically known lexical handler whose handled body reaches a recursive
 or mutually recursive effectful call graph, shared effect lowering emits one
 handler-local recursive worker closure before the target-provider boundary.
@@ -458,7 +466,7 @@ The worker ABI is target-neutral:
 worker(function-selector, flat-argument-tuple, on-success, on-abort)
 ```
 
-The selector identifies a member of the closed reachable call graph. The
+The selector identifies a member of a closed reachable cyclic SCC. The
 argument payload is one canonical flat n-tuple, never a nested pair encoding.
 Normal function exits invoke `on-success`; an abortive handler arm invokes
 `on-abort`, bypassing every pending success continuation. Only the root success
@@ -535,13 +543,16 @@ TargetRegion
 The native artifact adapter is the only native layer that may inspect the
 checked compiler environment. It freezes the artifact and target capabilities;
 the native provider and every later pass receive explicit immutable values.
-Verified local `OpenOwned` field transfer, same-block scalar replacement, and
-ownership-aware mutable-slot transfer are implemented as native provider
-optimizations. Broader inter-block scalar replacement, general lifetime-region
-placement, unboxing, and broader closure specialization remain native work.
-All such transformations stay after the shared verified-core boundary unless
-their semantics require a typed Stage-R pass shared by all targets; none may
-bypass NativeCore/LIR ownership verification.
+Verified local `OpenOwned` field transfer, ownership-aware mutable-slot
+transfer, owned-pointer-phi reuse, and scalar replacement are implemented as
+native provider optimizations. Scalar replacement covers same-block values and
+immediate aggregates crossing strictly proved branch joins, including linear
+lowering trampolines; borrowed aliases, managed fields, escaping aggregates,
+and arbitrary CFGs retain the conservative path. General lifetime-region
+placement, unboxing, and broader closure specialization remain native work. All
+such transformations stay after the shared verified-core boundary unless their
+semantics require a typed Stage-R pass shared by all targets; none may bypass
+NativeCore/LIR ownership verification.
 
 ### 14.2 Runtime ABI
 

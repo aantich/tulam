@@ -374,11 +374,13 @@ materializeOwnershipWithChecked abi checkedABI =
 optimizeLIROwnership :: OwnershipABI -> [LFunction] -> [LFunction]
 optimizeLIROwnership abi functions =
   let runtimeABI = ownershipRuntimeABI abi
-      scalarized = map scalarReplaceLocalAggregates functions
+      joinScalarized = map scalarReplaceJoinedImmediateAggregates functions
+      scalarized = map scalarReplaceLocalAggregates joinScalarized
       fieldPlanned = map planOwnedFieldTransfers scalarized
       arrayFieldPlanned = map planArrayFieldTransfers fieldPlanned
       tailExposed = map exposeArrayTailReplacements arrayFieldPlanned
-      reusePlanned = map (planFunctionReuse runtimeABI) tailExposed
+      reuseBorrows = analyzeBorrowedResults tailExposed
+      reusePlanned = map (planFunctionReuse runtimeABI reuseBorrows) tailExposed
       slotPlanned = map planArraySlotTransfers reusePlanned
       preMoveBorrows = analyzeBorrowedResults slotPlanned
       movePlanned = map (planFunctionMoves preMoveBorrows) slotPlanned
@@ -409,6 +411,201 @@ ownershipRuntimeABI abi =
         Map.insert "tlm_array_replace_take_acyclic_known"
           [False, False, True] $ Map.insert "tlm_array_replace_take_known"
           [False, False, True] abi
+
+data JoinedScalarPlan = JoinedScalarPlan
+  { joinedScalarPhi :: Name
+  , joinedScalarFields :: [(Name, LInstr)]
+  , joinedScalarRemoved :: Set Name
+  , joinedScalarReplacements :: Map Name LInstr
+  }
+
+-- | Scalar-replace an immediate aggregate selected by a pointer phi. Every
+-- predecessor must construct and fully initialize one same-width aggregate,
+-- and the merged value may only be projected or tested. Managed fields and
+-- partial/null alternatives stay on the ordinary ownership path.
+scalarReplaceJoinedImmediateAggregates :: LFunction -> LFunction
+scalarReplaceJoinedImmediateAggregates function
+  | lfuncExtern function = function
+  | otherwise = function { lfuncBlocks = map rewriteBlock (lfuncBlocks function) }
+  where
+    namedInstructions =
+      [ (lblockName block, index, name, instruction)
+      | block <- lfuncBlocks function
+      , (index, (name, instruction)) <- zip [0..] (lblockInstrs block)
+      ]
+    definitions = Map.fromList
+      [(name, instruction) | (_, _, name, instruction) <- namedInstructions]
+    definitionSites = Map.fromList
+      [(name, (blockName, index))
+      | (blockName, index, name, _) <- namedInstructions]
+    blocks = Map.fromList
+      [(lblockName block, block) | block <- lfuncBlocks function]
+    predecessors = Map.fromListWith Set.union
+      [ (successor, Set.singleton (lblockName block))
+      | block <- lfuncBlocks function
+      , successor <- blockSuccessors block
+      ]
+    usedNames = Set.fromList
+      (map fst (lfuncParams function)
+        ++ [name | (_, _, name, _) <- namedInstructions])
+    (_, selectedPlans) = foldl' selectPlan (Set.empty, []) phiCandidates
+    phiCandidates =
+      [ (blockName, name, incoming)
+      | (blockName, _, name, LPhi incoming LTPtr) <- namedInstructions
+      ]
+    selectPlan state@(claimed, plans) candidate = case analyzePlan candidate of
+      Just plan
+        | Set.null (Set.intersection claimed (planClaims plan)) ->
+            (Set.union claimed (planClaims plan), plan : plans)
+      _ -> state
+    planClaims plan = Set.union (joinedScalarRemoved plan)
+      (Map.keysSet (joinedScalarReplacements plan))
+
+    analyzePlan (mergeBlock, phiName, incoming)
+      | null incoming = Nothing
+      | otherwise = do
+          inputs <- mapM (analyzeInput mergeBlock phiName) incoming
+          fieldCount <- case nub
+              [count | (_, _, count, _, _, _) <- inputs] of
+            [count] | count > 0 -> Just count
+            _ -> Nothing
+          generated <- mapM (fieldPhi phiName inputs) [0 .. fieldCount - 1]
+          let generatedNames = Set.fromList (map fst generated)
+              phiEscapes = any
+                (elem (objectOperand phiName)
+                  . terminatorOperands . lblockTerm)
+                (lfuncBlocks function)
+          if phiEscapes
+              || not (Set.null (Set.intersection generatedNames usedNames))
+            then Nothing else do
+              replacements <- replacementsFor phiName inputs generated
+              let removed = Set.fromList
+                    (phiName : concat
+                      [ allocationName : storeNames
+                      | (allocationName, _, _, _, _, storeNames) <- inputs
+                      ])
+              pure JoinedScalarPlan
+                { joinedScalarPhi = phiName
+                , joinedScalarFields = generated
+                , joinedScalarRemoved = removed
+                , joinedScalarReplacements = replacements
+                }
+
+    analyzeInput mergeBlock phiName (LVar allocationName LTPtr, predecessor) = do
+      (definitionBlock, allocationIndex) <- Map.lookup allocationName definitionSites
+      if not (linearPath definitionBlock predecessor)
+        then Nothing else do
+          (layoutId, fieldCount) <- case Map.lookup allocationName definitions of
+            Just (LAllocInline layout fields) -> Just (layout, fields)
+            _ -> Nothing
+          predecessorBlock <- Map.lookup predecessor blocks
+          if mergeBlock `notElem` blockSuccessors predecessorBlock
+            then Nothing else do
+              let stores =
+                    [ (name, index, field, value)
+                    | (blockName, index, name,
+                        LStore value (LVar objectName LTPtr) field) <-
+                        namedInstructions
+                    , blockName == definitionBlock
+                    , objectName == allocationName
+                    , index > allocationIndex
+                    ]
+                  fieldMap = Map.fromList
+                    [(field, value) | (_, _, field, value) <- stores]
+                  validFields = Map.keysSet fieldMap
+                    == Set.fromList [0 .. fieldCount - 1]
+                    && length stores == fieldCount
+                    && all (\(_, _, _, value) ->
+                        pointerOperand definitions value == Nothing) stores
+                  allowedUse (_, _, useName, instruction) =
+                    objectOperand allocationName `notElem` instructionOperands instruction
+                      || useName == phiName
+                      || case instruction of
+                          LStore _ (LVar objectName LTPtr) field ->
+                            objectName == allocationName
+                              && field >= 0 && field < fieldCount
+                          _ -> False
+                  noTerminatorUse = all
+                    (notElem (objectOperand allocationName)
+                      . terminatorOperands . lblockTerm)
+                    (lfuncBlocks function)
+              if validFields && all allowedUse namedInstructions && noTerminatorUse
+                then Just (allocationName, layoutId, fieldCount, predecessor,
+                  fieldMap, [name | (name, _, _, _) <- stores])
+                else Nothing
+    analyzeInput _ _ _ = Nothing
+
+    fieldPhi phiName inputs field = do
+      incoming <- mapM inputField inputs
+      resultType <- case nub (map (operandType . fst) incoming) of
+        [fieldType] | fieldType /= LTPtr -> Just fieldType
+        _ -> Nothing
+      let fieldName = phiName ++ "_scalar_" ++ show field
+      pure (fieldName, LPhi incoming resultType)
+      where
+        inputField (_, _, _, predecessor, fields, _) = do
+          value <- Map.lookup field fields
+          pure (value, predecessor)
+
+    replacementsFor phiName inputs generated = do
+      rewritten <- mapM replacement uses
+      pure (Map.fromList rewritten)
+      where
+        fieldOperands = Map.fromList
+          [ (field, LVar name (instrResultType instruction))
+          | (field, (name, instruction)) <- zip [0..] generated
+          ]
+        layouts = [layoutId | (_, layoutId, _, _, _, _) <- inputs]
+        uses =
+          [ (name, instruction)
+          | (_, _, name, instruction) <- namedInstructions
+          , objectOperand phiName `elem` instructionOperands instruction
+          ]
+        replacement (name, instruction) = case instruction of
+          LLoad (LVar objectName LTPtr) field resultType
+            | objectName == phiName -> do
+                value <- Map.lookup field fieldOperands
+                if operandType value == resultType
+                  then Just (name, LCopy value) else Nothing
+          LLayoutEquals accepted (LVar objectName LTPtr)
+            | objectName == phiName -> case nub
+                [layoutId `elem` accepted | layoutId <- layouts] of
+                  [answer] -> Just (name, LCopy (LLitBool answer))
+                  _ -> Nothing
+          LIsNotNull (LVar objectName LTPtr)
+            | objectName == phiName -> Just (name, LCopy (LLitBool True))
+          _ -> Nothing
+
+    generatedByPhi = Map.fromList
+      [(joinedScalarPhi plan, joinedScalarFields plan) | plan <- selectedPlans]
+    removedNames = Set.unions (map joinedScalarRemoved selectedPlans)
+    replacements = Map.unions (map joinedScalarReplacements selectedPlans)
+    rewriteBlock block = block
+      { lblockInstrs = concatMap rewriteInstruction (lblockInstrs block) }
+    rewriteInstruction named@(name, _)
+      | Just generated <- Map.lookup name generatedByPhi = generated
+      | Set.member name removedNames = []
+      | Just replacement <- Map.lookup name replacements = [(name, replacement)]
+      | otherwise = [named]
+    objectOperand name = LVar name LTPtr
+    linearPath start target = go Set.empty start
+      where
+        go visited current
+          | current == target = True
+          | Set.member current visited = False
+          | otherwise = case Map.lookup current blocks of
+              Just block -> case lblockTerm block of
+                LBr next
+                  | Map.findWithDefault Set.empty next predecessors
+                      == Set.singleton current ->
+                      go (Set.insert current visited) next
+                _ -> False
+              Nothing -> False
+    blockSuccessors block = case lblockTerm block of
+      LBr target -> [target]
+      LCondBr _ yes no -> [yes, no]
+      LSwitch _ fallback cases -> fallback : map snd cases
+      _ -> []
 
 -- | Eliminate a same-block, nonescaping fixed aggregate when all of its fields
 -- are immediate words. This is allocation-granular scalar replacement: every
@@ -920,9 +1117,9 @@ planArrayRebindingTransfers function
 -- normal uses occur before it. The runtime instruction still validates
 -- uniqueness and exact size, so this analysis chooses a legal ownership
 -- transfer rather than assuming physical reuse will succeed.
-planFunctionReuse :: OwnershipABI -> LFunction -> LFunction
-planFunctionReuse _ function | lfuncExtern function = function
-planFunctionReuse abi function = function
+planFunctionReuse :: OwnershipABI -> BorrowedResultABI -> LFunction -> LFunction
+planFunctionReuse _ _ function | lfuncExtern function = function
+planFunctionReuse abi borrowedResults function = function
   { lfuncBlocks = map rewriteBlock (lfuncBlocks function) }
   where
     blocks = Map.fromList
@@ -1047,14 +1244,18 @@ planFunctionReuse abi function = function
     candidates =
       [ (name, rootOf name, blockName, index, ownedFieldCount instruction)
       | (name, instruction) <- Map.toList definitions
-      , knownManagedOwnedResult instruction
+      , knownManagedOwnedResult name instruction
       , Just (blockName, index) <- [Map.lookup name definitionSites]
       ]
-    knownManagedOwnedResult instruction = case instruction of
+    knownManagedOwnedResult name instruction = case instruction of
       LAlloc{} -> True
       LAllocInline{} -> True
       LAllocTupleInline{} -> True
       LCall "tlm_array_get_owned_known" _ LTPtr -> True
+      LPhi _ LTPtr ->
+        isOwnershipPhi definitions instruction
+          && borrowedValueBases definitions aliases borrowedResults
+              (LVar name LTPtr) == Nothing
       _ -> False
     ownedFieldCount instruction = case instruction of
       LAlloc _ fields -> Just fields

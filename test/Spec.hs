@@ -465,6 +465,35 @@ main = do
                     rendered `shouldSatisfy` (not . isInfixOf "CLMHANDLE")
                     rendered `shouldSatisfy` (not . isInfixOf "CLMREQUEST")
 
+            it "keeps acyclic wrappers outside a recursive worker SCC" $ do
+                let wrapper = CLMLam [("item", CLMID "Int")]
+                      (CLMAPP (CLMID "loop") [CLMID "item"])
+                    handler = CLMHandler
+                      { clmHandlerName = "RecursiveBoundaryHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    root = CLMLam [] (CLMHANDLE
+                      (CLMAPP (CLMID "wrapper") [CLMLIT (LInt 7)]) handler)
+                    wrappedProgram = Map.insert "root" root
+                      (Map.insert "wrapper" wrapper program)
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty wrappedProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    let rendered = show (Map.lookup "root" lowered)
+                    rendered `shouldSatisfy` isInfixOf "#$effect_worker_self_"
+                    rendered `shouldSatisfy`
+                      (not . isInfixOf "CLMCheckLit (LInt 1)")
+
             it "looks through checked types on lexically handled call heads" $ do
                 let helper = CLMLam [("item", CLMID "Int")]
                       (CLMEFFECT request [CLMID "item"])
@@ -492,6 +521,39 @@ main = do
                   Right lowered -> do
                     residualEffectRequests lowered `shouldBe` []
                     Map.keys lowered `shouldBe` ["root"]
+
+            it "expands acyclic handled helpers without a recursive CPS worker" $ do
+                let leaf = CLMLam [("item", CLMID "Int")]
+                      (CLMEFFECT request [CLMID "item"])
+                    wrapper = CLMLam [("item", CLMID "Int")]
+                      (CLMAPP (CLMID "leaf") [CLMID "item"])
+                    handler = CLMHandler
+                      { clmHandlerName = "AcyclicHandler"
+                      , clmHandlerEffect = Id "TestStep"
+                      , clmHandlerMode = ResumptionLinear
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(operation, CLMLAM (CLMLam
+                            [("item", CLMID "Int")]
+                            (CLMRESUME (CLMID "item"))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    root = CLMLam [] (CLMHANDLE
+                      (CLMAPP (CLMID "wrapper") [CLMLIT (LInt 1)]) handler)
+                    acyclicProgram = Map.fromList
+                      [("leaf", leaf), ("root", root), ("wrapper", wrapper)]
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty acyclicProgram of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    Map.keys lowered `shouldBe` ["root"]
+                    let rendered = show (Map.lookup "root" lowered)
+                    rendered `shouldSatisfy`
+                      (not . isInfixOf "#$effect_worker_")
+                    rendered `shouldSatisfy` (not . isInfixOf "CLMHANDLE")
+                    rendered `shouldSatisfy` (not . isInfixOf "CLMREQUEST")
 
             it "handles requests inside generated worker bindings" $ do
                 let handler = CLMHandler

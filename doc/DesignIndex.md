@@ -115,6 +115,25 @@ must use the normative surface language and terminology above:
 - [backends/LazinessAndThreadingDesign.md](backends/LazinessAndThreadingDesign.md):
   runtime mechanics for explicit laziness and shared-memory execution.
 
+## Exploratory Design Directions
+
+[FutureDesignDirections.md](FutureDesignDirections.md) is the repository for
+cross-cutting, unapproved language and library explorations, especially ideas
+that span type theory, categorical structure, proof relevance, representation,
+and compiler boundaries. It is not a normative or status document and cannot
+establish syntax, semantics, standard-library API, implementation priority, or
+conformance expectations.
+
+Use it for questions of the form “could tulam eventually support this?” when a
+proposal is not ready for the surface-language approval gate or crosses several
+focused designs. Use the nearest focused design document for implementation
+alternatives inside an already approved subsystem. Once a proposal is approved,
+promote its decisions into the authority chain in order: the language reference
+for programmer-visible rules, the appropriate semantic/focused designs, and the
+implementation plan for scheduling and acceptance. The exploratory text must
+then be marked as promoted or revised so that it does not compete with the
+approved contract.
+
 ## Historical and Planning Records
 
 The following files preserve useful implementation history or product/library

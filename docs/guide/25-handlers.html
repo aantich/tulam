@@ -134,7 +134,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <li><a href="#finalization" id="toc-finalization">Finalization</a></li>
 <li><a href="#resumption" id="toc-resumption">Resumption</a></li>
 <li><a href="#defaults" id="toc-defaults">Defaults</a></li>
-<li><a href="#current-limitation" id="toc-current-limitation">Current limitation</a></li>
+<li><a href="#current-lowering" id="toc-current-lowering">Current lowering</a></li>
 <li><a href="#common-mistakes" id="toc-common-mistakes">Common mistakes</a></li>
 <li><a href="#recap" id="toc-recap">Recap</a></li>
 </ul></li>
@@ -195,8 +195,8 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <h2 id="defaults">Defaults</h2>
 <div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">StdConsole</span> : <span class="dt">Console</span> <span class="op">=</span> <span class="kw">default</span> { <span class="op">...</span> };</span></code></pre></div>
 <p>A default handler is deployment convenience. It does not remove <code>Console</code> from the declared function type and must be coherent in the target context.</p>
-<h2 id="current-limitation">Current limitation</h2>
-<p>Non-recursive lexical handler cases execute on native. Recursive calls crossing a lexical handler installation remain a catalogued gap requiring specialized recursive workers or equivalent runtime frames.</p>
+<h2 id="current-lowering">Current lowering</h2>
+<p>Statically known acyclic handler scopes specialize to direct code. Recursive and mutually recursive effectful components use one handler-local worker with a flat tuple payload and explicit success/abort continuations. Both paths preserve deep scope, return transformation, and finalization.</p>
 <h2 id="common-mistakes">Common mistakes</h2>
 <p>Do not omit a required operation, use <code>resume</code> outside its clause, or duplicate an affine continuation. <code>return</code> and <code>finally</code> clauses have different jobs; finalization must produce <code>Unit</code> and cannot resume.</p>
 <h2 id="recap">Recap</h2>

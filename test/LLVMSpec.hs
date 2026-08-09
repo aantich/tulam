@@ -246,6 +246,157 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           instructions `shouldContain` [LAllocInline 11 1]
         Right other -> expectationFailure (show other)
 
+    it "scalar-replaces immediate aggregates selected across a CFG join" $ do
+      let function = LFunction "joined_scalar_point" [] LTInt64
+            [ LBlock "entry" []
+                (LCondBr (LLitBool True) "left" "right")
+            , LBlock "left"
+                [ ("left_point", LAllocInline 11 2)
+                , ("left_x", LStore (LLitInt 20 LTInt64)
+                    (LVar "left_point" LTPtr) 0)
+                , ("left_y", LStore (LLitInt 22 LTInt64)
+                    (LVar "left_point" LTPtr) 1)
+                ] (LBr "left_trampoline")
+            , LBlock "left_trampoline" [] (LBr "merge")
+            , LBlock "right"
+                [ ("right_point", LAllocInline 11 2)
+                , ("right_x", LStore (LLitInt 30 LTInt64)
+                    (LVar "right_point" LTPtr) 0)
+                , ("right_y", LStore (LLitInt 12 LTInt64)
+                    (LVar "right_point" LTPtr) 1)
+                ] (LBr "right_trampoline")
+            , LBlock "right_trampoline" [] (LBr "merge")
+            , LBlock "merge"
+                [ ("point", LPhi
+                    [ (LVar "left_point" LTPtr, "left_trampoline")
+                    , (LVar "right_point" LTPtr, "right_trampoline")
+                    ] LTPtr)
+                , ("layout_ok", LLayoutEquals [11]
+                    (LVar "point" LTPtr))
+                , ("x", LLoad (LVar "point" LTPtr) 0 LTInt64)
+                , ("y", LLoad (LVar "point" LTPtr) 1 LTInt64)
+                , ("sum", LAdd (LVar "x" LTInt64) (LVar "y" LTInt64))
+                ] (LRet (LVar "sum" LTInt64))
+            ] False []
+      case materializeOwnership OrderedMap.empty [function] of
+        Left problems -> expectationFailure (show problems)
+        Right [lowered] -> do
+          verifyMaterializedOwnership OrderedMap.empty lowered `shouldBe` []
+          let instructions = map snd
+                (concatMap lblockInstrs (lfuncBlocks lowered))
+          length [() | LAllocInline{} <- instructions] `shouldBe` 0
+          instructions `shouldContain`
+            [ LPhi
+                [ (LLitInt 20 LTInt64, "left_trampoline")
+                , (LLitInt 30 LTInt64, "right_trampoline")
+                ] LTInt64
+            , LPhi
+                [ (LLitInt 22 LTInt64, "left_trampoline")
+                , (LLitInt 12 LTInt64, "right_trampoline")
+                ] LTInt64
+            , LCopy (LLitBool True)
+            ]
+        Right other -> expectationFailure (show other)
+
+    it "keeps joined managed aggregates on the ownership path" $ do
+      let function = LFunction "joined_managed_box" [] LTPtr
+            [ LBlock "entry"
+                [ ("left_child", LAllocInline 11 0)
+                , ("left_word", LPtrToInt (LVar "left_child" LTPtr) LTInt64)
+                , ("right_child", LAllocInline 11 0)
+                , ("right_word", LPtrToInt (LVar "right_child" LTPtr) LTInt64)
+                ] (LCondBr (LLitBool True) "left" "right")
+            , LBlock "left"
+                [ ("left_box", LAllocInline 12 1)
+                , ("left_store", LStore (LVar "left_word" LTInt64)
+                    (LVar "left_box" LTPtr) 0)
+                ] (LBr "merge")
+            , LBlock "right"
+                [ ("right_box", LAllocInline 12 1)
+                , ("right_store", LStore (LVar "right_word" LTInt64)
+                    (LVar "right_box" LTPtr) 0)
+                ] (LBr "merge")
+            , LBlock "merge"
+                [ ("box", LPhi
+                    [ (LVar "left_box" LTPtr, "left")
+                    , (LVar "right_box" LTPtr, "right")
+                    ] LTPtr)
+                ] (LRet (LVar "box" LTPtr))
+            ] False []
+          optimized = optimizeLIROwnership OrderedMap.empty [function]
+          instructions = map snd
+            (concatMap lblockInstrs (concatMap lfuncBlocks optimized))
+      instructions `shouldContain` [LAllocInline 12 1]
+      instructions `shouldContain`
+        [LPtrToInt (LVar "left_child" LTPtr) LTInt64]
+      length [() | LAllocInline 12 1 <- instructions] `shouldBe` 2
+
+    it "does not scalar-replace a joined aggregate returned as a value" $ do
+      let function = LFunction "returned_joined_point" [] LTPtr
+            [ LBlock "entry" []
+                (LCondBr (LLitBool True) "left" "right")
+            , LBlock "left"
+                [ ("left_point", LAllocInline 11 1)
+                , ("left_store", LStore (LLitInt 20 LTInt64)
+                    (LVar "left_point" LTPtr) 0)
+                ] (LBr "merge")
+            , LBlock "right"
+                [ ("right_point", LAllocInline 11 1)
+                , ("right_store", LStore (LLitInt 22 LTInt64)
+                    (LVar "right_point" LTPtr) 0)
+                ] (LBr "merge")
+            , LBlock "merge"
+                [ ("point", LPhi
+                    [ (LVar "left_point" LTPtr, "left")
+                    , (LVar "right_point" LTPtr, "right")
+                    ] LTPtr)
+                ] (LRet (LVar "point" LTPtr))
+            ] False []
+          optimized = optimizeLIROwnership OrderedMap.empty [function]
+          instructions = map snd
+            (concatMap lblockInstrs (concatMap lfuncBlocks optimized))
+      length [() | LAllocInline 11 1 <- instructions] `shouldBe` 2
+      instructions `shouldContain`
+        [ LPhi
+            [ (LVar "left_point" LTPtr, "left")
+            , (LVar "right_point" LTPtr, "right")
+            ] LTPtr
+        ]
+
+    it "keeps joined aggregates when generated field names would collide" $ do
+      let function = LFunction "joined_name_collision"
+            [("point_scalar_0", LTInt64)] LTInt64
+            [ LBlock "entry" []
+                (LCondBr (LLitBool True) "left" "right")
+            , LBlock "left"
+                [ ("left_point", LAllocInline 11 1)
+                , ("left_store", LStore (LLitInt 20 LTInt64)
+                    (LVar "left_point" LTPtr) 0)
+                ] (LBr "merge")
+            , LBlock "right"
+                [ ("right_point", LAllocInline 11 1)
+                , ("right_store", LStore (LLitInt 22 LTInt64)
+                    (LVar "right_point" LTPtr) 0)
+                ] (LBr "merge")
+            , LBlock "merge"
+                [ ("point", LPhi
+                    [ (LVar "left_point" LTPtr, "left")
+                    , (LVar "right_point" LTPtr, "right")
+                    ] LTPtr)
+                , ("loaded", LLoad (LVar "point" LTPtr) 0 LTInt64)
+                ] (LRet (LVar "loaded" LTInt64))
+            ] False []
+          optimized = optimizeLIROwnership OrderedMap.empty [function]
+          instructions = map snd
+            (concatMap lblockInstrs (concatMap lfuncBlocks optimized))
+      length [() | LAllocInline 11 1 <- instructions] `shouldBe` 2
+      instructions `shouldContain`
+        [ LPhi
+            [ (LVar "left_point" LTPtr, "left")
+            , (LVar "right_point" LTPtr, "right")
+            ] LTPtr
+        ]
+
     it "keeps managed aggregate fields on the ownership path" $ do
       let function = LFunction "managed_box" [] LTPtr
             [LBlock "entry"
@@ -820,7 +971,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
             [LRelease (LVar "candidate" LTPtr)]
         Right other -> expectationFailure (show other)
 
-    it "does not reuse a branch-local value after its control-flow merge" $ do
+    it "reuses an independently owned branch result through its phi" $ do
       let function = LFunction "branch_local_reuse" [] LTPtr
             [ LBlock "entry" []
                 (LCondBr (LLitBool True) "allocate" "empty")
@@ -842,7 +993,36 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           verifyMaterializedOwnership OrderedMap.empty lowered `shouldBe` []
           let instructions = map snd
                 (concatMap lblockInstrs (lfuncBlocks lowered))
+          instructions `shouldContain`
+            [LReuseOrAlloc (LVar "selected" LTPtr) 12 0]
+          instructions `shouldNotContain`
+            [LRelease (LVar "selected" LTPtr)]
+        Right other -> expectationFailure (show other)
+
+    it "does not reuse a borrowed branch result through its phi" $ do
+      let function = LFunction "borrowed_branch_result" [("value", LTPtr)] LTPtr
+            [ LBlock "entry" []
+                (LCondBr (LLitBool True) "selected" "empty")
+            , LBlock "selected" [] (LBr "merge")
+            , LBlock "empty" [] (LBr "merge")
+            , LBlock "merge"
+                [ ("joined", LPhi
+                    [ (LVar "value" LTPtr, "selected")
+                    , (LLitNull, "empty")
+                    ] LTPtr)
+                , ("used", LIsNotNull (LVar "joined" LTPtr))
+                , ("result", LAllocInline 12 0)
+                ] (LRet (LVar "result" LTPtr))
+            ] False []
+          abi = OrderedMap.singleton "borrowed_branch_result" [False]
+      case materializeOwnership abi [function] of
+        Left problems -> expectationFailure (show problems)
+        Right [lowered] -> do
+          verifyMaterializedOwnership abi lowered `shouldBe` []
+          let instructions = map snd
+                (concatMap lblockInstrs (lfuncBlocks lowered))
           length [() | LReuseOrAlloc{} <- instructions] `shouldBe` 0
+          instructions `shouldNotContain` [LRelease (LVar "joined" LTPtr)]
         Right other -> expectationFailure (show other)
 
     it "does not reuse across an earlier normal exit" $ do

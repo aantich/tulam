@@ -9,9 +9,9 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 116,
-        "programs": 182,
-        "resultRows": 182,
-        "passRows": 168,
+        "programs": 186,
+        "resultRows": 186,
+        "passRows": 172,
         "knownGapRows": 14,
         "failures": 0,
         "unexpectedPasses": 0
@@ -60,7 +60,7 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 770},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 777},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "tulam-toolchain"]
     },
@@ -96,7 +96,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 46, "nativeAssertions": 251, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 50, "nativeAssertions": 266, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "tulam-toolchain"]
     },
@@ -132,7 +132,7 @@
       "kind": "performance",
       "command": ["./tests/bench_native.sh", "3"],
       "backends": ["llvm"],
-      "expected": {"policy": "all-rows-valid", "benchmarks": 9},
+      "expected": {"policy": "all-rows-valid", "benchmarks": 10},
       "timeoutSeconds": 900,
       "requires": ["stack", "tulam-toolchain", "python3", "awk"]
     }

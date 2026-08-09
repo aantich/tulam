@@ -176,4 +176,7 @@ and measurements:
 - which law validation levels are enabled in normal, release, and trusted builds.
 
 These questions affect implementation strategy and optimization. They do not
-reopen the normative surface decisions above.
+reopen the normative surface decisions above. Detailed cross-cutting proposals
+that are not yet approved belong in
+[FutureDesignDirections.md](FutureDesignDirections.md); accepted decisions must
+be promoted into the normative authority chain rather than remaining there.

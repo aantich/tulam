@@ -360,7 +360,7 @@ black-hole cycles; concurrency adds sustained shared-heap p50/p99/p99.9 and
 atomic-traffic qualification. Those gates extend this contract and are not
 evidence for bypassing the accepted single-threaded ownership verifier.
 
-## 15. Phase 7C and 7D Implementation Status
+## 15. Phase 7C through 7F Implementation Status
 
 Completed for the current LLVM native scope:
 
@@ -414,12 +414,29 @@ from 1.28x to 1.17x C++ and throughput from 1.32x to 1.18x. Towers fell from
 Storage reached 0.34x C++. The changes are generic ownership, allocator, and
 cycle-analysis transformations; no benchmark-specific recognition exists.
 
+Phase 7F adds the measured control-flow increment while retaining both
+ownership verifiers:
+
+1. Independently owned pointer phis may supply exact-layout reuse. A borrowed
+   alternative excludes the merged pointer through the artifact-wide borrowed
+   result analysis.
+2. Fully initialized immediate aggregates selected across a branch join are
+   scalar-replaced into one flat field phi per field. Linear unconditional
+   lowering trampolines are accepted, while loops, reconvergence, managed
+   fields, unknown uses, and escaping values are rejected.
+3. `P81` and `P82` raise the complete phase suite to 50 programs and 266 native
+   assertions. The unit suite passes 777 tests, and normal plus ASan/UBSan
+   runtime gates remain 17/17.
+4. The generic control-flow ownership benchmark improved from 273 ms to 50 ms
+   in the complete gate (`5.46x`). The current same-run five-runtime AWFY
+   geometric means are 1.04x C++ for balanced and 1.14x for throughput.
+
 Remaining generic optimization and later integration work:
 
-1. Extend local/same-block transfer and scalar replacement across control-flow
-   joins, recursive calls, and proved lifetime regions. Generate more complete
-   layout-specialized zero-count drop/open glue while keeping descriptor
-   interpretation as the cold fallback.
+1. Extend the narrow immediate-join proof to justified arbitrary-CFG, managed
+   aggregate, recursive-call, and proved lifetime-region cases. Generate more
+   complete layout-specialized zero-count drop/open glue while keeping
+   descriptor interpretation as the cold fallback.
 2. Let profiles influence target placement, region selection, and target-local
    memory-space policy after the Phase 9 target graph exists. Current native
    profiles already select arena sizing and reclamation scheduling but do not
@@ -431,6 +448,6 @@ Remaining generic optimization and later integration work:
    complexity stress, and shared atomic-traffic reports as those execution
    modes become available.
 5. Continue reducing residual recursive mutable-structure overhead. Towers is
-   still about 5.5x C++ even after its generic transfer path improved by more
-   than 2.5x, so cross-block ownership propagation and remaining runtime-call
-   boundaries deserve measurement before any additional policy tuning.
+   still about 5.6x C++ in the current balanced run, so managed-field ownership
+   propagation and remaining runtime-call boundaries deserve measurement before
+   any additional policy tuning.
