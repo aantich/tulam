@@ -649,6 +649,9 @@ resetReplSession = do
           , replCompilerRoot = replCompilerRoot old
           , replNoStdlib = replNoStdlib old
           , replToolchainBundle = replToolchainBundle old
+          , libSearchPaths = case replCompilerRoot old of
+              Just root -> [root </> "lib"]
+              Nothing -> libSearchPaths fresh
           , replProjectModules = replProjectModules old
           , replProjectSourceRoots = replProjectSourceRoots old
           , replProjectLabel = replProjectLabel old

@@ -11,6 +11,7 @@ module Interface
     , loadCacheIfFresh
     , writeStdlibCache
     , loadStdlibCacheIfFresh
+    , stdlibCacheMatchesModules
     , cacheVersion
     , toCachePath
     , ensureCacheDir
@@ -32,16 +33,17 @@ import qualified Data.HashMap.Strict as HM
 import Control.Exception (bracketOnError)
 import System.Directory
     ( doesFileExist, createDirectoryIfMissing, getModificationTime
-    , removeFile, renameFile
+    , makeAbsolute, removeFile, renameFile
     )
-import System.FilePath ((</>), takeDirectory)
+import System.FilePath ((</>), normalise, takeDirectory)
+import Data.List (sort)
 import GHC.Generics (Generic)
 import System.IO (hClose, openBinaryTempFile)
 
 -- | Cache format version. Bump this when Environment/CLM/Surface types change
 -- to auto-invalidate stale caches.
 cacheVersion :: Int
-cacheVersion = 43  -- v43: persist declaration-owned type-scheme quantifiers
+cacheVersion = 44  -- v44: invalidate interfaces predating provider/module ownership separation
 
 -- | Cached module: an Environment slice + metadata for freshness checking.
 data ModuleCache = ModuleCache
@@ -163,6 +165,23 @@ loadStdlibCacheIfFresh = do
     allM predicate (item:rest) = do
         matches <- predicate item
         if matches then allM predicate rest else return False
+
+-- | Check that an aggregate snapshot covers exactly the module graph selected
+-- by the current Base entry point. Source hashes alone cannot detect a module
+-- that still exists on disk but was removed from Base's dependency graph.
+-- Comparing canonical paths also prevents a cache built against one library
+-- search root from satisfying an identically named module in another root.
+stdlibCacheMatchesModules :: [(String, FilePath)] -> StdlibCache -> IO Bool
+stdlibCacheMatchesModules expected cache = do
+    expectedModules <- canonicalModules expected
+    cachedModules <- canonicalModules
+      [(smModuleKey source, smFilePath source) | source <- scModules cache]
+    return (expectedModules == cachedModules)
+  where
+    canonicalModules modules = sort <$> mapM canonicalModule modules
+    canonicalModule (moduleKey, sourcePath) = do
+        absolutePath <- makeAbsolute sourcePath
+        return (moduleKey, normalise absolutePath)
 
 -- | Load a cached module if the cache is fresh (source hasn't changed
 -- and all dependency source hashes still match what was cached).

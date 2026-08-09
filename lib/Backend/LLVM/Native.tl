@@ -19,6 +19,7 @@
 module Backend.LLVM.Native;
 
 import Core;
+import Byte;
 import Algebra;
 import String;
 import Morphism;
@@ -666,7 +667,7 @@ target native {
 // ============================================================================
 
 target native {
-    /// Portable UTF-8 byte conversions from Str.tl.
+    /// Stable primitive byte conversions from Byte.tl.
     extern function intToByte(n:Int) : Byte = inline "truncate";
     extern function byteToInt(b:Byte) : Int = inline "zero extend";
 

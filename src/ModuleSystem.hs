@@ -58,7 +58,8 @@ import Util.IOLogger (initLogState)
 import Interface
     ( ModuleCache(..), StdlibCache(..), StdlibModule(..)
     , writeModuleCache, loadCacheIfFresh, writeStdlibCache
-    , loadStdlibCacheIfFresh, hashSource, toCachePath, ensureCacheDir
+    , loadStdlibCacheIfFresh, stdlibCacheMatchesModules
+    , hashSource, toCachePath, ensureCacheDir
     , cacheVersion
     )
 
@@ -620,9 +621,19 @@ loadModuleTree entryFile = do
           && takeFileName entryFile == "Base.tl"
           && takeFileName (takeDirectory entryFile) == "lib"
     liftIO ensureCacheDir
-    snapshot <- if canUseSnapshot
+    candidateSnapshot <- if canUseSnapshot
         then liftIO loadStdlibCacheIfFresh
         else return Nothing
+    snapshot <- case candidateSnapshot of
+        Nothing -> return Nothing
+        Just cache -> do
+            let searchPaths = libSearchPaths st
+            resolvedPrelude <- liftIO $ resolveModulePath searchPaths ["Prelude"]
+            let preludeFile = maybe preludeModulePath normalise resolvedPrelude
+            currentModules <- liftIO $ resolveAllDeps searchPaths Set.empty [entryFile]
+            matchesGraph <- liftIO $ stdlibCacheMatchesModules
+              (("Prelude", preludeFile) : currentModules) cache
+            return (if matchesGraph then Just cache else Nothing)
     case snapshot of
         Just cache -> restoreStdlibSnapshot cache
         Nothing -> loadModuleTreeFromSources entryFile canUseSnapshot

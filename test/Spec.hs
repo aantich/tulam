@@ -72,6 +72,10 @@ import Compiler.Toolchain (pinnedLLVMVersion)
 import Data.Aeson (eitherDecode, encode)
 import qualified Data.ByteString.Lazy.Char8 as LazyByteString
 import qualified Data.Binary as Binary
+import Interface
+  ( StdlibCache(..), StdlibModule(..), cacheVersion
+  , stdlibCacheMatchesModules
+  )
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
 setupEnv = do
@@ -1451,6 +1455,30 @@ main = do
                       constructorSchemeBinders env
                     handlerSchemeBinders restored `shouldBe`
                       handlerSchemeBinders env
+
+                it "rejects aggregate stdlib caches from a different module graph" $ do
+                    let cache = StdlibCache
+                          { scVersion = cacheVersion
+                          , scModules =
+                              [ StdlibModule "Prelude" "lib/Prelude.tl" 1
+                              , StdlibModule "Base" "lib/Base.tl" 2
+                              , StdlibModule "Removed" "lib/Removed.tl" 3
+                              ]
+                          , scEnvironment = initialEnvironment
+                          , scModuleEnvironment = emptyModuleEnv
+                          , scSourceHashes = []
+                          }
+                    exact <- stdlibCacheMatchesModules
+                      [ ("Base", "lib/Base.tl")
+                      , ("Removed", "lib/Removed.tl")
+                      , ("Prelude", "lib/Prelude.tl")
+                      ] cache
+                    shrunk <- stdlibCacheMatchesModules
+                      [ ("Prelude", "lib/Prelude.tl")
+                      , ("Base", "lib/Base.tl")
+                      ] cache
+                    exact `shouldBe` True
+                    shrunk `shouldBe` False
 
                 it "instantiates Pi (Just with fresh variable" $ do
                     let polyTy = Pi (Just "a") (U (LConst 0)) (Pi Nothing (Id "a") (Id "a"))

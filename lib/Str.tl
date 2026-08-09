@@ -5,11 +5,14 @@
 /// and the FromString algebra.
 module Str;
 import Core;
+import Byte;
 import Algebra;
 import Repr;
 import Reflection;
 import Morphism;
 import Collection;
+
+export Byte;
 
 // ============================================================================
 // Str type
@@ -27,12 +30,6 @@ function strIsEmpty(s:Str) : Bool = s.byteLen == 0;
 // ============================================================================
 // UTF-8 codec
 // ============================================================================
-
-/// Convert an Int to a Byte (truncating to low 8 bits).
-function intToByte(n:Int) : Byte = intrinsic;
-
-/// Convert a Byte to an Int (widening).
-function byteToInt(b:Byte) : Int = intrinsic;
 
 /// Encode a Unicode code point (as Int) to 1-4 UTF-8 bytes.
 function encodeCodePoint(cp:Int) : Array(Byte) =
