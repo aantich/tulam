@@ -37,6 +37,8 @@ namespaceLIRModule prefix lirModule = lirModule
     renameGlobal global = case global of
       LGlobalString name value ->
         LGlobalString (namespacedSymbol prefix name) value
+      LGlobalCString name value ->
+        LGlobalCString (namespacedSymbol prefix name) value
       LGlobalInt name value valueType ->
         LGlobalInt (namespacedSymbol prefix name) value valueType
 
@@ -153,5 +155,6 @@ namespaceLIRModule prefix lirModule = lirModule
 
     renameOperand operand = case operand of
       LLitString name value -> LLitString (renameGlobalReference name) value
+      LLitCString name value -> LLitCString (renameGlobalReference name) value
       LFuncRef name -> LFuncRef (renameDefinition name)
       unchanged -> unchanged

@@ -10,7 +10,9 @@ import Text.Parsec.Token as Tok
 
 import State
 
+import Data.Char (chr, isControl, ord)
 import Data.Text as L
+import Numeric (readHex)
 
 -- our parser's user state - remember that parser is ParsecT s u m a
 -- and Parsec is ParsecT s u Identity, so we are making u = ParserState
@@ -102,7 +104,49 @@ identifier = Tok.identifier lexer
 whitespace = Tok.whiteSpace lexer
 reserved   = Tok.reserved lexer
 reservedOp = Tok.reservedOp lexer
-stringLit  = Tok.stringLiteral lexer
+stringLit  = Tok.lexeme lexer $ between (char '"') (char '"')
+    (many (literalCharacter '"'))
+charLit    = Tok.lexeme lexer $ between (char '\'') (char '\'')
+    (literalCharacter '\'')
 symbol     = Tok.symbol lexer
 operator   = Tok.operator lexer
-    
+
+-- | Tulam has one closed escape grammar for Char and String. In particular,
+-- Unicode escapes denote scalar values rather than arbitrary 21-bit integers.
+literalCharacter :: Char -> Parser Char
+literalCharacter delimiter = escapedCharacter <|> rawCharacter
+  where
+    rawCharacter = satisfy $ \c ->
+      c /= delimiter && c /= '\\' && c /= '\n' && c /= '\r'
+        && not (isControl c) && isUnicodeScalar (ord c)
+
+escapedCharacter :: Parser Char
+escapedCharacter = char '\\' *> choice
+    [ char '\\' *> pure '\\'
+    , char '"' *> pure '"'
+    , char '\'' *> pure '\''
+    , char '0' *> pure '\0'
+    , char 'n' *> pure '\n'
+    , char 'r' *> pure '\r'
+    , char 't' *> pure '\t'
+    , unicodeScalarEscape
+    ] <?> "Tulam escape (\\\\, \", \\', \\0, \\n, \\r, \\t, or \\u{HEX})"
+
+unicodeScalarEscape :: Parser Char
+unicodeScalarEscape = do
+    _ <- char 'u'
+    _ <- char '{'
+    digits <- many1 hexDigit
+    _ <- char '}'
+    if Prelude.length digits > 6
+      then fail "Unicode scalar escape has more than six hexadecimal digits"
+      else case readHex digits of
+        [(codePoint, "")]
+          | isUnicodeScalar codePoint -> pure (chr codePoint)
+          | otherwise -> fail "Unicode scalar escape is outside the scalar range"
+        _ -> fail "malformed Unicode scalar escape"
+
+isUnicodeScalar :: Int -> Bool
+isUnicodeScalar codePoint =
+    codePoint >= 0 && codePoint <= 0x10FFFF
+      && not (codePoint >= 0xD800 && codePoint <= 0xDFFF)

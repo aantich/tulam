@@ -407,10 +407,10 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 
 ### Data Files
 
-- `lib/` — Consolidated library tree (38 `.tl` files): 37 modules are loaded through `loadModuleTree "lib/Base.tl"`; `lib/Tulam/Build/V1.tl` is the separate project-manifest schema.
+- `lib/` — Consolidated library tree. `lib/Base.tl` owns the curated portable facade, target-provider overlays are loaded separately, and `lib/Tulam/Build/V1.tl` is the separate project-manifest schema.
   - `lib/Prelude.tl` — Primitive type declarations only (Int, Float64, String, Char, Int8-64, UInt8-64, Float32, Byte, Array). Loaded first.
   - `lib/Core.tl` — Pure algebraic data types: Bool, Unit, Ordering, Nat, Maybe, Either, List, Pair, NonEmpty, Tree, combinators (id, const, compose, flip, apply). No algebra imports.
-  - `lib/Algebra.tl` — All algebra definitions: Semigroup, Monoid, Group, Additive, Multiplicative, Ring, Field, Floating, Absolute, Bits, StringOps, Eq, Ord, Show, Bounded, Enum, Hashable, Lattice, StringExt, StringLike.
+  - `lib/Algebra.tl` — General algebra definitions: Semigroup, Monoid, Group, Additive, Multiplicative, Ring, Field, Floating, Absolute, Bits, Eq, Ord, Show, Bounded, Enum, Hashable, and Lattice. Text-specific contracts live in `lib/String.tl`.
   - `lib/Morphism.tl` — Multi-type structures: Convertible, Embed, Iso.
   - `lib/Instances.tl` — Umbrella module re-exporting the type-, numeric-, conversion-, utility-, and categorical-instance submodules under `lib/Instances/`.
   - `lib/Categorical.tl` — Category theory: Category, Arrow, Functor, Applicative, Monad + instances for Maybe/List.
@@ -420,8 +420,10 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
   - `lib/Mutable.tl` — Mutable references: Ref, MutArray.
   - `lib/SIMD.tl` — SIMD vector types and Lane algebra.
   - `lib/Repr.tl` — Representation mappings: Nat as Int.
-  - `lib/Str.tl` — Str type: UTF-8 encoded immutable strings, codec, algebra instances, StringLike, FromString.
-  - `lib/Base.tl` — Umbrella module that re-exports the complete standard library and native provider overlay.
+  - `lib/String.tl` — Unicode scalar utilities, `Textual`, `FromString`, laws, and portable default operations.
+  - `lib/Utf8.tl` — Opaque validated canonical UTF-8, structured validation errors, codecs, `Textual` and ordinary algebra instances, and `repr String as Utf8`.
+  - `lib/Str.tl` — Compatibility module that re-exports `Utf8`; it defines no second string type.
+  - `lib/Base.tl` — Curated portable standard-library facade. It does not re-export target-provider overlays.
 - `parsertests.tl` — Parser test cases.
 
 ## Language Conventions

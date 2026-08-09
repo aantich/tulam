@@ -138,9 +138,12 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
   where
     lower (EVar ref) = Id (elabRefName ref)
     lower (EGlobal ref) = Id (elabRefName ref)
-    lower (EEvidenceMember witness retTy) = annotate retTy $
-      RecFieldAccess (witnessMethod witness, witnessMemberIndex witness)
-        (Id (witnessEvidenceName witness))
+    lower (EEvidenceMember witness retTy) = annotate retTy $ case witness of
+      InstanceWitness{witnessKey = key} -> Id key
+      HandlerWitness{witnessMethod = method} -> Id method
+      LexicalEvidenceWitness{} ->
+        RecFieldAccess (witnessMethod witness, witnessMemberIndex witness)
+          (Id (witnessEvidenceName witness))
     lower (ELit l) = Lit l
     lower (EType e) = e
     lower (EAnn e ty) = Typed (lower e) ty

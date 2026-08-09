@@ -22,6 +22,7 @@ import Core;
 import Byte;
 import Algebra;
 import String;
+import Utf8;
 import Morphism;
 import Instances;
 import Categorical;
@@ -86,6 +87,7 @@ private instance LLVMRepresentation(Float32) = intrinsic;
 private instance LLVMRepresentation(Float64) = intrinsic;
 private instance LLVMRepresentation(Char) = intrinsic;
 private instance LLVMRepresentation(String) = intrinsic;
+private instance LLVMRepresentation(Utf8) = intrinsic;
 private instance LLVMRepresentation(Bool) = intrinsic;
 private instance LLVMRepresentation(Unit) = intrinsic;
 private instance LLVMRepresentation(Ordering) = intrinsic;
@@ -162,6 +164,11 @@ target native {
         value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(String) = {
+        value llvmValueStorage = LLVMPtr;
+        value llvmReturnStorage = LLVMPtr;
+        value llvmLifetime = LLVMDynamicLifetime
+    };
+    instance LLVMRepresentation(Utf8) = {
         value llvmValueStorage = LLVMPtr;
         value llvmReturnStorage = LLVMPtr;
         value llvmLifetime = LLVMDynamicLifetime
@@ -482,10 +489,29 @@ target native {
 
 target native {
 
-    instance StringOps(String) = {
+    instance Textual(String) = {
         function concat(x, y) = __string_concat(x, y);
-        function (++)(x, y) = __string_concat(x, y);
-        function length(s) = __string_length(s)
+        function length(s) = __string_length(s);
+        function utf8ByteLength(s) = __string_utf8_byte_length(s);
+        function charAt(s, i) =
+            if i < 0 then Nothing
+            else if i >= __string_length(s) then Nothing
+            else Just(__string_char_at_unchecked(s, i));
+        function slice(s, start, end) =
+            if start < 0 then Nothing
+            else if end < start then Nothing
+            else if end > __string_length(s) then Nothing
+            else Just(__string_slice_unchecked(s, start, end));
+        function indexOf(haystack, needle) =
+            let found = __string_index_of(haystack, needle) in
+            if found < 0 then Nothing else Just(found);
+        function trimAscii(s) = __string_trim_ascii(s);
+        function toAsciiUpper(s) = __string_to_ascii_upper(s);
+        function toAsciiLower(s) = __string_to_ascii_lower(s);
+        function startsWith(s, prefix) = __string_starts_with(s, prefix);
+        function endsWith(s, suffix) = __string_ends_with(s, suffix);
+        function replace(s, old, replacement) = __string_replace(s, old, replacement);
+        function fromChar(c) = __string_from_char(c)
     };
 
     instance Eq(String) = {
@@ -521,23 +547,6 @@ target native {
         function hash(s) = __string_hash(s)
     };
 
-    instance StringExt(String) = {
-        function charAt(s, i) = __string_charAt(s, i);
-        function substring(s, start, end) = __string_substring(s, start, end);
-        function indexOf(haystack, needle) = __string_indexOf(haystack, needle);
-        function trim(s) = __string_trim(s);
-        function toUpper(s) = __string_toUpper(s);
-        function toLower(s) = __string_toLower(s);
-        function startsWith(s, prefix) = __string_startsWith(s, prefix);
-        function endsWith(s, suffix) = __string_endsWith(s, suffix);
-        function replace(s, old, new) = __string_replace(s, old, new);
-        function parseInt(s) = __string_parseInt(s);
-        function parseFloat(s) = __string_parseFloat(s);
-        function split(s, delim) = __string_split(s, delim);
-        function join(xs, delim) = __string_join(xs, delim);
-        function fromChar(c) = __string_fromChar(c)
-    };
-
 };
 
 // ============================================================================
@@ -567,20 +576,13 @@ target native {
         function show(c) = __show_char(c)
     };
 
-    instance Enum(Char) = {
-        function succ(c) = __char_succ(c);
-        function pred(c) = __char_pred(c);
-        function toEnum(i) = __int_to_char(i);
-        function fromEnum(c) = __char_to_int(c)
-    };
-
     instance Bounded(Char) = {
         value minBound = '\0';
         value maxBound = __char_max()
     };
 
     instance Hashable(Char) = {
-        function hash(c) = __char_to_int(c)
+        function hash(c) = codePoint(c)
     };
 
     // Bool instances — no externs needed, pure pattern matching
@@ -786,6 +788,7 @@ target native {
     /// Core string ops (all are C runtime calls)
     extern function __string_concat(x:String, y:String) : String;
     extern function __string_length(s:String) : Int;
+    extern function __string_utf8_byte_length(s:String) : Int;
     extern function __string_eq(x:String, y:String) : Bool;
     extern function __string_neq(x:String, y:String) : Bool;
     extern function __string_lt(x:String, y:String) : Bool;
@@ -794,22 +797,22 @@ target native {
     extern function __string_ge(x:String, y:String) : Bool;
     extern function __string_show(s:String) : String;
     extern function __string_hash(s:String) : Int;
+    extern function __string_char_at_unchecked(s:String, i:Int) : Char;
+    extern function __string_slice_unchecked(s:String, start:Int, end:Int) : String;
+    extern function __string_index_of(haystack:String, needle:String) : Int;
+    extern function __string_trim_ascii(s:String) : String;
+    extern function __string_to_ascii_upper(s:String) : String;
+    extern function __string_to_ascii_lower(s:String) : String;
+    extern function __string_starts_with(s:String, prefix:String) : Bool;
+    extern function __string_ends_with(s:String, suffix:String) : Bool;
+    extern function __string_replace(s:String, old:String, replacement:String) : String;
+    extern function __string_from_char(c:Char) : String;
 
-    /// StringExt ops
-    extern function __string_charAt(s:String, i:Int) : Char;
-    extern function __string_substring(s:String, start:Int, end:Int) : String;
-    extern function __string_indexOf(haystack:String, needle:String) : Int;
-    extern function __string_trim(s:String) : String;
-    extern function __string_toUpper(s:String) : String;
-    extern function __string_toLower(s:String) : String;
-    extern function __string_startsWith(s:String, prefix:String) : Bool;
-    extern function __string_endsWith(s:String, suffix:String) : Bool;
-    extern function __string_replace(s:String, old:String, new:String) : String;
-    extern function __string_parseInt(s:String) : Int;
-    extern function __string_parseFloat(s:String) : Float64;
-    extern function __string_split(s:String, delim:String) : List(String);
-    extern function __string_join(xs:List(String), delim:String) : String;
-    extern function __string_fromChar(c:Char) : String;
+    /// Portable Utf8 shares the validated native UTF-8 representation.
+    extern function encodeUtf8(item:String) : Utf8 = inline "identity";
+    extern function decodeUtf8(item:Utf8) : String = inline "identity";
+    extern function utf8AssumeValid(bytes:Array(Byte)) : Utf8;
+    extern function utf8Bytes(item:Utf8) : Array(Byte);
 };
 
 // ============================================================================
@@ -817,10 +820,8 @@ target native {
 // ============================================================================
 
 target native {
-    extern function __char_succ(c:Char) : Char;
-    extern function __char_pred(c:Char) : Char;
-    extern function __int_to_char(i:Int) : Char;
-    extern function __char_to_int(c:Char) : Int;
+    extern function codePoint(c:Char) : Int = inline "zero extend";
+    extern function charFromScalarUnchecked(i:Int) : Char = inline "truncate";
     extern function __show_char(c:Char) : String;
     extern function __char_max() : Char;
 

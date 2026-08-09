@@ -17,6 +17,6 @@ repr Nat as Int default where {
 // Char<->Int conversion available via fromEnum/toEnum.
 // TODO: fix repr dispatch to support multiple fromRepr instances (type-directed)
 // repr Char as Int where {
-//     function toRepr(c:Char) : Int = fromEnum(c);
-//     function fromRepr(i:Int) : Char = toEnum(i)
+//     function toRepr(c:Char) : Int = codePoint(c);
+//     function fromRepr(i:Int) : Char = fromMaybe('?', charFromCodePoint(i))
 // };

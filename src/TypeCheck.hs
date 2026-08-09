@@ -55,6 +55,7 @@ module TypeCheck
   , resolveMetasInType
   , resolveMetasInExpr
   , toStageRLambda, resolveStageREvidence, resolveStageRLambdaEvidence
+  , closeStageREnvironment
   ) where
 
 import Surface
@@ -133,6 +134,7 @@ data TCEnv = TCEnv
   { varTypes    :: HashMap Name Expr            -- ^ Local variable types (gamma context)
   , tyVarScope  :: [Name]                       -- ^ In-scope type variables
   , effectLabelTypes :: HashMap Name Expr       -- ^ Ambient row label -> effect contract
+  , constructorNarrowings :: [(Expr, Name)]      -- ^ Checked scrutinee -> constructor in this branch
   , envCompiler :: Maybe Environment            -- ^ Compiler environment for lookups
   , tcContext   :: [String]                      -- ^ Error context stack
   , tcSourceInfo :: Maybe SourceInfo            -- ^ Current source location for error messages (Phase 5)
@@ -368,6 +370,7 @@ emptyTCEnv = TCEnv
   { varTypes    = Map.empty
   , tyVarScope  = []
   , effectLabelTypes = Map.empty
+  , constructorNarrowings = []
   , envCompiler = Nothing
   , tcContext   = []
   , tcSourceInfo = Nothing
@@ -1799,6 +1802,8 @@ isGADTConstructor typeParams conLam =
 extractTypeName :: Expr -> Name
 extractTypeName (App (Id n) _) = n
 extractTypeName (Id n) = n
+extractTypeName (Typed ty _) = extractTypeName ty
+extractTypeName (LevelConstrained _ ty) = extractTypeName ty
 extractTypeName _ = ""
 
 -- | Perform GADT refinement.
@@ -1927,6 +1932,19 @@ applyGADTRefinements refinements env =
       | (_, rhs) <- refinements
       , n <- freeTermNames rhs
       , "#$gadt_" `isPrefixOf` n
+      ]
+
+-- | A constructor guard narrows projections from that exact scrutinee for the
+-- branch body. This is distinct from index refinement: even an ordinary sum
+-- such as Either(a,b) needs the Left proof before slot 0 has type a rather
+-- than the incompatible union of Left.a and Right.b.
+applyConstructorNarrowings :: [Expr] -> TCEnv -> TCEnv
+applyConstructorNarrowings checks env = env
+  { constructorNarrowings = branchNarrowings ++ constructorNarrowings env }
+  where
+    branchNarrowings =
+      [ (stripAllTypedExpr scrutinee, constructorName)
+      | ExprConsTagCheck (ConsTag constructorName _) scrutinee <- checks
       ]
 
 -- ============================================================================
@@ -2387,9 +2405,12 @@ resolveConstructorField fieldName idx base eTy =
 
 resolveConstructorFieldInfo :: Name -> Int -> Expr -> Expr -> TC (Int, Expr)
 resolveConstructorFieldInfo fieldName idx base eTy =
+  tcAsk `tcBind` \checkerEnv ->
   withCompilerEnv fallback (\cenv ->
     let typeName = extractTypeName eTy
         typeArgs = extractTypeArgs eTy
+        narrowedConstructor = Prelude.lookup
+          (stripAllTypedExpr base) (constructorNarrowings checkerEnv)
     in case Map.lookup typeName (classDecls cenv) of
       Just classMeta -> resolveClassField classMeta
       Nothing -> case Map.lookup typeName (types cenv) of
@@ -2397,7 +2418,8 @@ resolveConstructorFieldInfo fieldName idx base eTy =
           let typeParams = Prelude.map Surface.name (params parentLam)
           in case body parentLam of
             Constructors constrs ->
-              resolveFieldFromConstrs fieldName idx base typeName typeParams typeArgs constrs
+              resolveFieldFromConstrs fieldName idx base typeName typeParams typeArgs
+                (selectNarrowedConstructors narrowedConstructor constrs)
             _ -> fallback  -- non-sum type body, field access not applicable
         _ -> fallback)  -- type not found in env
   where
@@ -2411,9 +2433,39 @@ resolveConstructorFieldInfo fieldName idx base eTy =
         Just fieldIndex | fieldIndex < Prelude.length fields ->
           normalizeTypeExpr (typ (fields !! fieldIndex)) `tcBind` \fieldTy ->
             tcPure (fieldIndex, fieldTy)
-        _ -> fallback
+        _ -> case Map.lookup fieldName (cmMethods classMeta) of
+          Nothing -> fallback
+          Just method -> resolveClassMethod method
+    resolveClassMethod method =
+      let receiverType = stripTypeAnnotations eTy
+          instantiated = instantiateClassSelf (extractTypeName receiverType) method
+      in inferLamType instantiated `tcBind` applySubst `tcBind` \methodType ->
+           case methodType of
+             Pi receiverBinder declaredReceiver callableType ->
+               subtype receiverType declaredReceiver `tcBind` \_ ->
+                 tcTry (definitionallyEqual receiverType declaredReceiver) `tcBind` \same ->
+                   let acceptedReceiver = case same of
+                         Just _ -> stripAllTypedExpr base
+                         Nothing -> SubtypeCoerce (stripAllTypedExpr base)
+                           receiverType declaredReceiver
+                       resultType = substituteDependentTail receiverBinder
+                         acceptedReceiver callableType
+                   in tcPure (idx, resultType)
+             _ -> tcWarnOrFail (OtherError
+                    ("instance method '" ++ fieldName
+                      ++ "' has no receiver parameter")) `tcBind` \_ -> fallback
+    stripTypeAnnotations expression = case expression of
+      Typed _ annotation -> stripTypeAnnotations annotation
+      LevelConstrained _ inner -> stripTypeAnnotations inner
+      other -> other
     extractTypeArgs (App _ args) = args
+    extractTypeArgs (Typed ty _) = extractTypeArgs ty
+    extractTypeArgs (LevelConstrained _ ty) = extractTypeArgs ty
     extractTypeArgs _ = []
+
+    selectNarrowedConstructors Nothing constructors = constructors
+    selectNarrowedConstructors (Just constructorName) constructors =
+      Prelude.filter ((== constructorName) . lamName) constructors
 
 -- | Resolve a constructor field against the actual indexed result type. For a
 -- GADT branch this solves constructor-local indices first, so projecting the
@@ -2787,6 +2839,15 @@ infer (App (Id "downcast") [targetExpr, valueExpr]) =
     infer valueExpr `tcBind` \sourceTy ->
       checkDowncastTypes sourceTy targetTy `tcBind` \_ ->
         tcPure (App (Id "Maybe") [targetTy])
+infer (App (Id methodName) args) =
+  tcAsk `tcBind` \tcEnv ->
+    case envCompiler tcEnv of
+      Just compilerEnv -> case structureMethodRootCandidates compilerEnv methodName of
+        candidates@(_:_:_) -> inferOverloadedStructureMethod methodName args candidates
+        _ -> infer (Id methodName) `tcBind` \functionTy ->
+          applySubst functionTy `tcBind` \functionTy' -> inferApp functionTy' args
+      Nothing -> infer (Id methodName) `tcBind` \functionTy ->
+        applySubst functionTy `tcBind` \functionTy' -> inferApp functionTy' args
 infer (App f args) =
   infer f `tcBind` \fTy ->
     applySubst fTy `tcBind` \fTy' ->
@@ -2862,11 +2923,12 @@ infer (ExpandedCase checks bodyExpr si) =
   let updateSi env = case si of
         SourceInteractive -> env
         _                 -> env { tcSourceInfo = Just si }
+      narrow = applyConstructorNarrowings checks
   in tcLocal updateSi $
     gadtRefine checks `tcBind` \refinements ->
       if Prelude.null refinements
-      then infer bodyExpr
-      else tcLocal (applyGADTRefinements refinements) (infer bodyExpr)
+      then tcLocal narrow (infer bodyExpr)
+      else tcLocal (applyGADTRefinements refinements . narrow) (infer bodyExpr)
 
 -- Statements
 infer (Statements stmts) =
@@ -3283,13 +3345,15 @@ inferApp functionTy arguments = go RowEmpty functionTy arguments
              rowUnion accumulated argumentRows `tcBind` \combined ->
                tcPure (mkComputationType combined retTy)
 
-    inferArgument argument@(Function _) expectedTy
-      | expectsPolymorphicValue expectedTy =
-          check argument expectedTy `tcBind` \_ ->
-            tcPure (RowEmpty, expectedTy, argument)
+    inferArgument argument@(Function _) expectedTy =
+      checkElab argument expectedTy `tcBind` \accepted ->
+        tcPure (RowEmpty, expectedTy, stripAccepted accepted)
     inferArgument argument@(Lit (LVec _)) expectedTy =
       check argument expectedTy `tcBind` \_ ->
         tcPure (RowEmpty, expectedTy, argument)
+    inferArgument argument@(Lit (LString _)) expectedTy =
+      checkElab argument expectedTy `tcBind` \accepted ->
+        tcPure (RowEmpty, expectedTy, stripAccepted accepted)
     inferArgument argument expectedTy =
       tcTry (infer argument) `tcBind` \inferred ->
         case inferred of
@@ -3308,6 +3372,130 @@ inferApp functionTy arguments = go RowEmpty functionTy arguments
 
     stripAccepted (Typed value _) = stripAccepted value
     stripAccepted value = value
+
+type StructureMethodCandidate = (Name, Lambda, Lambda)
+
+-- Resolve unrelated same-named algebra members by checking each declared
+-- signature from the same inference state. Only a candidate that accepts the
+-- complete argument telescope without adding a recovery error is admissible.
+-- The selected structure constraint is then resolved by the ordinary evidence
+-- engine; overload selection does not bypass coherence.
+inferOverloadedStructureMethod :: Name -> [Expr] -> [StructureMethodCandidate]
+                               -> TC Expr
+inferOverloadedStructureMethod methodName arguments candidates =
+  selectUniqueStructureMethod methodName
+    [ (structureName,
+        instantiateStructureMethodCandidate structureLambda signature
+          `tcBind` \(functionTy, structureArgs) ->
+            inferApp functionTy arguments `tcBind` \resultTy ->
+              ensureConcreteStructureCandidate structureName methodName
+                structureArgs `tcBind` \_ ->
+              emitSelectedStructureConstraint structureName methodName
+                structureArgs `tcBind` \_ ->
+                  tcPure resultTy)
+    | (structureName, structureLambda, signature) <- candidates
+    ]
+
+inferOverloadedStructureMethodElab :: Name -> [Expr]
+                                   -> [StructureMethodCandidate]
+                                   -> TC (Expr, Expr)
+inferOverloadedStructureMethodElab methodName arguments candidates =
+  selectUniqueStructureMethod methodName
+    [ (structureName,
+        instantiateStructureMethodCandidate structureLambda signature
+          `tcBind` \(functionTy, structureArgs) ->
+            inferAppElab (Typed (Id methodName) functionTy)
+              functionTy arguments `tcBind` \result ->
+                ensureConcreteStructureCandidate structureName methodName
+                  structureArgs `tcBind` \_ ->
+                emitSelectedStructureConstraint structureName methodName
+                  structureArgs `tcBind` \_ ->
+                    tcPure result)
+    | (structureName, structureLambda, signature) <- candidates
+    ]
+
+selectUniqueStructureMethod :: Name -> [(Name, TC a)] -> TC a
+selectUniqueStructureMethod methodName attempts env st =
+  let initialErrorCount = Prelude.length (tcErrors st)
+      successes =
+        [ (structureName, value, nextState)
+        | (structureName, attempt) <- attempts
+        , Right (value, nextState) <- [attempt env st]
+        , Prelude.length (tcErrors nextState) == initialErrorCount
+        ]
+      candidateNames = Prelude.map fst attempts
+      failure message = tcFail (OtherError message) env st
+  in case successes of
+      [(_, value, nextState)] -> Right (value, nextState)
+      [] -> failure ("no matching algebra method '" ++ methodName
+        ++ "' among " ++ intercalate ", " candidateNames)
+      _ -> failure ("ambiguous algebra method '" ++ methodName
+        ++ "'; matching owners: "
+        ++ intercalate ", " [owner | (owner, _, _) <- successes])
+
+instantiateStructureMethodCandidate :: Lambda -> Lambda -> TC (Expr, [Expr])
+instantiateStructureMethodCandidate structureLambda signature =
+  tcMapM (\variable -> freshMeta `tcBind` \meta -> tcPure (variable, meta))
+    typeVariables `tcBind` \bindings ->
+      let signature' = Prelude.foldl substituteSignature signature bindings
+          structureArgs =
+            [ Maybe.fromMaybe (Id variable) (Prelude.lookup variable bindings)
+            | variable <- Prelude.map name (params structureLambda)
+            ]
+      in inferLamType signature' `tcBind` \functionTy ->
+           tcPure (functionTy, structureArgs)
+  where
+    valueBinderNames = Prelude.map name (params signature)
+    signatureTypes = lamType signature : Prelude.map typ (params signature)
+    freeSignatureVariables =
+      [ variable
+      | variable <- Set.toAscList
+          (Set.unions (Prelude.map collectFreeTypeVarIds signatureTypes))
+      , isLowercaseTypeVar variable
+      , variable `Prelude.notElem` valueBinderNames
+      ]
+    typeVariables = nub
+      (Prelude.map name (params structureLambda) ++ freeSignatureVariables)
+
+    substituteSignature lambda (variable, replacement) = lambda
+      { params = Prelude.map
+          (\parameter -> parameter
+            { typ = substTyVar variable replacement (typ parameter) })
+          (params lambda)
+      , lamType = substTyVar variable replacement (lamType lambda)
+      }
+
+-- Signature matching alone cannot distinguish Textual.slice(Array(a), ...)
+-- from Indexable.slice(Array(a), ...): both unify structurally, but only the
+-- latter has concrete evidence. Keep unresolved generic candidates for lexical
+-- requirements and reject only a fully closed candidate whose evidence is
+-- definitely absent.
+ensureConcreteStructureCandidate :: Name -> Name -> [Expr] -> TC ()
+ensureConcreteStructureCandidate structureName methodName structureArgs =
+  tcMapM applySubst structureArgs `tcBind` \resolvedArgs ->
+    if not (Prelude.all isClosedStructureArgument resolvedArgs)
+    then tcPure ()
+    else tcAsk `tcBind` \checkerEnv ->
+      case envCompiler checkerEnv of
+        Nothing -> tcPure ()
+        Just compilerEnv -> case resolveEvidence structureName resolvedArgs
+                                   Nothing compilerEnv of
+          EvidenceMissing -> tcFail (OtherError
+            ("no evidence for overloaded member " ++ structureName ++ "."
+              ++ methodName))
+          _ -> tcPure ()
+  where
+    isClosedStructureArgument argument =
+      isConcreteTy argument
+        && Set.null (Set.filter isLowercaseTypeVar
+          (collectFreeTypeVarIds argument))
+
+emitSelectedStructureConstraint :: Name -> Name -> [Expr] -> TC ()
+emitSelectedStructureConstraint structureName methodName structureArgs =
+  tcModify (\state -> state
+    { constraints = CStructure structureName Nothing structureArgs
+        (Just methodName) : constraints state
+    })
 
 -- | Infer type of a Lambda definition
 inferLambda :: Lambda -> TC Expr
@@ -3502,6 +3690,29 @@ checkVectorLiteralElab values expectedTy =
 
 -- | Check that an expression has the expected type
 check :: Expr -> Expr -> TC ()
+
+-- A source literal is validated as semantic String first. It uses an expected
+-- non-String type only when that exact type has FromString evidence; a generic
+-- method parameter without selected evidence must continue to infer String.
+stringLiteralUsesExpectedType :: Expr -> TC Bool
+stringLiteralUsesExpectedType expectedTy = case expectedTy of
+  Id "String" -> tcPure False
+  Meta _ -> tcPure False
+  UNDEFINED -> tcPure False
+  _ -> tcAsk `tcBind` \typeEnv -> case envCompiler typeEnv of
+    Nothing -> tcPure False
+    Just compilerEnv -> case resolveEvidence "FromString" [expectedTy] Nothing compilerEnv of
+      EvidenceResolved evidenceMatch -> tcPure
+        ("fromStringLiteral" `Prelude.elem`
+          evidenceMethods (matchedEvidence evidenceMatch))
+      _ -> tcPure False
+
+check literal@(Lit (LString _)) expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    stringLiteralUsesExpectedType expectedTy' `tcBind` \usesExpected ->
+      if usesExpected
+      then check (App (Id "fromStringLiteral") [literal]) expectedTy'
+      else checkByInference literal expectedTy'
 
 -- Vector literals are bidirectional introductions. Their fixed arity and lane
 -- type come from the expected VecN(a) type; no context-free vector default is
@@ -3786,6 +3997,18 @@ inferElab (App qualified@(RecFieldAccess (operation, _) (Id label)) args) =
           applySubst functionTy `tcBind` \functionTy' ->
             inferAppElab qualified' functionTy' args
 
+inferElab (App (Id methodName) args) =
+  tcAsk `tcBind` \tcEnv ->
+    case envCompiler tcEnv of
+      Just compilerEnv -> case structureMethodRootCandidates compilerEnv methodName of
+        candidates@(_:_:_) -> inferOverloadedStructureMethodElab methodName args candidates
+        _ -> inferElab (Id methodName) `tcBind` \(function', functionTy) ->
+          applySubst functionTy `tcBind` \functionTy' ->
+            inferAppElab function' functionTy' args
+      Nothing -> inferElab (Id methodName) `tcBind` \(function', functionTy) ->
+        applySubst functionTy `tcBind` \functionTy' ->
+          inferAppElab function' functionTy' args
+
 -- Function application: f(args)
 inferElab (App f args) =
   inferElab f `tcBind` \(f', fTy) ->
@@ -3830,12 +4053,13 @@ inferElab (ExpandedCase checks bodyExpr si) =
   let updateSi env = case si of
         SourceInteractive -> env
         _                 -> env { tcSourceInfo = Just si }
+      narrow = applyConstructorNarrowings checks
   in tcLocal updateSi $
     gadtRefine checks `tcBind` \refinements ->
       if Prelude.null refinements
-      then inferElab bodyExpr `tcBind` \(body', bodyTy) ->
+      then tcLocal narrow (inferElab bodyExpr) `tcBind` \(body', bodyTy) ->
              tcPure (Typed (ExpandedCase checks body' si) bodyTy, bodyTy)
-      else tcLocal (applyGADTRefinements refinements)
+      else tcLocal (applyGADTRefinements refinements . narrow)
              (inferElab bodyExpr) `tcBind` \(body', bodyTy) ->
                tcPure (Typed (ExpandedCase checks body' si) bodyTy, bodyTy)
 
@@ -4024,6 +4248,13 @@ checkElab :: Expr -> Expr -> TC Expr
 
 checkElab Intrinsic expectedTy = tcPure (Typed Intrinsic expectedTy)
 
+checkElab literal@(Lit (LString _)) expectedTy =
+  applySubst expectedTy `tcBind` \expectedTy' ->
+    stringLiteralUsesExpectedType expectedTy' `tcBind` \usesExpected ->
+      if usesExpected
+      then checkElab (App (Id "fromStringLiteral") [literal]) expectedTy'
+      else checkElabByInference literal expectedTy'
+
 checkElab (Lit (LVec values)) expectedTy =
   checkVectorLiteralElab values expectedTy `tcBind` \values' ->
     tcPure (Typed (Lit (LVec values')) expectedTy)
@@ -4074,12 +4305,13 @@ checkElab (CaseOf pats bodyExpr si) expectedTy =
 -- ExpandedCase: GADT refinements
 checkElab (ExpandedCase checks bodyExpr si) expectedTy =
   gadtRefine checks `tcBind` \refinements ->
+    let narrow = applyConstructorNarrowings checks in
     if Prelude.null refinements
-    then checkElab bodyExpr expectedTy `tcBind` \body' ->
+    then tcLocal narrow (checkElab bodyExpr expectedTy) `tcBind` \body' ->
            tcPure (Typed (ExpandedCase checks body' si) expectedTy)
     else
       let refinedExpected = Prelude.foldl (\t (n, r) -> substTyVar n r t) expectedTy refinements
-      in tcLocal (applyGADTRefinements refinements)
+      in tcLocal (applyGADTRefinements refinements . narrow)
            (checkElab bodyExpr refinedExpected) `tcBind` \body' ->
              tcPure (Typed (ExpandedCase checks body' si) expectedTy)
 
@@ -4291,11 +4523,13 @@ inferAppElab f' fTy args =
     stripOuterType (Typed e _) = stripOuterType e
     stripOuterType e = e
 
-    elaborateArgument argument@(Function _) expectedTy
-      | expectsPolymorphicValue expectedTy =
-          checkElab argument expectedTy `tcBind` \accepted ->
-            tcPure (accepted, RowEmpty)
+    elaborateArgument argument@(Function _) expectedTy =
+      checkElab argument expectedTy `tcBind` \accepted ->
+        tcPure (accepted, RowEmpty)
     elaborateArgument argument@(Lit (LVec _)) expectedTy =
+      checkElab argument expectedTy `tcBind` \accepted ->
+        tcPure (accepted, RowEmpty)
+    elaborateArgument argument@(Lit (LString _)) expectedTy =
       checkElab argument expectedTy `tcBind` \accepted ->
         tcPure (accepted, RowEmpty)
     elaborateArgument argument expectedTy =
@@ -4319,15 +4553,6 @@ inferAppElab f' fTy args =
       | otherwise = Typed typed valueTy
     annotateValue valueTy expression = Typed expression valueTy
 
-expectsPolymorphicValue :: Expr -> Bool
-expectsPolymorphicValue (Pi (Just _) binderTy _) =
-  isTypeLevelBinderType binderTy
-expectsPolymorphicValue (LevelConstrained _ valueTy) =
-  expectsPolymorphicValue valueTy
-expectsPolymorphicValue (Typed valueTy _) =
-  expectsPolymorphicValue valueTy
-expectsPolymorphicValue _ = False
-
 -- | Infer type of a Lambda definition and return elaborated form.
 -- Returns (Function elaboratedLam, funcType).
 calleeExprHead :: Expr -> Maybe Name
@@ -4337,7 +4562,13 @@ calleeExprHead (Function lam) = Just (lamName lam)
 calleeExprHead _ = Nothing
 
 exprToTypeNameR :: Expr -> Maybe Name
-exprToTypeNameR (Typed _ ty) = exprToTypeNameR ty
+exprToTypeNameR (Typed expression ty) = case exprToTypeNameR ty of
+  Just typeName | isLowercaseTypeVar typeName ->
+    case exprToTypeNameR expression of
+      Just concrete -> Just concrete
+      Nothing -> Just typeName
+  result -> result
+exprToTypeNameR (Lit literal) = litTypeName literal
 exprToTypeNameR (Id n) = Just n
 exprToTypeNameR (App (Id n) _) = Just n
 exprToTypeNameR _ = Nothing
@@ -4423,25 +4654,163 @@ isCompilerIntrinsicLambda lambda = body lambda == Intrinsic || wrapped (body lam
 obligationFromStructureMethod :: Environment -> Name -> [Expr]
                               -> Maybe SemanticObligation
 obligationFromStructureMethod env methodName exprArgs =
-  case structureMethodOwners env methodName of
-    [(structureName, structureLambda, _)] ->
-      let typeArgs = Prelude.map name (params structureLambda)
-      in Just StructureObligation
-          { oblMethod = methodName
-          , oblId = obligationSemanticId methodName structureName Nothing typeArgs
-          , oblClass = structureName
-          , oblTag = Nothing
-          , oblTypeArgs = typeArgs
-          , oblExprArgs = exprArgs
-          , oblOrigin = OriginCallSite
-          }
+  selected >>= \(structureName, structureLambda, bindings) ->
+    let typeArgs =
+          [ Maybe.fromMaybe variable
+              (Map.lookup variable bindings >>= exprToTypeNameR)
+          | variable <- Prelude.map name (params structureLambda)
+          ]
+    in Just StructureObligation
+        { oblMethod = methodName
+        , oblId = obligationSemanticId methodName structureName Nothing typeArgs
+        , oblClass = structureName
+        , oblTag = Nothing
+        , oblTypeArgs = typeArgs
+        , oblExprArgs = exprArgs
+        , oblOrigin = OriginCallSite
+        }
+  where
+    roots = structureMethodRootCandidates env methodName
+    matching =
+      [ (structureName, structureLambda, bindings)
+      | (structureName, structureLambda, signature) <- roots
+      , Just bindings <-
+          [structureMethodArgumentBindings structureLambda signature exprArgs]
+      ]
+    selected = case structureMethodOwners env methodName of
+      [(structureName, structureLambda, signature)] ->
+        let bindings = Maybe.fromMaybe Map.empty
+              (structureMethodArgumentBindings structureLambda signature exprArgs)
+        in Just (structureName, structureLambda, bindings)
+      _ -> case matching of
+        [candidate] -> Just candidate
+        _ -> Nothing
+
+-- Stage-R must preserve the same owner selected by overload checking. Match
+-- the checked argument types against each root member telescope and retain the
+-- structure-variable substitution. A constructor variable in head position,
+-- such as @c@ in @c(a)@, binds to the concrete constructor rather than to the
+-- whole applied type.
+structureMethodArgumentBindings :: Lambda -> Lambda -> [Expr]
+                                -> Maybe (Map.HashMap Name Expr)
+structureMethodArgumentBindings structureLambda signature arguments
+  | Prelude.length parameters /= Prelude.length arguments = Nothing
+  | otherwise = Prelude.foldl step (Just Map.empty)
+      (Prelude.zip parameters arguments)
+  where
+    parameters = params signature
+    valueBinderNames = Prelude.map name parameters
+    signatureTypes = lamType signature : Prelude.map typ parameters
+    freeSignatureVariables =
+      [ variable
+      | variable <- Set.toAscList
+          (Set.unions (Prelude.map collectFreeTypeVarIds signatureTypes))
+      , isLowercaseTypeVar variable
+      , variable `Prelude.notElem` valueBinderNames
+      ]
+    typeVariables = Set.fromList
+      (Prelude.map name (params structureLambda) ++ freeSignatureVariables)
+
+    step Nothing _ = Nothing
+    step bindings (parameter, argument) =
+      case structureArgumentType argument of
+        Nothing -> bindings
+        Just argumentTy -> bindings >>= \current ->
+          matchStructureMethodType typeVariables current
+            (typ parameter) argumentTy
+
+structureArgumentType :: Expr -> Maybe Expr
+structureArgumentType expression = case expression of
+  Typed inner ty
+    | isOpenAnnotation ty -> case structureArgumentType inner of
+        Just concrete -> Just concrete
+        Nothing -> Just ty
+    | otherwise -> Just ty
+  Lit literal -> Id <$> litTypeName literal
+  SubtypeCoerce _ _ targetTy -> Just targetTy
+  ReprCast _ targetTy -> Just targetTy
+  _ -> Nothing
+  where
+    isOpenAnnotation ty = case ty of
+      Id typeName -> isLowercaseTypeVar typeName
+      App (Id typeName) _ -> isLowercaseTypeVar typeName
+      Typed _ inner -> isOpenAnnotation inner
+      Meta _ -> True
+      UNDEFINED -> True
+      _ -> False
+
+matchStructureMethodType :: Set.Set Name -> Map.HashMap Name Expr -> Expr -> Expr
+                         -> Maybe (Map.HashMap Name Expr)
+matchStructureMethodType variables bindings patternTy actualTy =
+  case (stripType patternTy, stripType actualTy) of
+    (Id variable, actual)
+      | Set.member variable variables -> bind variable actual
+    (Id expected, Id actual)
+      | expected == actual -> Just bindings
+    (App (Id variable) patternArgs, App actualHead actualArgs)
+      | Set.member variable variables
+      , Prelude.length patternArgs == Prelude.length actualArgs ->
+          bind variable actualHead >>= \withHead ->
+            matchMany withHead patternArgs actualArgs
+    (App patternHead patternArgs, App actualHead actualArgs)
+      | Prelude.length patternArgs == Prelude.length actualArgs ->
+          matchStructureMethodType variables bindings patternHead actualHead
+            >>= \withHead -> matchMany withHead patternArgs actualArgs
+    (Pi patternName patternArg patternResult,
+     Pi actualName actualArg actualResult)
+      | patternName == actualName ->
+          matchStructureMethodType variables bindings patternArg actualArg
+            >>= \withArg ->
+              matchStructureMethodType variables withArg patternResult actualResult
+    (Telescope patternFields, Telescope actualFields)
+      | Prelude.length patternFields == Prelude.length actualFields
+      , Prelude.and (Prelude.zipWith compatible patternFields actualFields) ->
+          matchMany bindings (Prelude.map snd patternFields)
+            (Prelude.map snd actualFields)
+    (expected, actual)
+      | expected == actual -> Just bindings
     _ -> Nothing
+  where
+    stripType (Typed _ ty) = stripType ty
+    stripType (Implicit ty) = stripType ty
+    stripType ty = ty
+
+    bind variable actual = case Map.lookup variable bindings of
+      Nothing -> Just (Map.insert variable actual bindings)
+      Just previous | previous == actual -> Just bindings
+      _ -> Nothing
+
+    matchMany initial patterns actuals = Prelude.foldl matchOne (Just initial)
+      (Prelude.zip patterns actuals)
+    matchOne Nothing _ = Nothing
+    matchOne (Just current) (patternPart, actualPart) =
+      matchStructureMethodType variables current patternPart actualPart
+
+    compatible (patternName, _) (actualName, _) =
+      actualName == Nothing || patternName == actualName
 
 structureMethodOwners :: Environment -> Name -> [(Name, Lambda, Lambda)]
 structureMethodOwners env methodName =
   [ owner
-  | owner@(structureName, _, _) <- candidates
-  , Prelude.all (isRootOf structureName) candidates
+  | owner@(structureName, _, _) <- roots
+  , Prelude.all (isRootOf structureName) roots
+  ]
+  where
+    roots = structureMethodRootCandidates env methodName
+    -- Extending a structure copies inherited members into the child
+    -- declaration. Their semantic owner remains the nearest common root that
+    -- introduced the member; unrelated same-name members stay ambiguous.
+    isRootOf rootName (candidateName, _, _) =
+      rootName `Prelude.elem` getAllParents candidateName env
+
+-- Same-named methods in unrelated algebras are ordinary evidence overloads.
+-- Keep only the declaration that introduced each inherited method family;
+-- copied child members are not independent overload candidates.
+structureMethodRootCandidates :: Environment -> Name -> [(Name, Lambda, Lambda)]
+structureMethodRootCandidates env methodName =
+  [ candidate
+  | candidate@(candidateName, _, _) <- candidates
+  , not (Prelude.any (isStrictAncestorOf candidateName) candidates)
   ]
   where
     candidates =
@@ -4449,20 +4818,23 @@ structureMethodOwners env methodName =
       | (structureName, Structure structureLambda _) <- Map.toList (types env)
       , signature <- structureMethodSignatures structureLambda methodName
       ]
-    -- Extending a structure copies inherited members into the child
-    -- declaration. Their semantic owner remains the nearest common root that
-    -- introduced the member; unrelated same-name members stay ambiguous.
-    isRootOf rootName (candidateName, _, _) =
-      rootName `Prelude.elem` getAllParents candidateName env
+    isStrictAncestorOf candidateName (otherName, _, _) =
+      otherName /= candidateName
+        && otherName `Prelude.elem` getAllParents candidateName env
 
 structureMethodSignatures :: Lambda -> Name -> [Lambda]
 structureMethodSignatures structureLambda methodName = case body structureLambda of
-  DeclBlock members ->
-    [signature
-    | member <- members
-    , Just signature <- [structureMemberSignature member]
-    , lamName signature == methodName
-    ]
+  DeclBlock members -> case Prelude.reverse
+      [ signature
+      | member <- members
+      , Just signature <- [structureMemberSignature member]
+      , lamName signature == methodName
+      ] of
+    -- A declaration followed by a default body defines one algebra member.
+    -- The body-side signature is authoritative because it is the executable
+    -- declaration checked against the preceding contract.
+    signature:_ -> [signature]
+    [] -> []
   _ -> []
 
 structureMemberSignature :: Expr -> Maybe Lambda
@@ -4782,6 +5154,7 @@ dischargeRequiredConstraints requirements =
 -- Returns a list of (name, elaboratedLambda, inferredSchemeBinders) triples.
 -- For others: returns []
 checkTopLevelElab :: Expr -> TC [(Name, Lambda, [SchemeBinder])]
+checkTopLevelElab (PrivateDecl declaration) = checkTopLevelElab declaration
 checkTopLevelElab (Function lam) =
   let setSrcInfo env = case lamSrcInfo lam of
         SourceInteractive -> env
@@ -4948,6 +5321,9 @@ typeCheckPass = do
             case Map.lookup (lamName lam) tl of
                 Just optLam -> (Function optLam, si)
                 Nothing     -> (Function lam, si)
+        useOptimized (PrivateDecl declaration, si) =
+            let (optimized, _) = useOptimized (declaration, si)
+            in (PrivateDecl optimized, si)
         useOptimized (Instance sn mTag targs impls reqs, si) =
             let typeNames = Prelude.map exprToName targs
                 optImpl (Function implLam) =
@@ -5062,6 +5438,13 @@ typeCheckPass = do
     -- lambda a typed Stage-R form so compiled targets never need a wholesale
     -- Surface fallback. Existing witness-rich forms are preserved.
     modify (\s -> s { currentEnvironment = ensureStageRRepresentations (currentEnvironment s) })
+    -- Close every Stage-R body against the complete checked environment. Some
+    -- declarations (notably propagated structure defaults and restored module
+    -- slices) are created before all nominal owners are available. Re-running
+    -- this idempotent closure here resolves their evidence and projection slots
+    -- without making Stage-R depend on module or cache load order.
+    modify (\s -> s { currentEnvironment = closeStageREnvironment
+        (currentEnvironment s) })
     -- T1.3: after substitution, surface any remaining "?tN" placeholders. Those
     -- mark metavariables that escaped the type checker — a soundness issue
     -- because downstream passes (CLM, mono, codegen) can't reason about them.
@@ -5445,16 +5828,79 @@ enrichCallKindTypeArgs env (SemanticCall obl@StructureObligation{}) args retTy =
     matchTyVar _ _ _ = Nothing
 enrichCallKindTypeArgs _ ck _ _ = ck
 
+-- | Close a symbolic source projection against the checked semantic owner
+-- before Stage-R is constructed. Most source declarations already carry the
+-- slot assigned by 'inferElab'; compiler-generated defaults can instead reach
+-- this boundary through the pure elaborator. Stage-R must not preserve that
+-- path distinction or admit a negative physical slot.
+resolveStageRProjection :: Environment -> (Name, Int) -> Expr -> (Name, Int)
+resolveStageRProjection env projection base =
+  case surfaceType base of
+    Just baseType -> resolveStageRProjectionForType env projection baseType
+    Nothing -> projection
+  where
+    surfaceType expression = case expression of
+      Typed _ ty -> Just ty
+      SubtypeCoerce _ _ toTy -> Just toTy
+      LevelConstrained _ inner -> surfaceType inner
+      _ -> Nothing
+
+resolveStageRProjectionForType :: Environment -> (Name, Int) -> Expr
+                               -> (Name, Int)
+resolveStageRProjectionForType env projection@(fieldName, requestedIndex) baseType =
+  case fieldsForType baseType of
+    Just fields -> case select fields of
+      Just resolvedIndex -> (fieldName, resolvedIndex)
+      Nothing -> projection
+    Nothing -> projection
+  where
+    fieldsForType requestedType =
+      case stripType requestedType of
+        Telescope fields -> Just fields
+        nominalType -> lookupNominalProductFields env nominalType
+          `orElseFields` classFields nominalType
+
+    classFields requestedType = do
+      owner <- typeHeadName requestedType
+      metadata <- Map.lookup owner (classDecls env)
+      pure [(Just (name field), typ field) | field <- cmAllFields metadata]
+
+    select fields
+      | fieldName /= "" =
+          case [index | (index, (Just label, _)) <- zip [0..] fields,
+                        label == fieldName] of
+            index:_ -> Just index
+            [] -> Nothing
+      | requestedIndex >= 0 && requestedIndex < Prelude.length fields =
+          Just requestedIndex
+      | otherwise = Nothing
+
+    stripType expression = case expression of
+      Typed _ ty -> stripType ty
+      LevelConstrained _ inner -> stripType inner
+      other -> other
+
+    typeHeadName expression = case stripType expression of
+      Id owner -> Just owner
+      App (Id owner) _ -> Just owner
+      _ -> Nothing
+
+    orElseFields (Just fields) _ = Just fields
+    orElseFields Nothing fallback = fallback
+
 toStageRExpr :: Environment -> HashMap Name SemanticWitness -> Expr -> ElabExpr
 toStageRExpr env wmap expr = case expr of
   Typed e ty ->
     case e of
+      Id methodName
+        | Just witness <- structureMemberValueWitness methodName ty ->
+            EAnn (EEvidenceMember witness ty) ty
       -- App inside Typed: propagate concrete return type directly into ECall retTy
       -- so that the monomorphizer can use it for morphism dispatch and type resolution.
       -- Also enrich obligation type args by resolving type variables against actual
       -- arg types and the known return type.
       App f args ->
-        let headR = toStageRExpr env wmap f
+        let headR = toStageRCallHead f
             (argRs, argLayout) = toStageRArgs env wmap args
             -- A witness selected for another call to the same method is not
             -- valid evidence here. Keep call-site intent and resolve semantic
@@ -5468,7 +5914,9 @@ toStageRExpr env wmap expr = case expr of
         in ECall callId callOrigin callKind headR argRs argLayout ty
       OverrideApp f overrides args ->
         toStageROverride ty f overrides args
-      RecFieldAccess fa base -> EAnn (EProject fa (toStageRExpr env wmap base) ty) ty
+      RecFieldAccess fa base ->
+        let resolved = resolveStageRProjection env fa base
+        in EAnn (EProject resolved (toStageRExpr env wmap base) ty) ty
       SubtypeCoerce e fromTy toTy ->
         EAnn (ECoerce (toStageRExpr env wmap e) fromTy toTy) ty
       IfThenElse c t f -> EAnn (EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) ty) ty
@@ -5515,7 +5963,7 @@ toStageRExpr env wmap expr = case expr of
     in EExistentialUnpack hidden payloadBinder
          (toStageRExpr env wmap package) (toStageRExpr env wmap bodyExpr) layout UNDEFINED
   App f args ->
-    let headR = toStageRExpr env wmap f
+    let headR = toStageRCallHead f
         (argRs, argLayout) = toStageRArgs env wmap args
         retTy = UNDEFINED
         callKind = callKindForExpr env
@@ -5523,7 +5971,8 @@ toStageRExpr env wmap expr = case expr of
         callOrigin = rootOrigin SourceInteractive
         callId = mkSemanticId CallSiteIdentity Nothing SourceInteractive (show expr) 0
     in ECall callId callOrigin callKind headR argRs argLayout retTy
-  RecFieldAccess fa e -> EProject fa (toStageRExpr env wmap e) UNDEFINED
+  RecFieldAccess fa e ->
+    EProject (resolveStageRProjection env fa e) (toStageRExpr env wmap e) UNDEFINED
   CaseOf pats bodyExpr _ -> ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] UNDEFINED
   ExpandedCase checks bodyExpr _ -> ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] UNDEFINED
   PatternMatches cases ->
@@ -5636,8 +6085,132 @@ toStageRExpr env wmap expr = case expr of
         && witnessTag witness == oblTag obligation
         && Prelude.map semanticTypeKey (witnessTypeArgs witness)
             == oblTypeArgs obligation
+    -- A structure member used as a value must carry the same exact evidence
+    -- identity as an applied call. The expected Pi type closes the structure
+    -- parameters; the selected target can then materialize an ordinary
+    -- first-class closure without leaving a generic method name in RuntimeCore.
+    structureMemberValueWitness methodName expectedTy =
+      case compatibleCandidates of
+        [(structureName, concreteTypes)] ->
+          case resolveEvidence structureName concreteTypes Nothing env of
+            EvidenceResolved evidenceMatch
+              | methodName `Prelude.elem`
+                  evidenceMethods (matchedEvidence evidenceMatch) ->
+                  let declaration = matchedEvidence evidenceMatch
+                      selectedTypes = instantiateEvidenceTypeArgs evidenceMatch
+                      providerTypes = evidenceProviderTypeNames evidenceMatch
+                      key = mkInstanceKey methodName providerTypes Nothing
+                  in Just (InstanceWitness methodName
+                      (evidenceDeclId declaration) key selectedTypes Nothing)
+            _ -> Nothing
+        _ -> Nothing
+      where
+        compatibleCandidates = Maybe.mapMaybe compatible
+          (structureMethodRootCandidates env methodName)
+        compatible (structureName, structureLambda, signature) =
+          let typeVariables = Prelude.map name (params structureLambda)
+              declaredTy = structureMemberValueType signature
+              bindings = Map.fromListWith keepConsistent
+                (matchEvidenceTypeVariables typeVariables declaredTy expectedTy)
+              concreteTypes = Prelude.map (`Map.lookup` bindings) typeVariables
+              substitute ty = Map.foldlWithKey'
+                (\current variable replacement ->
+                  substTyVar variable replacement current) ty bindings
+          in case sequence concreteTypes of
+              Just resolved
+                | structureMemberTypesCompatible
+                    (substitute declaredTy) expectedTy ->
+                    Just (structureName, resolved)
+              _ -> Nothing
+        keepConsistent replacement existing
+          | replacement == existing = replacement
+          | otherwise = existing
+
+    structureMemberValueType signature =
+      let (implicitParameters, explicitParameters) =
+            span isImplicitVar (params signature)
+          explicitType = Prelude.foldr
+            (\parameter resultTy -> Pi
+              (if name parameter == "" || name parameter == "_"
+                then Nothing else Just (name parameter))
+              (typ parameter) resultTy)
+            (lamType signature) explicitParameters
+      in Prelude.foldr
+          (\parameter resultTy -> Pi (Just (name parameter))
+            (U (LConst 0)) resultTy)
+          explicitType implicitParameters
+
+    structureMemberTypesCompatible left right =
+      compatibleType (stripType left) (stripType right)
+      where
+        stripType (Typed _ annotation) = stripType annotation
+        stripType (LevelConstrained _ inner) = stripType inner
+        stripType inner = inner
+        compatibleType expected actual = case (stripType expected, stripType actual) of
+          (Pi expectedBinder expectedDomain expectedCodomain,
+           Pi actualBinder actualDomain actualCodomain) ->
+              compatibleType expectedDomain actualDomain
+                && compatibleType (openBinder expectedBinder expectedCodomain)
+                     (openBinder actualBinder actualCodomain)
+          (ArrowType expectedDomain expectedCodomain,
+           ArrowType actualDomain actualCodomain) ->
+              compatibleType expectedDomain actualDomain
+                && compatibleType expectedCodomain actualCodomain
+          (Pi expectedBinder expectedDomain expectedCodomain,
+           ArrowType actualDomain actualCodomain) ->
+              compatibleType expectedDomain actualDomain
+                && compatibleType (openBinder expectedBinder expectedCodomain)
+                     actualCodomain
+          (ArrowType expectedDomain expectedCodomain,
+           Pi actualBinder actualDomain actualCodomain) ->
+              compatibleType expectedDomain actualDomain
+                && compatibleType expectedCodomain
+                     (openBinder actualBinder actualCodomain)
+          (App expectedHead expectedArgs, App actualHead actualArgs) ->
+              Prelude.length expectedArgs == Prelude.length actualArgs
+                && compatibleType expectedHead actualHead
+                && Prelude.and (Prelude.zipWith compatibleType
+                     expectedArgs actualArgs)
+          (Telescope expectedFields, Telescope actualFields) ->
+              Prelude.length expectedFields == Prelude.length actualFields
+                && Prelude.and (Prelude.zipWith compatibleField
+                     expectedFields actualFields)
+          (RecordType expectedFields expectedOpen,
+           RecordType actualFields actualOpen) ->
+              expectedOpen == actualOpen
+                && Prelude.length expectedFields == Prelude.length actualFields
+                && Prelude.and (Prelude.zipWith compatibleRecordField
+                     expectedFields actualFields)
+          (EffType expectedRow expectedResult,
+           EffType actualRow actualResult) ->
+              compatibleType expectedRow actualRow
+                && compatibleType expectedResult actualResult
+          (Implicit expectedInner, Implicit actualInner) ->
+              compatibleType expectedInner actualInner
+          (NamedRef expectedInner expectedTag,
+           NamedRef actualInner actualTag) ->
+              expectedTag == actualTag
+                && compatibleType expectedInner actualInner
+          (expected, actual) -> expected == actual
+        compatibleField (expectedName, expectedTy) (actualName, actualTy) =
+          (expectedName == actualName || expectedName == Nothing
+            || actualName == Nothing)
+            && compatibleType expectedTy actualTy
+        compatibleRecordField (expectedName, expectedTy)
+                              (actualName, actualTy) =
+          expectedName == actualName && compatibleType expectedTy actualTy
+        openBinder Nothing bodyTy = bodyTy
+        openBinder (Just binderName) bodyTy =
+          substTyVar binderName (Id "#$structure_member") bodyTy
+
+    -- Calls retain semantic-call intent and must not be rewritten into a
+    -- zero-argument method value merely because their head is annotated.
+    toStageRCallHead (Typed inner annotation) =
+      EAnn (toStageRCallHead inner) annotation
+    toStageRCallHead inner = toStageRExpr env wmap inner
+
     toStageROverride retTy f overrides args =
-      let headR = toStageRExpr env wmap f
+      let headR = toStageRCallHead f
           (argRs, argLayout) = toStageRArgs env wmap args
           methodName = calleeExprHead f
           baseKind = enrichCallKindTypeArgs env
@@ -5711,6 +6284,46 @@ scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals 
       in ECall (at path CallSiteIdentity ("value:" ++ valueName)) origin
            callKind (EGlobal ref) [] (mkTelescopeLayout []) valueType
 
+    recoverStructureCall methodName arguments resultTy = do
+      let checkedArguments = Prelude.map stageArgumentExpr arguments
+      obligation <- obligationFromStructureMethod env methodName checkedArguments
+      case enrichCallKindTypeArgs env (SemanticCall obligation)
+             checkedArguments resultTy of
+        SemanticCall enriched -> Just (SemanticCall enriched)
+        _ -> Nothing
+
+    stageArgumentExpr argument =
+      let binder = elabArgBinder argument
+          binderTy = elabBinderType binder
+          argumentTy = if binderTy == UNDEFINED
+            then stageValueType (elabArgExpr argument)
+            else binderTy
+      in Typed (Id (elabBinderName binder)) argumentTy
+
+    stageValueType value = case value of
+      EAnn _ ty -> ty
+      ELit literal -> Maybe.maybe UNDEFINED Id (litTypeName literal)
+      EProject _ _ ty -> ty
+      EIf _ _ _ ty -> ty
+      ECase _ ty -> ty
+      ECall _ _ _ _ _ _ ty -> ty
+      EArray _ ty -> ty
+      ETuple _ _ ty -> ty
+      EConstructor _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialUnpack _ _ _ _ _ ty -> ty
+      EUnary _ _ ty -> ty
+      EBinary _ _ _ ty -> ty
+      EReprCast _ _ ty -> ty
+      ECoerce _ _ ty -> ty
+      ERecordConstruct _ _ ty -> ty
+      ERecordUpdate _ _ ty -> ty
+      EHandleWith _ _ ty -> ty
+      EActionBlock _ ty -> ty
+      ETargetSwitch _ ty -> ty
+      EOverrideCall _ _ _ _ ty -> ty
+      _ -> UNDEFINED
+
     go locals path expression = case expression of
       EVar ref -> EVar ref
       EGlobal ref -> case Map.lookup (elabRefName ref) locals of
@@ -5751,8 +6364,8 @@ scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals 
               | isLexicalHead f' = DirectCall
               | DirectCall <- kind
               , Just methodName <- globalStageHead f'
-              , Just obligation <- obligationFromStructureMethod env methodName [] =
-                  SemanticCall obligation
+              , Just recovered <- recoverStructureCall methodName args' ty =
+                  recovered
               | otherwise = kind
         in ECall (at path CallSiteIdentity "call") origin kind'
              f' args'
@@ -5875,6 +6488,17 @@ resolveStageRLambdaEvidence env lam = lam
       | binder <- elabLamBinders lam
       ]
 
+-- | Re-close all executable declarations against one complete environment.
+-- This operation is deliberately idempotent: module caches may contain valid
+-- Stage-R, while generated defaults may still contain symbolic projections or
+-- semantic obligations. Both paths converge on the same closed representation.
+closeStageREnvironment :: Environment -> Environment
+closeStageREnvironment env = env
+  { topLambdasR = Map.map (resolveStageRLambdaEvidence env) (topLambdasR env)
+  , instanceLambdasR = Map.map (resolveStageRLambdaEvidence env)
+      (instanceLambdasR env)
+  }
+
 resolveStageREvidenceFrom :: Environment -> HashMap Name Expr -> ElabExpr -> ElabExpr
 resolveStageREvidenceFrom env initialLocals = go initialLocals
   where
@@ -5892,7 +6516,11 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
       ELet bindings bodyExpr ->
         let (bindings', bodyLocals) = goBindings locals bindings
         in ELet bindings' (go bodyLocals bodyExpr)
-      EProject field value ty -> EProject field (go locals value) ty
+      EProject field value ty ->
+        let value' = go locals value
+            resolved = resolveStageRProjectionForType env field
+              (stageExprType locals value')
+        in EProject resolved value' ty
       EIf condition trueBranch falseBranch ty ->
         EIf (go locals condition) (go locals trueBranch)
           (go locals falseBranch) ty
@@ -5973,26 +6601,54 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
 
     resolveCall locals obligation arguments retTy =
       let requestedTypes = obligationEvidenceTypes locals obligation arguments retTy
-      in case resolveEvidence (oblClass obligation) requestedTypes
-             (oblTag obligation) env of
-          EvidenceResolved evidenceMatch
-            | oblMethod obligation `Prelude.elem`
-                evidenceMethods (matchedEvidence evidenceMatch) ->
-                let declaration = matchedEvidence evidenceMatch
-                    typeTerms = instantiateEvidenceTypeArgs evidenceMatch
-                    providerTypes = evidenceProviderTypeNames evidenceMatch
-                    methodName = oblMethod obligation
-                    key = mkInstanceKey methodName providerTypes (oblTag obligation)
-                in EvidenceCall (InstanceWitness methodName
-                    (evidenceDeclId declaration) key typeTerms (oblTag obligation))
-            | otherwise -> EvidenceFailureCall (EvidenceFailure
-                EvidenceMethodMissing obligation requestedTypes
-                [evidenceHeadText (matchedEvidence evidenceMatch)])
-          EvidenceMissing -> EvidenceFailureCall (EvidenceFailure
-            EvidenceNotFound obligation requestedTypes [])
-          EvidenceAmbiguous candidates -> EvidenceFailureCall (EvidenceFailure
-            EvidenceResolutionAmbiguous obligation requestedTypes
-            (Prelude.map (evidenceHeadText . matchedEvidence) candidates))
+      in if Prelude.any hasOpenEvidenceType requestedTypes
+         then SemanticCall obligation
+         else
+           case resolveEvidence (oblClass obligation) requestedTypes
+                  (oblTag obligation) env of
+             EvidenceResolved evidenceMatch
+               | oblMethod obligation `Prelude.elem`
+                   evidenceMethods (matchedEvidence evidenceMatch) ->
+                   let declaration = matchedEvidence evidenceMatch
+                       typeTerms = instantiateEvidenceTypeArgs evidenceMatch
+                       providerTypes = evidenceProviderTypeNames evidenceMatch
+                       methodName = oblMethod obligation
+                       key = mkInstanceKey methodName providerTypes (oblTag obligation)
+                   in EvidenceCall (InstanceWitness methodName
+                       (evidenceDeclId declaration) key typeTerms (oblTag obligation))
+               | otherwise -> EvidenceFailureCall (EvidenceFailure
+                   EvidenceMethodMissing obligation requestedTypes
+                   [evidenceHeadText (matchedEvidence evidenceMatch)])
+             EvidenceMissing -> EvidenceFailureCall (EvidenceFailure
+               EvidenceNotFound obligation requestedTypes [])
+             EvidenceAmbiguous candidates -> EvidenceFailureCall (EvidenceFailure
+               EvidenceResolutionAmbiguous obligation requestedTypes
+               (Prelude.map (evidenceHeadText . matchedEvidence) candidates))
+
+    hasOpenEvidenceType ty = case ty of
+      Id typeName -> isLowercaseTypeVar typeName
+      Meta _ -> True
+      UNDEFINED -> True
+      Typed _ annotation -> hasOpenEvidenceType annotation
+      LevelConstrained _ inner -> hasOpenEvidenceType inner
+      App function arguments -> hasOpenEvidenceType function
+        || Prelude.any hasOpenEvidenceType arguments
+      Pi binder domain codomain -> hasOpenEvidenceType domain
+        || maybeOpenBinder binder codomain
+      Sigma binder domain codomain -> hasOpenEvidenceType domain
+        || maybeOpenBinder binder codomain
+      Telescope fields -> Prelude.any (hasOpenEvidenceType . snd) fields
+      RecordType fields _ -> Prelude.any (hasOpenEvidenceType . snd) fields
+      EffType row resultTy -> hasOpenEvidenceType row
+        || hasOpenEvidenceType resultTy
+      Implicit inner -> hasOpenEvidenceType inner
+      NamedRef inner _ -> hasOpenEvidenceType inner
+      _ -> False
+      where
+        maybeOpenBinder binder bodyTy = case binder of
+          Just binderName -> hasOpenEvidenceType
+            (substTyVar binderName (Id "ClosedBinder") bodyTy)
+          Nothing -> hasOpenEvidenceType bodyTy
 
     obligationEvidenceTypes locals obligation arguments retTy =
       case lookupType (oblClass obligation) env of
@@ -6002,15 +6658,20 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
                 (zip typeVariables (Prelude.map Id (oblTypeArgs obligation)))
               inferred = case structureMethodSignatures structureLambda
                                       (oblMethod obligation) of
-                [signature] -> Map.fromListWith keepConsistent $
-                  Prelude.concat
-                    [ matchEvidenceTypeVariables typeVariables (typ parameter)
-                        (argumentType locals argument)
-                    | (parameter, argument) <- zip
-                        (Prelude.filter (not . isImplicitVar) (params signature))
-                        arguments
-                    ] ++ matchEvidenceTypeVariables typeVariables
-                      (lamType signature) retTy
+                [signature] ->
+                  let runtimeBindings = Map.fromListWith keepConsistent $
+                        Prelude.concat
+                          [ matchEvidenceTypeVariables typeVariables (typ parameter)
+                              (argumentType locals argument)
+                          | (parameter, argument) <- zip
+                              (Prelude.filter (not . isImplicitVar) (params signature))
+                              arguments
+                          ] ++ matchEvidenceTypeVariables typeVariables
+                            (lamType signature) retTy
+                      checkedBindings = Maybe.fromMaybe Map.empty
+                        (structureMethodArgumentBindings structureLambda signature
+                          (oblExprArgs obligation))
+                  in Map.union runtimeBindings checkedBindings
                 _ -> Map.empty
               substitutions = Map.union inferred fallback
           in [Maybe.fromMaybe (Id variable) (Map.lookup variable substitutions)

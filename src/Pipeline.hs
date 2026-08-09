@@ -25,9 +25,6 @@ import Data.List.Index
 import Data.List (intercalate, partition, nub)
 import qualified Data.List
 import Data.Maybe (isNothing, listToMaybe, catMaybes)
-import Data.Char (ord)
-import Data.Word (Word8)
-import Data.Bits ((.&.), (.|.), shiftR)
 
 import Util.PrettyPrinting as TC
 import Text.Pretty.Simple (pPrint, pShow)
@@ -167,48 +164,14 @@ desugarActionStmts (ActionExpr e : rest) =
     App (Id "effectSeq") [e, Function (mkLambda "" [Var "_" UNDEFINED UNDEFINED] (desugarActionStmts rest) UNDEFINED)]
 
 --------------------------------------------------------------------------------
--- PASS 0.25: String literal desugaring
--- "hello" → fromStringLiteral([0x68, 0x65, 0x6C, 0x6C, 0x6F])
--- Controlled by `newStrings` flag. When off, string literals pass through
--- as primitive LString for backward compatibility.
+-- PASS 0.25: String literal preservation
+-- Literal conversion is bidirectional and therefore belongs in type checking,
+-- where an expected FromString result type is available. This registered pass
+-- deliberately leaves the validated semantic String literal intact.
 --------------------------------------------------------------------------------
 stringLiteralDesugarPass :: IntState ()
-stringLiteralDesugarPass = do
-    s <- get
-    let ns = newStrings (currentFlags s)
-    when ns $ do
-        let mod' = Prelude.map (\(e, si) -> (desugarStringLiterals e, si)) (parsedModule s)
-        put (s { parsedModule = mod' })
-        verboseLog "  Pass 0.25: string literal desugaring"
-
--- Desugar LString literals into fromStringLiteral(Array(Byte)) calls
-desugarStringLiterals :: Expr -> Expr
-desugarStringLiterals = traverseExpr desugarStringLit
-
-desugarStringLit :: Expr -> Expr
-desugarStringLit (Lit (LString s)) =
-    let bytes = encodeUtf8 s
-        byteExprs = Prelude.map (Lit . LWord8) bytes
-        byteLen = Prelude.length bytes
-    in App (Id "Str") [ArrayLit byteExprs, Lit (LInt byteLen)]
-desugarStringLit e = e
-
--- | Encode a Haskell String to UTF-8 bytes (compile-time)
-encodeUtf8 :: String -> [Word8]
-encodeUtf8 = Prelude.concatMap encodeChar
-  where
-    encodeChar c
-        | cp <= 0x7F    = [fromIntegral cp]
-        | cp <= 0x7FF   = [ fromIntegral (0xC0 .|. (cp `shiftR` 6))
-                          , fromIntegral (0x80 .|. (cp .&. 0x3F)) ]
-        | cp <= 0xFFFF  = [ fromIntegral (0xE0 .|. (cp `shiftR` 12))
-                          , fromIntegral (0x80 .|. ((cp `shiftR` 6) .&. 0x3F))
-                          , fromIntegral (0x80 .|. (cp .&. 0x3F)) ]
-        | otherwise     = [ fromIntegral (0xF0 .|. (cp `shiftR` 18))
-                          , fromIntegral (0x80 .|. ((cp `shiftR` 12) .&. 0x3F))
-                          , fromIntegral (0x80 .|. ((cp `shiftR` 6) .&. 0x3F))
-                          , fromIntegral (0x80 .|. (cp .&. 0x3F)) ]
-      where cp = ord c
+stringLiteralDesugarPass =
+    verboseLog "  Pass 0.25: semantic string literals preserved"
 
 -- Resolve spread fields (..Name) in a constructor lambda's params
 -- by looking up the source record/type's constructor fields from the environment

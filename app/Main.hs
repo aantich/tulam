@@ -878,14 +878,6 @@ processSet "spec" ("full":_) = do
     liftIO $ putStrLn $ "Set " ++ TC.as [TC.bold] "specialization full" ++ " (all generic instances specialized)"
 processSet "spec" _ = liftIO $ putStrLn "Usage: :s spec none|full"
 
-processSet "newstrings" ("on":_) = do
-    modify (\st -> st { currentFlags = (currentFlags st) { newStrings = True} } )
-    liftIO $ putStrLn $ "Set " ++ TC.as [TC.bold] "newstrings on" ++ " (string literals desugar to fromStringLiteral)"
-
-processSet "newstrings" ("off":_) = do
-    modify (\st -> st { currentFlags = (currentFlags st) { newStrings = False} } )
-    liftIO $ putStrLn $ "Set " ++ TC.as [TC.bold] "newstrings off" ++ " (string literals pass through as primitive)"
-
 processSet "optimize" ("on":_) = do
     modify (\st -> st { currentFlags = (currentFlags st) { optSettings = defaultOptFlags } })
     liftIO $ putStrLn $ "Set " ++ TC.as [TC.bold] "optimization on (all passes)"

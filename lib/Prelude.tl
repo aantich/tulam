@@ -15,8 +15,9 @@ primitive Int;
 /// @see Numeric.Float
 primitive Float64;
 
-/// UTF-8 encoded immutable string.
-/// @see Numeric.String, Algebra.StringOps, Algebra.StringExt
+/// Immutable finite sequence of Unicode scalar values.
+/// Physical encoding is selected by the target provider.
+/// @see String.Textual, Utf8
 primitive String;
 
 /// Unicode scalar value (code point).

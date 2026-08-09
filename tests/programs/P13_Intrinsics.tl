@@ -26,24 +26,24 @@ function charLt() : Bool = 'A' < 'B';
 // Test 8: Char compare
 function charCmp() : Ordering = compare('A', 'B');
 
-// === Enum tests ===
+// === Checked scalar and Enum(Int) tests ===
 // Test 9: succ Int
 function succInt() : Int = succ(42);
 
 // Test 10: pred Int
 function predInt() : Int = pred(42);
 
-// Test 11: succ Char
-function succChar() : Char = succ('A');
+// Test 11: checked Char successor
+function succChar() : Maybe(Char) = nextChar('A');
 
-// Test 12: pred Char
-function predChar() : Char = pred('B');
+// Test 12: checked Char predecessor
+function predChar() : Maybe(Char) = previousChar('B');
 
-// Test 13: fromEnum Char
-function fromEnumChar() : Int = fromEnum('A');
+// Test 13: Char scalar value
+function fromEnumChar() : Int = codePoint('A');
 
-// Test 14: toEnum Char
-function toEnumChar() : Char = toEnum(65);
+// Test 14: checked Char construction
+function toEnumChar() : Maybe(Char) = charFromCodePoint(65);
 
 // === Hashable tests ===
 // Test 15: hash Int (identity)
@@ -53,26 +53,26 @@ function hashInt() : Int = hash(42);
 function hashChar() : Int = hash('A');
 
 // === String extended ops ===
-// Test 17: charAt
-function testCharAt() : Char = charAt("hello", 0);
+// Test 17: checked scalar indexing
+function testCharAt() : Maybe(Char) = charAt("hello", 0);
 
-// Test 18: substring
-function testSubstring() : String = substring("hello world", 0, 5);
+// Test 18: checked scalar slicing
+function testSubstring() : Maybe(String) = slice("hello world", 0, 5);
 
 // Test 19: indexOf (found)
-function testIndexOf() : Int = indexOf("hello world", "world");
+function testIndexOf() : Maybe(Int) = indexOf("hello world", "world");
 
 // Test 20: indexOf (not found)
-function testIndexOfNot() : Int = indexOf("hello", "xyz");
+function testIndexOfNot() : Maybe(Int) = indexOf("hello", "xyz");
 
-// Test 21: trim
-function testTrim() : String = trim("  hello  ");
+// Test 21: explicitly ASCII trimming
+function testTrim() : String = trimAscii("  hello  ");
 
-// Test 22: toUpper
-function testToUpper() : String = toUpper("hello");
+// Test 22: explicitly ASCII uppercasing
+function testToUpper() : String = toAsciiUpper("hello");
 
-// Test 23: toLower
-function testToLower() : String = toLower("HELLO");
+// Test 23: explicitly ASCII lowercasing
+function testToLower() : String = toAsciiLower("HELLO");
 
 // Test 24: startsWith
 function testStartsWith() : Bool = startsWith("hello world", "hello");
@@ -83,11 +83,11 @@ function testEndsWith() : Bool = endsWith("hello world", "world");
 // Test 26: replace
 function testReplace() : String = replace("hello world", "world", "tulam");
 
-// Test 27: parseInt valid
-function testParseInt() : Maybe(Int) = parseInt("42");
+// Test 27: scalar and byte lengths are distinct
+function testScalarLength() : Int = length("A\u{E9}\u{1F600}");
 
-// Test 28: parseInt invalid
-function testParseIntBad() : Maybe(Int) = parseInt("abc");
+// Test 28: canonical UTF-8 byte length
+function testByteLength() : Int = utf8ByteLength("A\u{E9}\u{1F600}");
 
 // === Array ops ===
 // Test 29: array push

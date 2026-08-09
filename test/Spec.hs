@@ -55,7 +55,8 @@ import ElabToCLM (ElabCLMResult(..), LoweredCall(..), LoweringProviders(..),
 import Evidence
 import CompileDriver (CompilationPlan(..), EvidencePlanIssue(..),
                       buildCompilationPlan, evidenceIssueCode,
-                      collectEvidenceIssuesR, computeReachableSet)
+                      renderEvidencePlanIssue, collectEvidenceIssuesR,
+                      computeReachableSet)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr, monomorphizeLambdas)
 import Specialize (specializeLambdas)
 import CLMOptimize (CLMOptPass(..), allCLMPasses, freeVarsCLM)
@@ -686,10 +687,13 @@ main = do
                 let env = currentEnvironment st
                     stageRLams = Map.toList (topLambdasR env)
                         ++ Map.toList (instanceLambdasR env)
-                    issues = [(n, issue) | (n, lam) <- stageRLams
+                    issues = [(n, issue, elabLamBody lam) | (n, lam) <- stageRLams
                         , issue <- validateStageRExpr (elabLamBody lam)]
                 stageRLams `shouldSatisfy` (not . null)
-                issues `shouldBe` []
+                unless (Prelude.null issues) $ expectationFailure $
+                  unlines [name ++ ": " ++ issue ++ "\n  "
+                            ++ take 1000 (show stageBody)
+                    | (name, issue, stageBody) <- issues]
 
             it "freezes native representations and operations from Native.tl" $ do
                 let env = currentEnvironment st
@@ -906,6 +910,27 @@ main = do
                 case res of
                     Right (Function (Lambda "" [Var "x" UNDEFINED UNDEFINED] (Id "x") UNDEFINED _ _)) -> return ()
                     other -> expectationFailure $ "Expected anon lambda, got: " ++ show other
+
+            it "gives nested inline matches distinct internal binders" $ do
+                result <- runFresh $ parseExpr (T.pack
+                  "match outer | True -> match inner | True -> True | False -> False")
+                case result of
+                  Right (App (Function outerLambda) [_]) ->
+                    case body outerLambda of
+                      PatternMatches (CaseOf _ nested _ : _) ->
+                        case nested of
+                          App (Function innerLambda) [_] -> do
+                            let outerNames = Prelude.map name (params outerLambda)
+                                innerNames = Prelude.map name (params innerLambda)
+                            outerNames `shouldSatisfy` (not . Prelude.null)
+                            innerNames `shouldSatisfy` (not . Prelude.null)
+                            outerNames `shouldNotBe` innerNames
+                          other -> expectationFailure $
+                            "Expected nested inline match, got: " ++ show other
+                      other -> expectationFailure $
+                        "Expected outer match cases, got: " ++ show other
+                  other -> expectationFailure $
+                    "Expected outer inline match, got: " ++ show other
 
             it "parses a typed top-level intrinsic value" $ do
                 result <- parseTestString "value machineEpsilon : Float64 = intrinsic;"
@@ -1455,6 +1480,48 @@ main = do
                       constructorSchemeBinders env
                     handlerSchemeBinders restored `shouldBe`
                       handlerSchemeBinders env
+
+                it "retains declaration-owned repr edges in module interfaces" $ do
+                    let toStorage = mkLambda "toRepr"
+                          [Var "item" (Id "String") UNDEFINED]
+                          (Id "item") (Id "Utf8")
+                        fromStorage = mkLambda "fromRepr"
+                          [Var "item" (Id "Utf8") UNDEFINED]
+                          (Id "item") (Id "String")
+                        declaration = Repr (Id "String") (Id "Utf8") False
+                          [Function toStorage, Function fromStorage] Nothing
+                        env = addRepr "String" "Utf8" False
+                          toStorage fromStorage Nothing initialEnvironment
+                        sliced = sliceModuleEnvironment [declaration]
+                          (Set.singleton "Utf8") env
+                    case lookupReprPair "String" "Utf8" sliced of
+                      Just _ -> pure ()
+                      Nothing -> expectationFailure
+                        "repr String as Utf8 was dropped from its declaring module"
+
+                it "retains private implementations without exporting source names" $ do
+                    let helper = mkLambda "hiddenHelper" []
+                          (Lit (LInt 1)) (Id "Int")
+                        checked = ElabLambda
+                          { elabLamId = mkSemanticId DeclarationIdentity Nothing
+                              SourceInteractive "hiddenHelper" 0
+                          , elabLamName = "hiddenHelper"
+                          , elabLamBinders = []
+                          , elabLamEvidence = []
+                          , elabLamBody = ELit (LInt 1)
+                          , elabLamType = Id "Int"
+                          , elabLamSurface = helper
+                          , elabLamOrigin = rootOrigin SourceInteractive
+                          }
+                        declaration = PrivateDecl (Function helper)
+                        env = initialEnvironment
+                          { topLambdasElab = Map.singleton "hiddenHelper" helper
+                          , topLambdasR = Map.singleton "hiddenHelper" checked
+                          }
+                        sliced = sliceModuleEnvironment [declaration] Set.empty env
+                    Map.member "hiddenHelper" (topLambdas sliced) `shouldBe` False
+                    Map.member "hiddenHelper" (topLambdasElab sliced) `shouldBe` True
+                    Map.member "hiddenHelper" (topLambdasR sliced) `shouldBe` True
 
                 it "rejects aggregate stdlib caches from a different module graph" $ do
                     let cache = StdlibCache
@@ -2068,10 +2135,208 @@ main = do
                         specialized = cpFunctionsR plan Map.! "c03_equal\0$Int"
                         specializedSurface = cpFunctions plan Map.! "c03_equal\0$Int"
                     lamRequires specializedSurface
-                        `shouldBe` [App (Id "Eq") [Id "a"]]
+                        `shouldBe` [App (Id "Eq") [Id "Int"]]
                     elabLamEvidence specialized `shouldBe` []
                     Prelude.map elabBinderName (elabLamBinders specialized)
                         `shouldBe` ["left", "right"]
+
+                it "closes portable Textual defaults for native String calls" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/programs/P85_Phase7_UnicodeStrings.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        issues = cpEvidenceIssues plan
+                        isGenericTextual reference =
+                          "textual" `isPrefixOf` reference
+                            && '$' `notElem` reference
+                    unless (Prelude.null issues) $ expectationFailure $
+                        "Textual artifact evidence remained open:\n"
+                          ++ unlines (Prelude.map renderEvidencePlanIssue issues)
+                    Map.keys (cpFunctions plan) `shouldSatisfy`
+                        Prelude.all (not . isGenericTextual)
+
+                it "closes multiple lexical evidence parameters after specialization" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/programs/P48_Phase4_EvidenceLaws.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        env = currentEnvironment loaded
+                        loweringProviders = LoweringProviders
+                          { loweringProviderInstances = Map.lookupDefault Map.empty
+                              "native" (targetInstances env)
+                          , loweringProviderHandlers = buildHandlerOpsMap "native" env
+                          , loweringProviderExterns = Set.fromList
+                              (Map.keys (Map.lookupDefault Map.empty "native"
+                                (targetExterns env)))
+                          , loweringCanonicalStageR = Map.union
+                              (cpFunctionsR plan) (cpInstancesR plan)
+                          }
+                        key = "p48_pair\0$Int\0$Bool"
+                        rendererKeys = Prelude.filter
+                          ("p48_renderer\0$" `isPrefixOf`) (Map.keys (cpFunctionsR plan))
+                        boolRenderer = show
+                          (Map.lookup "p48_renderer\0$Bool" (cpFunctionsR plan))
+                        intRenderer = show
+                          (Map.lookup "p48_renderer\0$Int" (cpFunctionsR plan))
+                        lowerRenderer rendererKey = show . elabCLMLambda .
+                          lowerElabLambda env loweringProviders $
+                            cpFunctionsR plan Map.! rendererKey
+                        boolRendererCLM = lowerRenderer "p48_renderer\0$Bool"
+                        intRendererCLM = lowerRenderer "p48_renderer\0$Int"
+                        caller = show (Map.lookup "run_all" (cpFunctionsR plan))
+                        detail = unlines
+                          [ "unresolved: " ++ show (cpUnresolved plan)
+                          , "renderers: " ++ show rendererKeys
+                          , "stage-r: " ++ show (Map.lookup key (cpFunctionsR plan))
+                          , "Bool renderer: " ++ boolRenderer
+                          , "Int renderer: " ++ intRenderer
+                          , "Bool renderer CLM: " ++ boolRendererCLM
+                          , "Int renderer CLM: " ++ intRendererCLM
+                          ]
+                    unless (Prelude.null (cpUnresolved plan)
+                              && "p48_renderer\0$Bool" `Prelude.elem` rendererKeys
+                              && "p48_renderer\0$Int" `Prelude.elem` rendererKeys
+                              && "p48_display\\NULBool" `isInfixOf` boolRenderer
+                              && "p48_display\\NULInt" `isInfixOf` intRenderer
+                              && "p48_display\\NULBool" `isInfixOf` boolRendererCLM
+                              && "__show_i64" `isInfixOf` intRendererCLM
+                              && "p48_renderer\\NUL$Bool" `isInfixOf` caller
+                              && "p48_renderer\\NUL$Int" `isInfixOf` caller) $
+                      expectationFailure detail
+
+                it "rewrites return-directed generic calls to specialized Stage-R" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/programs/P50_Phase4_EvidenceResolution.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        env = currentEnvironment loaded
+                        loweringProviders = LoweringProviders
+                          { loweringProviderInstances = Map.lookupDefault Map.empty
+                              "native" (targetInstances env)
+                          , loweringProviderHandlers = buildHandlerOpsMap "native" env
+                          , loweringProviderExterns = Set.fromList
+                              (Map.keys (Map.lookupDefault Map.empty "native"
+                                (targetExterns env)))
+                          , loweringCanonicalStageR = Map.union
+                              (cpFunctionsR plan) (cpInstancesR plan)
+                          }
+                        specializedKeys = Prelude.filter
+                          ("p50_forward\0$" `isPrefixOf`) (Map.keys (cpFunctionsR plan))
+                        rendererKeys = Prelude.filter
+                          ("p50_renderer\0$" `isPrefixOf`) (Map.keys (cpFunctionsR plan))
+                        intRenderer = show
+                          (Map.lookup "p50_renderer\0$Int" (cpFunctionsR plan))
+                        listRenderer = show
+                          (Map.lookup "p50_renderer\0$List(Bool)" (cpFunctionsR plan))
+                        lowerRenderer rendererKey = show . elabCLMLambda .
+                          lowerElabLambda env loweringProviders $
+                            cpFunctionsR plan Map.! rendererKey
+                        intRendererCLM = lowerRenderer "p50_renderer\0$Int"
+                        listRendererCLM = lowerRenderer
+                          "p50_renderer\0$List(Bool)"
+                        caller = show (Map.lookup "run_all" (cpFunctionsR plan))
+                        detail = unlines
+                          [ "specializations: " ++ show specializedKeys
+                          , "renderers: " ++ show rendererKeys
+                          , "forward caller: " ++ show
+                              (Map.lookup "p50_int_text" (cpFunctionsR plan))
+                          , "run_all caller: " ++ caller
+                          , "Int renderer: " ++ intRenderer
+                          , "List renderer: " ++ listRenderer
+                          , "Int renderer CLM: " ++ intRendererCLM
+                          , "List renderer CLM: " ++ listRendererCLM
+                          ]
+                    unless ("p50_forward\0$Int\0$String" `Prelude.elem` specializedKeys
+                              && "p50_renderer\0$Int" `Prelude.elem` rendererKeys
+                              && "p50_renderer\0$List(Bool)" `Prelude.elem` rendererKeys
+                              && "p50_describe\\NULInt" `isInfixOf` intRenderer
+                              && "p50_describe\\NULList(a)\\NUL$Bool" `isInfixOf`
+                                  listRenderer
+                              && "__show_i64" `isInfixOf` intRendererCLM
+                              && "p50_describe\\NULList(a)\\NUL$Bool" `isInfixOf`
+                                  listRendererCLM
+                              && "p50_renderer\\NUL$Int" `isInfixOf` caller
+                              && "p50_renderer\\NUL$List(Bool)" `isInfixOf` caller) $
+                      expectationFailure detail
+
+                it "closes every UTF-8 projection before RuntimeCore" $ do
+                    loaded <- evalStateT
+                        (execStateT
+                          (loadFileQuiet
+                            "tests/programs/P86_Phase7_Utf8Interop.tl")
+                          st)
+                        initLogState
+                    let plan = buildCompilationPlan False ["run_all"] "native"
+                            MonoFull SpecFull (currentEnvironment loaded) loaded
+                        invalid =
+                          [ name ++ ": " ++ problem
+                          | (name, lambda) <- Map.toList (cpFunctionsR plan)
+                          , problem <- validateStageRExpr (elabLamBody lambda)
+                          ]
+                    invalid `shouldBe` []
+                    Map.keys (cpFunctions plan) `shouldSatisfy`
+                      Prelude.any ("utf8StringLength" `isPrefixOf`)
+
+                it "elaborates private functions through the canonical declaration path" $ do
+                    case Map.lookup "utf8MapText"
+                           (topLambdasR (currentEnvironment st)) of
+                      Nothing -> expectationFailure
+                        "private pattern-matching helper has no checked Stage-R body"
+                      Just helper -> validateStageRExpr (elabLamBody helper)
+                        `shouldBe` []
+
+                it "closes a first-class algebra member to exact evidence" $ do
+                    let functionTy = Pi Nothing (Id "String") (Id "String")
+                        lambda = mkLambda "firstClassTextual" []
+                          (Typed (Id "toAsciiUpper") functionTy) functionTy
+                    case toStageRLambda (currentEnvironment st) Map.empty
+                           ("firstClassTextual", lambda) of
+                      Just (_, stageR) -> case elabLamBody stageR of
+                        EAnn (EEvidenceMember witness _) _ -> do
+                          witnessMethod witness `shouldBe` "toAsciiUpper"
+                          witnessKey witness `shouldBe` "toAsciiUpper\0String"
+                          witnessTypeArgs witness `shouldBe` [Id "String"]
+                        other -> expectationFailure $
+                          "Expected exact first-class Textual evidence, got: "
+                            ++ show other
+                      Nothing -> expectationFailure "Expected closed Stage-R lambda"
+
+                it "materializes an algebra value without invoking methods" $ do
+                    let valueType = Id "Utf8"
+                        lambda = mkLambda "firstClassEmpty" []
+                          (Typed (Id "empty") valueType) valueType
+                    case toStageRLambda (currentEnvironment st) Map.empty
+                           ("firstClassEmpty", lambda) of
+                      Just (_, stageR) -> do
+                        case elabLamBody stageR of
+                          EAnn (EEvidenceMember witness _) _ ->
+                            witnessKey witness `shouldBe` "empty\0Utf8"
+                          other -> expectationFailure $
+                            "Expected exact Monoid value evidence, got: "
+                              ++ show other
+                        case elabCLMLambda (lowerElabLambda (currentEnvironment st)
+                               emptyLoweringProviders stageR) of
+                          CLMLam [] (CLMTYPED
+                            (CLMAPP (CLMID key) []) _) ->
+                              key `shouldBe` "empty\0Utf8"
+                          CLMLam [] (CLMAPP (CLMID key) []) ->
+                              key `shouldBe` "empty\0Utf8"
+                          lowered -> expectationFailure $
+                            "Expected materialized Monoid value, got: "
+                              ++ show lowered
+                      Nothing -> expectationFailure "Expected closed Stage-R value"
 
                 it "retains parameterized derived-instance specializations in an artifact plan" $ do
                     loaded <- evalStateT
@@ -2260,6 +2525,22 @@ main = do
                 it "rejects declarations in executable bodies" $ do
                     validateStageRExpr (EDeclaration (ModuleDecl ["Bad"]))
                         `shouldSatisfy` (not . null)
+
+                it "distinguishes symbolic call selectors from projections" $ do
+                    let selector = EProject ("render", -1)
+                          (EGlobal (ElabRef
+                            (mkSemanticId DeclarationIdentity Nothing
+                              SourceInteractive "item" 0)
+                            "item" (rootOrigin SourceInteractive)))
+                          UNDEFINED
+                        call = ECall
+                          (mkSemanticId CallSiteIdentity Nothing
+                            SourceInteractive "render" 0)
+                          (rootOrigin SourceInteractive)
+                          (MethodCall "render") selector []
+                          (mkTelescopeLayout []) (Id "String")
+                    validateStageRExpr selector `shouldSatisfy` (not . null)
+                    validateStageRExpr call `shouldBe` []
 
                 it "resolves a shadowed reference to the innermost binder identity" $ do
                     let inner = mkLambda "inner" [Var "x" (Id "Int") UNDEFINED]
@@ -3282,6 +3563,15 @@ main = do
                             witnessTypeArgs instanceWitness
                               `shouldBe` [App (Id "Maybe") [Id "Int"]]
                             witnessKey instanceWitness `shouldBe` "==\0Maybe(a)"
+                            case elabCLMLambda (lowerElabLambda env
+                                   emptyLoweringProviders specialized) of
+                              CLMLam [_] (CLMID key) ->
+                                key `shouldBe` "==\0Maybe(a)"
+                              CLMLam [_] (CLMTYPED (CLMID key) _) ->
+                                key `shouldBe` "==\0Maybe(a)"
+                              lowered -> expectationFailure $
+                                "Expected closed evidence function, got: "
+                                  ++ show lowered
                           other -> expectationFailure $
                             "Expected closed parameterized witness, got: " ++ show other
 
@@ -3588,6 +3878,43 @@ main = do
                     case result of
                         Right _ -> pure ()
                         Left errs -> expectationFailure $ "Class method check should pass: " ++ show errs
+
+                it "projects a class method with its closed latent effect row" $ do
+                    let cenv = currentEnvironment st
+                        method = mkLambda "read"
+                          [Var "self" (Id "Self") UNDEFINED]
+                          UNDEFINED
+                          (EffType (RecordType [("read", Id "TestRead")] False)
+                            (Id "Int"))
+                        classMeta = ClassMeta
+                          { cmOwnFields = []
+                          , cmAllFields = []
+                          , cmParent = Nothing
+                          , cmMethods = Map.singleton "read" method
+                          , cmStaticMethods = Map.empty
+                          , cmFieldIndices = Map.empty
+                          , cmModifier = ClassNormal
+                          , cmChildren = []
+                          , cmImplements = []
+                          , cmSuperArgs = []
+                          , cmExtern = Nothing
+                          , cmTag = 0
+                          , cmSourceFile = ""
+                          }
+                        cenv' = cenv
+                          { classDecls = Map.insert "TestReader" classMeta
+                              (classDecls cenv) }
+                        tcEnv' = emptyTCEnv
+                          { envCompiler = Just cenv'
+                          , varTypes = Map.singleton "reader" (Id "TestReader")
+                          }
+                        expected = EffType
+                          (RowExtend "read" (Id "TestRead") RowEmpty) (Id "Int")
+                    case runTC
+                           (infer (RecFieldAccess ("read", -1) (Id "reader")))
+                           tcEnv' (initTCState TCStrict) of
+                      Right (methodType, _) -> methodType `shouldBe` expected
+                      Left errs -> expectationFailure $ show errs
 
                 it "uses the checked class method body for algebra evidence" $ do
                     finalSt <- evalStateT
@@ -4245,6 +4572,80 @@ main = do
                     case elaborated of
                         Typed (RecFieldAccess ("middle", 1) _) (Id "String") -> pure ()
                         other -> expectationFailure $ "Expected resolved slot 1, got: " ++ show other
+
+                it "resolves named slots on generic nominal products" $ do
+                    let compiler = currentEnvironment st
+                        pairTy = App (Id "Pair") [Id "a", Id "b"]
+                        projection = RecFieldAccess ("snd", -1) (Id "pair")
+                        checker = emptyTCEnv
+                          { envCompiler = Just compiler
+                          , varTypes = Map.singleton "pair" pairTy
+                          }
+                        Right ((elaborated, ty), _) = runTC
+                          (inferElab projection)
+                          checker st0
+                    ty `shouldBe` Id "b"
+                    case elaborated of
+                      Typed (RecFieldAccess ("snd", 1) _) (Id "b") -> pure ()
+                      other -> expectationFailure $
+                        "Expected generic Pair slot 1, got: " ++ show other
+                    case elaborateExpr compiler (Map.singleton "pair" pairTy)
+                           Nothing projection of
+                      Typed (RecFieldAccess ("snd", 1) _) (Id "b") -> pure ()
+                      other -> expectationFailure $
+                        "Expected TypeElaborate Pair slot 1, got: " ++ show other
+
+                it "retains the complete Pi type when elaborating anonymous lambdas" $ do
+                    let compiler = currentEnvironment st
+                        inputType = App (Id "Pair") [Id "a", Id "b"]
+                        outputType = App (Id "Pair") [Id "b", Id "a"]
+                        functionType = Pi (Just "input") inputType outputType
+                        lambda = mkLambda "" [Var "pair" UNDEFINED UNDEFINED]
+                          (App (Id "Pair")
+                            [ RecFieldAccess ("snd", -1) (Id "pair")
+                            , RecFieldAccess ("fst", -1) (Id "pair")
+                            ]) UNDEFINED
+                    case elaborateExpr compiler Map.empty (Just functionType)
+                           (Function lambda) of
+                      Typed (Function elaborated) annotation -> do
+                        annotation `shouldBe` functionType
+                        Prelude.map typ (params elaborated) `shouldBe` [inputType]
+                        lamType elaborated `shouldBe` outputType
+                        case body elaborated of
+                          Typed (App (Id "Pair")
+                            [ Typed (RecFieldAccess ("snd", 1) _) (Id "b")
+                            , Typed (RecFieldAccess ("fst", 0) _) (Id "a")
+                            ]) result -> result `shouldBe` outputType
+                          other -> expectationFailure $
+                            "Expected closed lambda body, got: " ++ show other
+                      other -> expectationFailure $
+                        "Expected Pi-annotated lambda, got: " ++ show other
+
+                it "resolves nested named fields through parameterized constructors" $ do
+                    let compiler = currentEnvironment st
+                        resultTy = App (Id "Either") [Id "Utf8Error", Id "Utf8"]
+                        checker = emptyTCEnv
+                          { envCompiler = Just compiler
+                          , varTypes = Map.singleton "result" resultTy
+                          }
+                        projection = RecFieldAccess ("kind", -1)
+                          (RecFieldAccess ("", 0) (Id "result"))
+                        branch = ExpandedCase
+                          [ExprConsTagCheck (ConsTag "Left" 0) (Id "result")]
+                          projection
+                          SourceInteractive
+                        Right ((elaborated, ty), _) = runTC
+                          (inferElab branch) checker st0
+                    ty `shouldBe` Id "Utf8ErrorKind"
+                    case elaborated of
+                      Typed
+                        (ExpandedCase _
+                          (Typed (RecFieldAccess ("kind", 1)
+                            (Typed (RecFieldAccess ("", 0) _) (Id "Utf8Error")))
+                            (Id "Utf8ErrorKind")) _)
+                        (Id "Utf8ErrorKind") -> pure ()
+                      other -> expectationFailure $
+                        "Expected fully resolved nested projections, got: " ++ show other
 
             describe "Array literal inference" $ do
                 it "empty array has polymorphic element type" $ do
@@ -4949,6 +5350,39 @@ main = do
                         let eq = f [CLMLIT (LInt 1), CLMLIT (LInt 1)]
                         eq `shouldBe` Just (CLMCON (ConsTag "Equal" 1) [])
                     Nothing -> expectationFailure "Int compare not found"
+
+            it "folds String values with the normative Unicode contract" $ do
+                case ( lookupIntrinsic "utf8ByteLength" "String"
+                     , lookupIntrinsic "charAt" "String"
+                     , lookupIntrinsic "slice" "String"
+                     , lookupIntrinsic "show" "String"
+                     , lookupIntrinsic "hash" "String"
+                     ) of
+                  (Just byteLength, Just charAtValue, Just sliceValue,
+                   Just showValue, Just hashValue) -> do
+                    let text = CLMLIT (LString "Aλ😀\0")
+                    byteLength [text] `shouldBe` Just (CLMLIT (LInt 8))
+                    charAtValue [text, CLMLIT (LInt 2)] `shouldBe`
+                      Just (CLMCON (ConsTag "Just" 1) [CLMLIT (LChar '😀')])
+                    sliceValue [text, CLMLIT (LInt 1), CLMLIT (LInt 3)]
+                      `shouldBe` Just (CLMCON (ConsTag "Just" 1)
+                        [CLMLIT (LString "λ😀")])
+                    showValue [text] `shouldBe` Just (CLMLIT
+                      (LString "\"A\\u{3BB}\\u{1F600}\\0\""))
+                    hashValue [CLMLIT (LString "hello")] `shouldBe`
+                      Just (CLMLIT (LInt (negate 6615550055289275125)))
+                  _ -> expectationFailure "normative String intrinsics are incomplete"
+
+            it "does not retain the removed Enum(Char) intrinsics" $ do
+                case lookupIntrinsic "succ" "Char" of
+                  Nothing -> pure ()
+                  Just _ -> expectationFailure "Char successor intrinsic remained registered"
+                case lookupIntrinsic "pred" "Char" of
+                  Nothing -> pure ()
+                  Just _ -> expectationFailure "Char predecessor intrinsic remained registered"
+                case lookupIntrinsic "toEnum" "Char" of
+                  Nothing -> pure ()
+                  Just _ -> expectationFailure "Char Enum conversion intrinsic remained registered"
 
         -- ============================================================
         -- Phase 3: Algebra instances for new types

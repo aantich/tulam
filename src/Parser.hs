@@ -1103,22 +1103,7 @@ stringVal :: Parser Literal
 stringVal = LString <$> stringLit
 
 charVal :: Parser Literal
-charVal = do
-    _ <- char '\''
-    c <- noneOf "'\\"
-         <|> (char '\\' >> escapeChar)
-    _ <- char '\''
-    whitespace
-    return (LChar c)
-  where
-    escapeChar = choice
-        [ char 'n' >> return '\n'
-        , char 't' >> return '\t'
-        , char 'r' >> return '\r'
-        , char '\\' >> return '\\'
-        , char '\'' >> return '\''
-        , char '0' >> return '\0'
-        ]
+charVal = LChar <$> charLit
 
 
 pContainers :: Parser Expr
@@ -1314,12 +1299,18 @@ pAnonLambda = do
 -- Desugars to a lambda application: (fn(__m) = PatternMatches [CaseOf ...]) (scrutinee)
 pMatchExpr :: Parser Expr
 pMatchExpr = do
+    pos <- getPosition
     reserved "match"
     scrutinee <- pExpr
     cases <- many1 (reservedOp "|" >> pMatchCase)
-    -- Desugar: match expr | pat -> body  =>  (\__m -> PatternMatches [...]) (expr)
-    -- Each case: | pat -> body  =>  CaseOf [Var "__m" UNDEFINED pat] body
-    let matchVar = Var "__m" UNDEFINED UNDEFINED
+    -- Inline matches are ordinary immediate lambdas internally. Their binder
+    -- must be fresh across nesting: a shared "__m" allowed expansion of an
+    -- inner match to capture an outer constructor payload. The #$ prefix is
+    -- not a source identifier, while source coordinates keep diagnostics and
+    -- serialized module artifacts deterministic.
+    let matchName = "#$match_" ++ show (sourceLine pos)
+          ++ "_" ++ show (sourceColumn pos)
+    let matchVar = Var matchName UNDEFINED UNDEFINED
     let casesExprs = map (\(pat, bdy, si) -> CaseOf [matchVar {val = pat}] bdy si) cases
     let matchLam = mkLambda "" [matchVar] (PatternMatches casesExprs) UNDEFINED
     return $ App (Function matchLam) [scrutinee]

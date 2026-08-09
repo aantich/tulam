@@ -163,6 +163,12 @@ Snapshot refreshed on 2026-08-09 from the current worktree.
   scalar-replaces immediate aggregates across strictly proved branch joins.
   Borrowed aliases, managed fields, escaping values, loops, and unsupported CFG
   shapes remain on the verified conservative ownership path.
+- Portable text is now defined once by scalar-indexed `Textual` semantics.
+  `Char` is a checked Unicode scalar, `String` is the target-independent
+  semantic text type, and opaque `Utf8` is the validated portable byte
+  implementation. Native uses one length-aware UTF-8 allocation with cached
+  scalar length and stable hash; `repr String as Utf8` erases to identity only
+  because the frozen native provider proves that representation fact.
 
 ### 2.2 Known semantic gaps
 
@@ -232,14 +238,14 @@ diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 172 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 186 rows | primary acceptance inventory: 116 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
+| `tests/run_conformance.sh` | 183 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 197 rows | primary acceptance inventory: 120 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 777/777 passing | includes source-level negative rejection, semantic descriptors/reflection/derivation, closed Stage-R, structured evidence witnesses, law/repr validation, SCC-selective recursive effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, NativeCore ownership/reuse, owned and borrowed pointer-join analysis, local and joined immediate aggregate scalar replacement, physical owned-field and mutable-edge transfer, LIR ownership verification, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
+| `stack test` | 803/803 passing | includes source-level negative rejection, Unicode/String compile-time parity, semantic descriptors/reflection/derivation, closed Stage-R, result-directed specialization, structured evidence witnesses, law/repr validation, class-method effect projection, SCC-selective recursive effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, NativeCore ownership/reuse, owned and borrowed pointer-join analysis, local and joined immediate aggregate scalar replacement, physical owned-field and mutable-edge transfer, LIR ownership verification, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
 | `tests/run_repl.sh` | 6/6 scenarios passing | persistent/project sessions, rollback, n-ary data, classes/evidence/repr/effects, complete registered native trace, optimization equivalence, AOT startup fallback, worker crash recovery, and SIGINT recovery |
 | `tests/run_release_bundle.sh` | passing | stages and relocates the compiler/toolchain, audits dependencies, and proves clean-environment ORC plus AOT execution without host LLVM tools or an SDK |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | all 50 focused Phase 0-7F Tulam programs pass; 266/266 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | all 54 focused Phase 0-7 Tulam programs pass; 342/342 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
 | `tests/run_memory.sh` | 17/17 passing in normal and ASan/UBSan builds | compact descriptors, exact reuse, bounded release, cycle collection, barriers, publication, acyclic specialization, owned-edge transfer/rebinding, profiles, indexes, and counters pass the native runtime gate |
@@ -1305,10 +1311,12 @@ only as compiler-provider registration metadata beneath that planner.
 
 The initial stabilization order is:
 
-1. separate native-provider loading from the `Base` re-export graph and remove
-   provider-only and declaration-only future modules from the stable facade;
-2. redesign portable `String` semantics, its portable UTF-8 implementation,
-   target representations, native interop boundaries, and executable tests;
+1. **Complete:** separate native-provider loading from the `Base` re-export
+   graph and remove provider-only and declaration-only future modules from the
+   stable facade;
+2. **Complete:** redesign portable `String` semantics, its portable UTF-8
+   implementation, target representations, native interop boundaries, and
+   executable tests;
 3. close or remove incomplete stable effects, especially console input, file
    I/O, exception, and state handlers;
 4. reconcile numeric laws, primitive edge semantics, literal construction, and
@@ -1316,6 +1324,28 @@ The initial stabilization order is:
 5. complete the selected stable collection instance matrix and native behavior;
 6. generate deterministic standard-library documentation from checked module
    information and enforce the facade/provider matrix in CI.
+
+### String and UTF-8 stabilization (complete for native scope)
+
+1. `LanguageReference.md` owns Unicode scalar literals, exact `Char` and
+   `String` semantics, the complete `Textual` API, stable hashing/showing, and
+   checked UTF-8 validation behavior.
+2. `lib/String.tl` owns the portable contracts and defaults; `lib/Utf8.tl` owns
+   the opaque validated portable implementation; `lib/Str.tl` is compatibility
+   re-export only and introduces no second string type.
+3. Native freezes declarative `String`/`Utf8` representation and operation
+   associations from `lib/Backend/LLVM/Native.tl`. Runtime strings carry byte
+   length, scalar length, FNV-1a hash, and embedded-NUL-safe payload bytes.
+4. Equality, scalar lexicographic ordering, slicing, indexing, replacement,
+   splitting, joining, ASCII transforms, canonical `Show`, and UTF-8 codecs
+   have matching compile-time and native implementations.
+5. Four independent positive Tulam programs execute 92 LLVM assertions, and
+   four negative programs pin surrogate and out-of-range escape rejection.
+   Normal and sanitized memory gates, all four memory profiles, native
+   correctness, AWFY, and native microbenchmarks remain green.
+6. Future providers may represent semantic `String` with a host string class
+   while compiling portable `Utf8` alongside it. Both implement `Textual`; a
+   provider must adapt host code-unit indexing to Tulam scalar semantics.
 
 ### Performance
 
@@ -1328,9 +1358,10 @@ The initial stabilization order is:
 
 Phases 0 through 7F are complete for the current LLVM native reference scope.
 The approved optimization tranche is complete. The immediate work is the
-standard-library stabilization sequence above, beginning with the `Base`
-facade/provider split and the approved portable-string design direction. Later
-compiler phases remain paused while this release surface is made truthful.
+standard-library stabilization sequence above. The `Base` facade/provider split
+and portable String/UTF-8 redesign are complete; incomplete stable effects are
+next. Later compiler phases remain paused while this release surface is made
+truthful.
 
 After that stabilization:
 

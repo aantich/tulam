@@ -109,7 +109,8 @@ data LOperand
   | LLitFloat Double LType     -- ^ Float constant
   | LLitBool Bool              -- ^ Boolean constant (i1)
   | LLitNull                   -- ^ Null pointer
-  | LLitString Name String     -- ^ Reference to a global string constant (@name)
+  | LLitString Name String     -- ^ Managed semantic String global (@name)
+  | LLitCString Name String    -- ^ Raw C string global for runtime metadata
   | LFuncRef Name              -- ^ Global function reference (@name), type = ptr
   deriving (Show, Eq)
 
@@ -121,6 +122,7 @@ operandType (LLitFloat _ ty)  = ty
 operandType (LLitBool _)      = LTBool
 operandType LLitNull          = LTPtr
 operandType (LLitString _ _)  = LTPtr
+operandType (LLitCString _ _) = LTPtr
 operandType (LFuncRef _)      = LTPtr
 
 -- ============================================================================
@@ -339,13 +341,15 @@ data LFunction = LFunction
 
 -- | A global constant.
 data LGlobal
-  = LGlobalString Name String          -- ^ @name = private constant [N x i8] c"...\00"
+  = LGlobalString Name String          -- ^ Immortal managed semantic String
+  | LGlobalCString Name String         -- ^ Raw C string for metadata/runtime errors
   | LGlobalInt Name Integer LType      -- ^ @name = global iN value
   deriving (Show, Eq)
 
 -- | Get the name of a global.
 globalName :: LGlobal -> Name
 globalName (LGlobalString n _)   = n
+globalName (LGlobalCString n _)  = n
 globalName (LGlobalInt n _ _)    = n
 
 -- | A complete LIR module.

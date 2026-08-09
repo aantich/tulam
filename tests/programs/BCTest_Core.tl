@@ -219,7 +219,7 @@ function test_show_bool_f() : String = show(False);
 function test_show_char() : String = show('A');
 
 /// ============================================================================
-/// Section 12: String Operations (StringOps: concat, length; Eq/Ord on String)
+/// Section 12: Scalar-indexed Textual operations and Eq/Ord on String
 /// ============================================================================
 
 function test_str_len() : Int = length("hello");
@@ -231,13 +231,13 @@ function test_str_concat_empty() : String = concat("", "hello");
 function test_str_lt() : Bool = "abc" < "abd";
 
 /// ============================================================================
-/// Section 13: Char Operations (Eq, Ord, Show, Enum on Char)
+/// Section 13: Char Operations (Eq, Ord, Show, checked scalar conversion)
 /// ============================================================================
 
 function test_char_eq() : Bool = 'A' == 'A';
 function test_char_neq() : Bool = 'A' != 'B';
-function test_from_enum_char() : Int = fromEnum('A');
-function test_to_enum_char() : Char = toEnum(65);
+function test_from_enum_char() : Int = codePoint('A');
+function test_to_enum_char() : Char = fromMaybe('?', charFromCodePoint(65));
 
 /// ============================================================================
 /// Section 14: Bitwise Operations (Bits algebra on Int)
@@ -261,13 +261,13 @@ function test_signum_zero() : Int = signum(0);
 function test_fabs() : Float64 = abs(negate(3.14));
 
 /// ============================================================================
-/// Section 16: Bounded & Enum (on Int and Char)
+/// Section 16: Enum(Int) and checked Char stepping
 /// ============================================================================
 
 function test_succ_int() : Int = succ(41);
 function test_pred_int() : Int = pred(43);
-function test_succ_char() : Char = succ('A');
-function test_pred_char() : Char = pred('C');
+function test_succ_char() : Char = fromMaybe('?', nextChar('A'));
+function test_pred_char() : Char = fromMaybe('?', previousChar('C'));
 
 /// ============================================================================
 /// Section 17: Named Fields / Product Types (implicit constructors)
@@ -488,8 +488,8 @@ function run_all() : Eff { console:Console } Unit = action {
     putStrLn("-- Section 13: Chars --");
     assert_bool("char ==", test_char_eq(), True);
     assert_bool("char !=", test_char_neq(), True);
-    assert_int("fromEnum A", test_from_enum_char(), 65);
-    assert_char("toEnum 65", test_to_enum_char(), 'A');
+    assert_int("codePoint A", test_from_enum_char(), 65);
+    assert_char("charFromCodePoint 65", test_to_enum_char(), 'A');
 
     putStrLn("-- Section 14: Bitwise --");
     assert_int("12 .&. 10", test_band(), 8);
@@ -506,11 +506,11 @@ function run_all() : Eff { console:Console } Unit = action {
     assert_int("signum(0)", test_signum_zero(), 0);
     assert_float("abs(-3.14)", test_fabs(), 3.14);
 
-    putStrLn("-- Section 16: Enum --");
+    putStrLn("-- Section 16: Enum(Int) and checked Char stepping --");
     assert_int("succ(41)", test_succ_int(), 42);
     assert_int("pred(43)", test_pred_int(), 42);
-    assert_char("succ A", test_succ_char(), 'B');
-    assert_char("pred C", test_pred_char(), 'B');
+    assert_char("nextChar A", test_succ_char(), 'B');
+    assert_char("previousChar C", test_pred_char(), 'B');
 
     putStrLn("-- Section 17: Named Fields --");
     assert_int("point sum", test_point_sum(), 42);

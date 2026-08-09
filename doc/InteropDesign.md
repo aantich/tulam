@@ -351,9 +351,26 @@ class/primitive ABI mapping is insufficient:
 
 ```tulam
 target dotnet {
-    repr Str as SystemString where { ... };
+    repr String as SystemString where {
+        function toRepr(value:String) : SystemString = intrinsic;
+        function fromRepr(value:SystemString) : String = intrinsic
+    };
+    instance Textual(String) = intrinsic;
 };
 ```
+
+This mapping does not remove the portable `Utf8` type. A .NET artifact may use
+canonical `String` values represented by `System.String` and portable `Utf8`
+values represented by validated bytes in the same program. Both implement the
+same scalar-indexed `Textual` algebra. Provider associations map the former to
+checked host methods; ordinary Tulam compilation supplies the latter. Native
+instead represents canonical `String` as validated UTF-8, making the portable
+`repr String as Utf8` edge physically identity-compatible.
+
+`repr` and algebra evidence have deliberately separate jobs: `repr` establishes
+semantic/storage identity and conversions, while an algebra establishes the
+operations and laws available to generic code. Neither introduces a second FFI
+surface language.
 
 Mutable foreign containers are not valid pure representations of immutable
 tulam values unless the mapping establishes snapshot/fresh-copy semantics and

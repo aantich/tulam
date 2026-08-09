@@ -703,7 +703,6 @@ defaultFlags = CurrentFlags
     , verbosity = Normal
     , showErrors = True
     , showWarnings = True
-    , newStrings = False
     , optSettings = defaultOptFlags
     , safePositivity = PolicyError     -- T1.2: structural safety errors halt by default
     , safeTermination = PolicyWarn     -- T1.2: termination checker is a Nat-descent heuristic, not strong enough to be fatal yet
@@ -774,7 +773,6 @@ data CurrentFlags = CurrentFlags {
   , verbosity :: Verbosity -- compiler output verbosity level
   , showErrors   :: Bool -- independently toggle error display
   , showWarnings :: Bool -- independently toggle warning display
-  , newStrings :: Bool -- true if string literals desugar to fromStringLiteral
   , optSettings :: OptFlags -- optimization pass settings
   , safePositivity    :: SafetyPolicy -- severity of positivity failures (replaces old checkPositivity Bool)
   , safeTermination   :: SafetyPolicy -- severity of termination failures

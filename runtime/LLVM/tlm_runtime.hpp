@@ -68,6 +68,7 @@ void tlm_print_string(const char* s);
 void tlm_print_newline();
 void tlm_print_char(int32_t codepoint);
 void tlm_print_bool(int32_t val);
+const char* tlm_string_from_utf8(const char* source, int64_t length);
 
 // ---- Error handling ----
 [[noreturn]] void tlm_error(const char* msg);

@@ -180,7 +180,11 @@
         "phase7d-ownership-transfers",
         "phase7d-aggregate-ownership",
         "phase7e-static-handlers",
-        "phase7e-handler-exits"
+        "phase7e-handler-exits",
+        "phase7-unicode-strings",
+        "phase7-utf8-interop",
+        "unicode-string-composition",
+        "utf8-textual-composition"
       ],
       "negativeCases": [
         "reject-abstract-construction",
@@ -192,7 +196,11 @@
         "reject-implicit-class-derive",
         "reject-open-class-structural-derive",
         "reject-derivation-recipe",
-        "reject-derivation-missing-evidence"
+        "reject-derivation-missing-evidence",
+        "reject-surrogate-char-escape",
+        "reject-out-of-range-string-escape",
+        "reject-surrogate-string-escape",
+        "reject-out-of-range-char-escape"
       ],
       "coverageAreas": [
         {"id": "literal-vector-parity", "cases": ["lexical-all-literals", "phase7-literals-closures"]},
@@ -210,7 +218,9 @@
         {"id": "static-handler-specialization", "cases": ["phase7e-static-handlers", "phase7e-handler-exits", "phase7-recursive-handlers"]},
         {"id": "ownership-mutation-and-cycles", "cases": ["phase7c-mutable-ownership", "phase7-immutable-arrays", "phase7d-ownership-transfers"]},
         {"id": "ownership-bounded-reclamation", "cases": ["phase7c-allocation-soak", "phase7c-reconstruction-reuse", "phase7d-ownership-transfers"]},
-        {"id": "ownership-classes-and-strings", "cases": ["phase7c-class-string-ownership", "phase7-class-dispatch", "phase7c-closure-effects"]}
+        {"id": "ownership-classes-and-strings", "cases": ["phase7c-class-string-ownership", "phase7-class-dispatch", "phase7c-closure-effects"]},
+        {"id": "unicode-string-semantics", "cases": ["phase7-unicode-strings", "unicode-string-composition", "reject-surrogate-char-escape", "reject-out-of-range-string-escape", "reject-surrogate-string-escape", "reject-out-of-range-char-escape"]},
+        {"id": "validated-portable-utf8", "cases": ["phase7-utf8-interop", "utf8-textual-composition"]}
       ],
       "deferredInteractions": [
         {"id": "closures-laziness-concurrency", "ownerPhases": [8, 13], "status": "deferred-to-owning-phases", "cases": ["explicit-laziness", "concurrency-lazy-sharing"], "reason": "Suspended and cross-thread closure ownership depends on the approved laziness and concurrency contracts."}
@@ -253,6 +263,7 @@
     {"id": "lexical.keywords", "family": "lexical", "title": "Reserved and contextual words", "reference": "3.3"},
     {"id": "lexical.separators", "family": "lexical", "title": "Semicolon and comma rule", "reference": "3.4"},
     {"id": "lexical.literals", "family": "lexical", "title": "All literal families", "reference": "3.5"},
+    {"id": "lexical.unicode-literals", "family": "lexical", "title": "Unicode scalar literals and closed escapes", "reference": "3.5"},
 
     {"id": "types.universes", "family": "types", "title": "Universe hierarchy", "reference": "4.1"},
     {"id": "types.application", "family": "types", "title": "Type application", "reference": "4.2"},
@@ -323,6 +334,9 @@
     {"id": "primitives.cast", "family": "primitives", "title": "Explicit repr cast", "reference": "11.4"},
     {"id": "primitives.fp-contract", "family": "primitives", "title": "Floating multiply-add contraction policy", "reference": "11.5"},
     {"id": "primitives.float-division", "family": "primitives", "title": "Direct primitive floating division", "reference": "11.6"},
+    {"id": "primitives.char-scalar", "family": "primitives", "title": "Checked Unicode scalar Char operations", "reference": "11.10"},
+    {"id": "primitives.string-textual", "family": "primitives", "title": "Scalar-indexed Textual String semantics", "reference": "11.10"},
+    {"id": "primitives.utf8", "family": "primitives", "title": "Validated portable UTF-8 and String repr", "reference": "11.10"},
 
     {"id": "classes.declaration", "family": "classes", "title": "Class declaration and Self", "reference": "12.1"},
     {"id": "classes.objects", "family": "classes", "title": "Construction, fields, and calls", "reference": "12.2"},
@@ -2275,6 +2289,84 @@
       "targets": ["frontend"],
       "diagnosticPattern": "TLC-TYPE-0001.*Subtype mismatch.*n60_identity.*Succ",
       "features": ["types.pi", "types.application", "data.dependent-fields", "functions.named", "functions.application", "static.bidirectional", "static.conversion", "static.strict"]
+    },
+    {
+      "id": "phase7-unicode-strings",
+      "focusedPhase": 7,
+      "file": "tests/programs/P85_Phase7_UnicodeStrings.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 29},
+      "features": ["lexical.literals", "lexical.unicode-literals", "functions.application", "control.match", "evidence.algebra-trait", "evidence.instances", "primitives.char-scalar", "primitives.string-textual", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7-utf8-interop",
+      "focusedPhase": 7,
+      "file": "tests/programs/P86_Phase7_Utf8Interop.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 43},
+      "features": ["lexical.unicode-literals", "data.sum-fields", "functions.lambda", "functions.application", "evidence.algebra-trait", "evidence.instances", "primitives.repr", "primitives.cast", "primitives.string-textual", "primitives.utf8", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "unicode-string-composition",
+      "file": "tests/conformance/programs/C40_UnicodeStringComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 10},
+      "features": ["lexical.literals", "lexical.unicode-literals", "functions.lambda", "functions.application", "control.match", "evidence.algebra-trait", "evidence.instances", "primitives.char-scalar", "primitives.string-textual", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "utf8-textual-composition",
+      "file": "tests/conformance/programs/C41_Utf8TextualComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 10},
+      "features": ["lexical.unicode-literals", "data.sum-fields", "functions.implicit", "functions.requires", "functions.application", "control.match", "evidence.algebra-trait", "evidence.instances", "primitives.repr", "primitives.cast", "primitives.string-textual", "primitives.utf8", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "reject-surrogate-char-escape",
+      "file": "tests/conformance/negative/N61_SurrogateCharEscape.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-PARSE-0001.*Unicode scalar",
+      "features": ["lexical.literals", "lexical.unicode-literals", "primitives.char-scalar", "static.strict"]
+    },
+    {
+      "id": "reject-out-of-range-string-escape",
+      "file": "tests/conformance/negative/N62_OutOfRangeStringEscape.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-PARSE-0001.*Unicode scalar",
+      "features": ["lexical.literals", "lexical.unicode-literals", "primitives.string-textual", "static.strict"]
+    },
+    {
+      "id": "reject-surrogate-string-escape",
+      "file": "tests/conformance/negative/N63_SurrogateStringEscape.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-PARSE-0001.*Unicode scalar",
+      "features": ["lexical.literals", "lexical.unicode-literals", "primitives.string-textual", "static.strict"]
+    },
+    {
+      "id": "reject-out-of-range-char-escape",
+      "file": "tests/conformance/negative/N64_OutOfRangeCharEscape.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-PARSE-0001.*Unicode scalar",
+      "features": ["lexical.literals", "lexical.unicode-literals", "primitives.char-scalar", "static.strict"]
     }
   ]
 }

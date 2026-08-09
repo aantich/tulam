@@ -13,9 +13,12 @@ import Data.HashMap.Strict as Map
 import Data.Bits (Bits, (.&.), (.|.), xor, complement, shiftL, shiftR)
 import Data.Int (Int8, Int16, Int32, Int64)
 import Data.Word (Word8, Word16, Word32, Word64)
-import Data.Char (ord, chr, toUpper, toLower, isSpace)
+import Data.Char (ord)
 import Data.List (isPrefixOf, isSuffixOf)
-import Text.Read (readMaybe)
+import Numeric (showHex)
+import qualified Data.ByteString as BS
+import qualified Data.Text as Text
+import qualified Data.Text.Encoding as TextEncoding
 
 -- An intrinsic function takes evaluated CLM args and maybe returns a result
 type IntrinsicFn = [CLMExpr] -> Maybe CLMExpr
@@ -364,9 +367,11 @@ intToByte _ = Nothing
 
 stringEntries :: [(IntrinsicKey, IntrinsicFn)]
 stringEntries =
-    [ (mkKey "concat" "String",  strBinOp (++))
-    , (mkKey "++" "String",      strBinOp (++))
+    [ (mkKey "emptyText" "String", mkConst (LString ""))
+    , (mkKey "textEquals" "String", strCmpOp (==))
+    , (mkKey "concat" "String",  strBinOp (++))
     , (mkKey "length" "String",  strLength)
+    , (mkKey "utf8ByteLength" "String", strUtf8ByteLength)
     , (mkKey "==" "String",      strCmpOp (==))
     , (mkKey "!=" "String",      strCmpOp (/=))
     , (mkKey "<" "String",       strCmpOp (<))
@@ -384,6 +389,9 @@ stringEntries =
     strCompare _ = Nothing
     strLength [CLMLIT (LString s)] = Just $ CLMLIT (LInt (length s))
     strLength _ = Nothing
+    strUtf8ByteLength [CLMLIT (LString s)] = Just $ CLMLIT
+        (LInt (BS.length (TextEncoding.encodeUtf8 (Text.pack s))))
+    strUtf8ByteLength _ = Nothing
 
 -- ============================================================================
 -- Array intrinsic operations
@@ -440,7 +448,9 @@ injectChar = LChar
 
 charEntries :: [(IntrinsicKey, IntrinsicFn)]
 charEntries =
-    [ (mkKey "==" "Char",      mkCmpOp extractChar (==))
+    [ (mkKey "codePoint" "Char", charCodePoint)
+    , (mkKey "charFromScalarUnchecked" "Int", charFromScalarUnchecked)
+    , (mkKey "==" "Char",      mkCmpOp extractChar (==))
     , (mkKey "!=" "Char",      mkCmpOp extractChar (/=))
     , (mkKey "<" "Char",       mkCmpOp extractChar (<))
     , (mkKey ">" "Char",       mkCmpOp extractChar (>))
@@ -448,6 +458,15 @@ charEntries =
     , (mkKey ">=" "Char",      mkCmpOp extractChar (>=))
     , (mkKey "compare" "Char", mkCompare extractChar compare)
     ]
+  where
+    charCodePoint [CLMLIT (LChar character)] =
+        Just $ CLMLIT (LInt (ord character))
+    charCodePoint _ = Nothing
+    charFromScalarUnchecked [CLMLIT (LInt codePoint)]
+      | codePoint >= 0 && codePoint <= 0x10ffff
+      , codePoint < 0xd800 || codePoint > 0xdfff =
+          Just $ CLMLIT (LChar (toEnum codePoint))
+    charFromScalarUnchecked _ = Nothing
 
 -- ============================================================================
 -- Show intrinsics
@@ -476,10 +495,36 @@ showEntries =
         x <- ext =<< litOf a
         Just $ CLMLIT (LString (f x))
     showLit _ _ _ = Nothing
-    showString [CLMLIT (LString s)] = Just $ CLMLIT (LString (show s))
+    showString [CLMLIT (LString s)] =
+        Just $ CLMLIT (LString (canonicalStringLiteral s))
     showString _ = Nothing
-    showChar' [CLMLIT (LChar c)] = Just $ CLMLIT (LString (show c))
+    showChar' [CLMLIT (LChar c)] =
+        Just $ CLMLIT (LString (canonicalCharLiteral c))
     showChar' _ = Nothing
+
+canonicalStringLiteral :: String -> String
+canonicalStringLiteral text = '"' : concatMap (escapeScalar '"') text ++ "\""
+
+canonicalCharLiteral :: Char -> String
+canonicalCharLiteral character = '\'' : escapeScalar '\'' character ++ "'"
+
+escapeScalar :: Char -> Char -> String
+escapeScalar delimiter character = case character of
+    '\0' -> "\\0"
+    '\n' -> "\\n"
+    '\r' -> "\\r"
+    '\t' -> "\\t"
+    '\\' -> "\\\\"
+    _ | character == delimiter -> ['\\', delimiter]
+      | codePoint >= 32 && codePoint <= 126 -> [character]
+      | otherwise -> "\\u{" ++ uppercaseHex codePoint ++ "}"
+  where
+    codePoint = ord character
+    uppercaseHex = Prelude.map asciiHexUpper . (`showHex` "")
+    asciiHexUpper digit
+      | digit >= 'a' && digit <= 'f' =
+          toEnum (ord digit - ord 'a' + ord 'A')
+      | otherwise = digit
 
 -- ============================================================================
 -- Bounded intrinsics
@@ -519,20 +564,7 @@ enumEntries =
     , (mkKey "pred" "Int",      mkUnaryOp extractInt injectInt (subtract 1))
     , (mkKey "fromEnum" "Int",  \[a] -> Just a)   -- identity
     , (mkKey "toEnum" "Int",    \[a] -> Just a)   -- identity
-    , (mkKey "succ" "Char",     charSucc)
-    , (mkKey "pred" "Char",     charPred)
-    , (mkKey "fromEnum" "Char", charFromEnum)
-    , (mkKey "toEnum" "Char",   charToEnum)
     ]
-  where
-    charSucc [CLMLIT (LChar c)] = Just $ CLMLIT (LChar (succ c))
-    charSucc _ = Nothing
-    charPred [CLMLIT (LChar c)] = Just $ CLMLIT (LChar (pred c))
-    charPred _ = Nothing
-    charFromEnum [CLMLIT (LChar c)] = Just $ CLMLIT (LInt (ord c))
-    charFromEnum _ = Nothing
-    charToEnum [CLMLIT (LInt n)] = Just $ CLMLIT (LChar (chr n))
-    charToEnum _ = Nothing
 
 -- ============================================================================
 -- Hashable intrinsics
@@ -545,12 +577,16 @@ hashEntries =
     , (mkKey "hash" "Char",   hashChar)
     ]
   where
-    hashString [CLMLIT (LString s)] = Just $ CLMLIT (LInt (fnv1a s))
+    hashString [CLMLIT (LString s)] = Just $ CLMLIT (LInt (fnv1a64 s))
     hashString _ = Nothing
     hashChar [CLMLIT (LChar c)] = Just $ CLMLIT (LInt (ord c))
     hashChar _ = Nothing
-    fnv1a :: String -> Int
-    fnv1a = Prelude.foldl (\h c -> (h `xor` ord c) * 16777619) 2166136261
+    fnv1a64 :: String -> Int
+    fnv1a64 = fromIntegral . BS.foldl' fnvStep 14695981039346656037
+        . TextEncoding.encodeUtf8 . Text.pack
+    fnvStep :: Word64 -> Word8 -> Word64
+    fnvStep value byte =
+        (value `xor` fromIntegral byte) * 1099511628211
 
 -- ============================================================================
 -- Extended string operations
@@ -558,44 +594,69 @@ hashEntries =
 
 stringExtEntries :: [(IntrinsicKey, IntrinsicFn)]
 stringExtEntries =
-    [ (mkKey "charAt" "String",    strCharAt)
-    , (mkKey "substring" "String", strSubstring)
-    , (mkKey "indexOf" "String",   strIndexOf)
-    , (mkKey "trim" "String",      strTrim)
-    , (mkKey "toUpper" "String",   strToUpper)
-    , (mkKey "toLower" "String",   strToLower)
+    [ (mkKey "charAt" "String", strCharAt)
+    , (mkKey "textualCharAtUnchecked" "String", strCharAtUnchecked)
+    , (mkKey "slice" "String", strSlice)
+    , (mkKey "textualSliceUnchecked" "String", strSliceUnchecked)
+    , (mkKey "indexOf" "String", strIndexOf)
+    , (mkKey "textualIndexOfOrNegative" "String", strIndexOfOrNegative)
+    , (mkKey "trimAscii" "String", strTrimAscii)
+    , (mkKey "toAsciiUpper" "String", strToAsciiUpper)
+    , (mkKey "toAsciiLower" "String", strToAsciiLower)
     , (mkKey "startsWith" "String", strStartsWith)
     , (mkKey "endsWith" "String",  strEndsWith)
     , (mkKey "replace" "String",   strReplace)
-    , (mkKey "parseInt" "String",  strParseInt)
-    , (mkKey "parseFloat" "String", strParseFloat)
     , (mkKey "split" "String",     strSplit)
     , (mkKey "join" "String",      strJoin)
     , (mkKey "fromChar" "String",  strFromChar')
-    , (mkKey "fromChar" "Char",    strFromChar')
     ]
   where
     strCharAt [CLMLIT (LString s), CLMLIT (LInt i)]
-        | i >= 0 && i < length s = Just $ CLMLIT (LChar (s !! i))
-        | otherwise = Just $ CLMERR ("charAt: index " ++ show i ++ " out of bounds (length " ++ show (length s) ++ ")") SourceInteractive
+        | i >= 0 && i < length s = Just $ clmJust (CLMLIT (LChar (s !! i)))
+        | otherwise = Just clmNothing
     strCharAt _ = Nothing
-    strSubstring [CLMLIT (LString s), CLMLIT (LInt start), CLMLIT (LInt end)]
-        | start >= 0 && end >= start && end <= length s = Just $ CLMLIT (LString (take (end - start) (drop start s)))
-        | otherwise = Just $ CLMERR "substring: index out of bounds" SourceInteractive
-    strSubstring _ = Nothing
-    strIndexOf [CLMLIT (LString haystack), CLMLIT (LString needle)] = Just $ CLMLIT (LInt (findIndex' needle haystack 0))
+    strCharAtUnchecked [CLMLIT (LString s), CLMLIT (LInt i)]
+        | i >= 0 && i < length s = Just $ CLMLIT (LChar (s !! i))
+        | otherwise = Just $ CLMERR "unchecked String scalar index is out of bounds"
+            SourceInteractive
+    strCharAtUnchecked _ = Nothing
+    strSlice [CLMLIT (LString s), CLMLIT (LInt start), CLMLIT (LInt end)]
+        | validRange s start end = Just $ clmJust
+            (CLMLIT (LString (take (end - start) (drop start s))))
+        | otherwise = Just clmNothing
+    strSlice _ = Nothing
+    strSliceUnchecked [CLMLIT (LString s), CLMLIT (LInt start), CLMLIT (LInt end)]
+        | validRange s start end =
+            Just $ CLMLIT (LString (take (end - start) (drop start s)))
+        | otherwise = Just $ CLMERR "unchecked String scalar range is out of bounds"
+            SourceInteractive
+    strSliceUnchecked _ = Nothing
+    strIndexOf [CLMLIT (LString haystack), CLMLIT (LString needle)] =
+        let position = findIndex' needle haystack 0
+        in Just $ if position < 0 then clmNothing
+             else clmJust (CLMLIT (LInt position))
     strIndexOf _ = Nothing
+    strIndexOfOrNegative [CLMLIT (LString haystack), CLMLIT (LString needle)] =
+        Just $ CLMLIT (LInt (findIndex' needle haystack 0))
+    strIndexOfOrNegative _ = Nothing
     findIndex' :: String -> String -> Int -> Int
+    findIndex' [] _ index = index
     findIndex' _ [] _ = -1
     findIndex' needle hay@(_:rest) i
         | needle `isPrefixOf` hay = i
         | otherwise = findIndex' needle rest (i + 1)
-    strTrim [CLMLIT (LString s)] = Just $ CLMLIT (LString (reverse (dropWhile isSpace (reverse (dropWhile isSpace s)))))
-    strTrim _ = Nothing
-    strToUpper [CLMLIT (LString s)] = Just $ CLMLIT (LString (Prelude.map toUpper s))
-    strToUpper _ = Nothing
-    strToLower [CLMLIT (LString s)] = Just $ CLMLIT (LString (Prelude.map toLower s))
-    strToLower _ = Nothing
+    validRange text start end =
+        start >= 0 && end >= start && end <= length text
+    strTrimAscii [CLMLIT (LString s)] = Just $ CLMLIT
+        (LString (reverse (dropWhile isAsciiWhitespace
+          (reverse (dropWhile isAsciiWhitespace s)))))
+    strTrimAscii _ = Nothing
+    strToAsciiUpper [CLMLIT (LString s)] =
+        Just $ CLMLIT (LString (Prelude.map asciiUpper s))
+    strToAsciiUpper _ = Nothing
+    strToAsciiLower [CLMLIT (LString s)] =
+        Just $ CLMLIT (LString (Prelude.map asciiLower s))
+    strToAsciiLower _ = Nothing
     strStartsWith [CLMLIT (LString s), CLMLIT (LString prefix)] = Just $ boolToCLM (prefix `isPrefixOf` s)
     strStartsWith _ = Nothing
     strEndsWith [CLMLIT (LString s), CLMLIT (LString suffix)] = Just $ boolToCLM (suffix `isSuffixOf` s)
@@ -603,18 +664,11 @@ stringExtEntries =
     strReplace [CLMLIT (LString s), CLMLIT (LString old), CLMLIT (LString new')] = Just $ CLMLIT (LString (replaceAll old new' s))
     strReplace _ = Nothing
     replaceAll :: String -> String -> String -> String
+    replaceAll [] _ input = input
     replaceAll _ _ [] = []
     replaceAll old new' s@(c:rest)
         | old `isPrefixOf` s = new' ++ replaceAll old new' (drop (length old) s)
         | otherwise = c : replaceAll old new' rest
-    strParseInt [CLMLIT (LString s)] = case (readMaybe s :: Maybe Int) of
-        Just n  -> Just $ CLMCON (ConsTag "Just" 1) [CLMLIT (LInt n)]
-        Nothing -> Just $ CLMCON (ConsTag "Nothing" 0) []
-    strParseInt _ = Nothing
-    strParseFloat [CLMLIT (LString s)] = case (readMaybe s :: Maybe Double) of
-        Just f  -> Just $ CLMCON (ConsTag "Just" 1) [CLMLIT (LFloat f)]
-        Nothing -> Just $ CLMCON (ConsTag "Nothing" 0) []
-    strParseFloat _ = Nothing
     strSplit [CLMLIT (LString s), CLMLIT (LString delim)]
         | Prelude.null delim = Just $ stringListToCLM [s]
         | otherwise = Just $ stringListToCLM (splitOn delim s)
@@ -626,6 +680,18 @@ stringExtEntries =
     strJoin _ = Nothing
     strFromChar' [CLMLIT (LChar c)] = Just $ CLMLIT (LString [c])
     strFromChar' _ = Nothing
+    clmNothing = CLMCON (ConsTag "Nothing" 0) []
+    clmJust value = CLMCON (ConsTag "Just" 1) [value]
+    isAsciiWhitespace character = character == ' '
+        || (character >= '\t' && character <= '\r')
+    asciiUpper character
+        | character >= 'a' && character <= 'z' =
+            toEnum (ord character - ord 'a' + ord 'A')
+        | otherwise = character
+    asciiLower character
+        | character >= 'A' && character <= 'Z' =
+            toEnum (ord character - ord 'A' + ord 'a')
+        | otherwise = character
     -- Helper: split string on delimiter
     splitOn :: String -> String -> [String]
     splitOn _ [] = [""]

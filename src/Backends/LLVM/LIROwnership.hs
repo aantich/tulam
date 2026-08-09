@@ -86,6 +86,7 @@ borrowedResult summaries function
       ]
     origin _ LLitNull = Just Set.empty
     origin _ LLitString{} = Just Set.empty
+    origin _ LLitCString{} = Just Set.empty
     origin visited (LVar name _)
       | Just index <- Map.lookup name parameters = Just (Set.singleton index)
       | Set.member name visited = Nothing
@@ -2182,6 +2183,7 @@ borrowedValueBases definitions aliases summaries = top Set.empty
       [] -> name
     top _ LLitNull = Just Set.empty
     top _ LLitString{} = Just Set.empty
+    top _ LLitCString{} = Just Set.empty
     top visited (LVar name _)
       | Set.member name visited = Nothing
       | otherwise = case Map.lookup name definitions of
@@ -2334,6 +2336,7 @@ intToPtrAcquiresOwnership definitions operand =
           Just (LPhi incoming _) -> classifyJoin next (map fst incoming)
           Just (LPtrToInt LLitNull _) -> Just False
           Just (LPtrToInt LLitString{} _) -> Just False
+          Just (LPtrToInt LLitCString{} _) -> Just False
           _ -> Nothing
       where next = Set.insert name visited
     classify _ _ = Nothing
@@ -2402,6 +2405,7 @@ pointerOperand definitions = go Set.empty
   where
     go _ LLitNull = Nothing
     go _ LLitString{} = Nothing
+    go _ LLitCString{} = Nothing
     go _ LFuncRef{} = Nothing
     go visited operand@(LVar name LTPtr)
       | Set.member name visited = Just operand

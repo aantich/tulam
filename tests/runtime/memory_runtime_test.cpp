@@ -53,6 +53,10 @@ uint64_t word(tlm::Object* object) {
 extern "C" const char* __string_concat(const char*, const char*);
 extern "C" const char* __string_show(const char*);
 extern "C" int64_t __string_eq(const char*, const char*);
+extern "C" int64_t __string_length(const char*);
+extern "C" int64_t __string_utf8_byte_length(const char*);
+extern "C" const char* __string_slice_unchecked(const char*, int64_t, int64_t);
+extern "C" const char* tlm_string_from_utf8(const char*, int64_t);
 extern "C" int64_t* __newref(int64_t);
 extern "C" int64_t __readref(int64_t*);
 extern "C" void __writeref(int64_t*, int64_t);
@@ -474,14 +478,40 @@ void testManagedStrings() {
         const_cast<char*>("immortal-literal")));
     tlm_rc_dec(reinterpret_cast<tlm::Object*>(
         const_cast<char*>("immortal-literal")));
-    const char* joined = __string_concat("tuple", "-lambda");
+    const char* tuple = tlm_string_from_utf8("tuple", 5);
+    const char* lambda = tlm_string_from_utf8("-lambda", 7);
+    const char* expected = tlm_string_from_utf8("tuple-lambda", 12);
+    const char* shownExpected = tlm_string_from_utf8("\"tuple-lambda\"", 14);
+    const char unicodeBytes[] = {'A', static_cast<char>(0xCE),
+        static_cast<char>(0xBB), '\0', static_cast<char>(0xF0),
+        static_cast<char>(0x9F), static_cast<char>(0x98),
+        static_cast<char>(0x80)};
+    const char* unicode = tlm_string_from_utf8(unicodeBytes, 8);
+    const char* unicodeSliceExpected = tlm_string_from_utf8(
+        unicodeBytes + 1, 3);
+    const char* joined = __string_concat(tuple, lambda);
     const char* shown = __string_show(joined);
-    require(__string_eq(joined, "tuple-lambda") == 1,
+    const char* unicodeSlice = __string_slice_unchecked(unicode, 1, 3);
+    require(__string_eq(joined, expected) == 1,
         "managed string content did not preserve the string ABI");
-    require(__string_eq(shown, "\"tuple-lambda\"") == 1,
+    require(__string_eq(shown, shownExpected) == 1,
         "managed string operation did not accept another managed string");
+    require(__string_length(unicode) == 4
+            && __string_utf8_byte_length(unicode) == 8,
+        "managed string metadata did not distinguish scalars and UTF-8 bytes");
+    require(__string_eq(unicodeSlice, unicodeSliceExpected) == 1,
+        "managed scalar slicing did not preserve Unicode or embedded NUL");
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(
+        const_cast<char*>(unicodeSlice)));
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(
+        const_cast<char*>(unicodeSliceExpected)));
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(unicode)));
     tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(shown)));
     tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(joined)));
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(shownExpected)));
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(expected)));
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(lambda)));
+    tlm_rc_dec(reinterpret_cast<tlm::Object*>(const_cast<char*>(tuple)));
     tlm_memory_drain();
     require(tlm_memory_counter(MEMORY_LIVE_BYTES) == 0,
         "managed dynamic strings were not reclaimed");

@@ -28,6 +28,7 @@ module ModuleSystem
     , runPhase1Passes
     , runPhase2Passes
     , loadResolvedModules
+    , sliceModuleEnvironment
     , CompiledModule(..)
     , baseModulePath
     , preludeModulePath
@@ -388,7 +389,7 @@ finalizeModule allowCache nm fileText moduleNames _prevLoadedMods exprs = do
 -- general environment slicer cannot infer their ownership from 'pubNames'.
 sliceModuleEnvironment :: [Expr] -> Set.Set Name -> Environment -> Environment
 sliceModuleEnvironment exprs keepNames env =
-    (sliceEnvironment keepNames env)
+    publicSlice
         { targetImports =
             [ entry
             | entry <- targetImports env
@@ -404,8 +405,22 @@ sliceModuleEnvironment exprs keepNames env =
         , evidenceDecls = Map.filterWithKey
             (\evidenceKey _ -> Set.member evidenceKey ownedEvidenceHeads)
             (evidenceDecls env)
+        -- A repr edge is owned by the module containing the declaration, not
+        -- by the module that originally declared its user type. For example,
+        -- Utf8 owns `repr String as Utf8` even though String is imported.
+        , reprMap = Map.mapMaybeWithKey sliceOwnedReprs (reprMap env)
+        -- Private helpers cannot participate in source lookup, but checked
+        -- public bodies may call them. Preserve only their non-source-visible
+        -- implementation forms for artifact reachability.
+        , topLambdasElab = keepPrivateImplementations
+            (topLambdasElab publicSlice) (topLambdasElab env)
+        , topLambdasR = keepPrivateImplementations
+            (topLambdasR publicSlice) (topLambdasR env)
+        , topLambdaBinderInfo = keepPrivateImplementations
+            (topLambdaBinderInfo publicSlice) (topLambdaBinderInfo env)
         }
   where
+    publicSlice = sliceEnvironment keepNames env
     targetBlocks = [(target, declarations) | TargetBlock target declarations <- exprs]
     ownedTargetImports =
         [(path, target) | Import path _ (Just target) <- exprs]
@@ -428,6 +443,23 @@ sliceModuleEnvironment exprs keepNames env =
         | declaration <- exprs
         , Instance structureName tag typeArgs _ _ <- publicDeclaration declaration
         ]
+    ownedReprEdges = Set.fromList
+        [ (semanticTypeKey userType, semanticTypeKey storageType)
+        | declaration <- exprs
+        , Repr userType storageType _ _ _ <- publicDeclaration declaration
+        ]
+    sliceOwnedReprs userType candidates =
+        let owned = Prelude.filter
+              (\evidence -> Set.member
+                (userType, reprStorageType evidence) ownedReprEdges)
+              candidates
+        in if Prelude.null owned then Nothing else Just owned
+    privateImplementationNames = extractPrivateNames exprs
+    keepPrivateImplementations publicEntries allEntries = Map.union
+        (Map.filterWithKey
+          (\name' _ -> Set.member name' privateImplementationNames)
+          allEntries)
+        publicEntries
     publicDeclaration (PrivateDecl _) = []
     publicDeclaration declaration = [declaration]
     instanceKeys declarations =

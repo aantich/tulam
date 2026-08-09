@@ -58,6 +58,27 @@ Kind checking follows ordinary Pi/universe rules. A target can reject a concrete
 instantiation during planning if no representation satisfies its element or
 shape requirements.
 
+### 2.4 Text primitives and portable representation
+
+`Char` is a Unicode scalar value and `String` is an immutable scalar sequence;
+their complete observable contract is in
+[LanguageReference.md](LanguageReference.md#1110-unicode-text-and-utf-8).
+Neither primitive exposes a provider encoding. In particular, `Char` excludes
+surrogates and does not implement `Enum`, and every `Textual` index is a scalar
+index rather than a byte or UTF-16 code-unit index.
+
+`Utf8` is a separate opaque portable type implemented from validated canonical
+UTF-8 bytes. The standard library declares `repr String as Utf8` and implements
+both types through `Textual`. A provider may instead choose a host representation
+for semantic `String`, such as `System.String`, while continuing to compile
+portable `Utf8` in the same artifact. The representation association controls
+storage and conversion; algebra evidence controls operations and laws.
+
+For native, `String` and `Utf8` share the provider's length-aware UTF-8 layout,
+so the representation conversions are erased. This optimization is a checked
+provider fact, not a language-level claim that every `String` is physically
+UTF-8.
+
 ## 3. Intrinsics
 
 ### 3.1 Meaning

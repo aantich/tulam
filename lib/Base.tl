@@ -12,15 +12,21 @@
 ///   3. Reflection   — typed semantic reflection, data codes, derive plans
 ///   4. Algebra      — core algebraic structures (typeclasses)
 ///   5. Repr         — representation mappings (Nat as Int, etc.)
-///   6. String       — string algebras (StringOps, StringExt, StringLike)
-///   7. Morphism     — type conversion patterns
-///   8. Instances    — algebra instances for all types
-///   9. Categorical  — category theory (Category, Arrow, Functor, Applicative, Monad)
-///  10. Collection   — container algebras (Foldable through Sliceable)
-///  11. Effect       — effect declarations and handlers
-///  12. Mutable      — mutable state primitives
-///  13. System.Time  — monotonic clock and durations
+///   6. String       — Unicode scalar and Textual contracts
+///   7. Utf8         — portable validated canonical UTF-8
+///   8. Morphism     — type conversion patterns
+///   9. Instances    — algebra instances for all types
+///  10. Categorical  — category theory (Category, Arrow, Functor, Applicative, Monad)
+///  11. Collection   — container algebras (Foldable through Sliceable)
+///  12. Effect       — effect declarations and handlers
+///  13. Mutable      — mutable state primitives
+///  14. System.Time  — monotonic clock and durations
 module Base;
+
+// Base is a facade, but Utf8 is also a dependency root: importing it ensures
+// the portable text implementation and its transitive String contract are
+// loaded before the facade is exposed.
+import Utf8;
 
 export Byte;
 export Core;
@@ -28,6 +34,7 @@ export Algebra;
 export Repr;
 export Reflection;
 export String;
+export Utf8;
 export Morphism;
 export Instances;
 export Categorical;

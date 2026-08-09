@@ -195,11 +195,16 @@ validateStageRExpr = go
     go (ELam _ e _) = go e
     go (EAction _ e _) = go e
     go (ELet bs e) = concatMap (go . snd) bs ++ go e
-    go (EProject _ e _) = go e
+    go (EProject (fieldName, fieldIndex) e _) =
+      [ "unresolved projection slot for "
+          ++ (if null fieldName then "<positional>" else fieldName)
+      | fieldIndex < 0
+      ] ++ go e
     go (EIf c t f _) = go c ++ go t ++ go f
     go (ECase alts _) = concatMap goAlt alts
     go (EPatternGuard _ e) = go e
-    go (ECall _ _ _ f args _ _) = go f ++ concatMap (go . elabArgExpr) args
+    go (ECall _ _ kind f args _ _) =
+      goCallHead kind f ++ concatMap (go . elabArgExpr) args
     go (EArray es _) = concatMap go es
     go (EList es) = concatMap go es
     go (EVector es) = concatMap go es
@@ -227,6 +232,18 @@ validateStageRExpr = go
     goStmt (EActionBind _ e) = go e
     goStmt (EActionLet _ e) = go e
     goStmt (EActionExpr e) = go e
+
+    -- Method, constructor, and effect selectors are symbolic call syntax, not
+    -- physical projections. Their receiver still has to satisfy the ordinary
+    -- Stage-R invariants; a negative slot anywhere else remains invalid.
+    goCallHead kind expression = case (kind, expression) of
+      (MethodCall _, EAnn inner _) -> goCallHead kind inner
+      (MethodCall _, EProject _ receiver _) -> go receiver
+      (SuperCall _, EAnn inner _) -> goCallHead kind inner
+      (SuperCall _, EProject _ receiver _) -> go receiver
+      (EffectCall _, EAnn inner _) -> goCallHead kind inner
+      (EffectCall _, EProject _ receiver _) -> go receiver
+      _ -> go expression
 
 data ElabLambda = ElabLambda
   { elabLamId :: SemanticId

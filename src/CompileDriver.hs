@@ -22,6 +22,7 @@ module CompileDriver
     , computeReachableSet
     , collectSurfaceRefs
     , collectLambdaRefs
+    , collectStageRArtifactRefs
     , collectStageRInstanceRefs
     , collectExternRefs
     , buildOriginMap
@@ -176,12 +177,13 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
                 , instanceKey <- collectStageRInstanceRefs
                     targetName env stageRLambda
                 ]
-              nextStageRRoots = HSet.union knownStageRRoots
-                discoveredStageRRoots
-              nextOrigins = Map.unionWith mergeOwners
-                knownOrigins discoveredOrigins
+              -- Recompute the exact Stage-R roots admitted by the current
+              -- closure. A monotonic union retains transient generic templates
+              -- even after specialization rewrites every incoming edge.
+              nextStageRRoots = discoveredStageRRoots
+              nextOrigins = discoveredOrigins
           in if nextStageRRoots == knownStageRRoots
-                && Map.keysSet nextOrigins == Map.keysSet knownOrigins
+                && nextOrigins == knownOrigins
               then (closedLams, closedInsts, nextOrigins)
               else closeSpecializedClosure nextStageRRoots nextOrigins
 
@@ -204,12 +206,40 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             ( hasImplicit lam
            || maybe False hasImplicit (lookupLambda n env)
            || lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo n env)
+           || hasOpenRequirements lam
+           || Map.member n targetExts
            || isTypeLevelBinderType (lamType lam))) usedLams
+        hasOpenRequirements = Prelude.any containsOpenTypeVariable . lamRequires
+        containsOpenTypeVariable = go []
+          where
+            go bound requirement = case requirement of
+              Id name'@(first:_) -> first >= 'a' && first <= 'z'
+                && name' `Prelude.notElem` bound
+              App function arguments -> go bound function
+                || Prelude.any (go bound) arguments
+              NamedRef inner _ -> go bound inner
+              Typed _ annotation -> go bound annotation
+              LevelConstrained _ inner -> go bound inner
+              Pi binder domain codomain -> go bound domain
+                || go (maybe bound (:bound) binder) codomain
+              Sigma binder domain codomain -> go bound domain
+                || go (maybe bound (:bound) binder) codomain
+              Telescope fields -> Prelude.any (go bound . snd) fields
+              RecordType fields _ -> Prelude.any (go bound . snd) fields
+              _ -> False
         specializedInsts = Map.filterWithKey (\k _ -> '$' `elem` k) usedInsts
         checkSet = Map.union compiledFuncs specializedInsts
-        unresolvedWithSource = [(fname ++ " (" ++ show (lamSrcInfo lam) ++ ")", u)
-                               | (fname, lam) <- Map.toList checkSet
-                               , u <- collectUnresolvedCalls targetName env lam]
+        -- Compiled artifacts consume the exact specialized Stage-R body. A
+        -- specialized map key has no same-named entry in the environment, so
+        -- asking collectUnresolvedCalls to rediscover it used to fall back to
+        -- the compatibility Surface copy and report dispatch already closed in
+        -- Stage-R. Never make artifact admission depend on that stale view.
+        unresolvedWithSource =
+            [ (fname ++ " (" ++ show (lamSrcInfo lam) ++ ")", unresolvedName)
+            | item@(fname, lam) <- Map.toList checkSet
+            , Just stageRLambda <- [stageRFor item]
+            , unresolvedName <- collectUnresolvedCallsR targetName env stageRLambda
+            ]
         unresolved = nub [u ++ " in " ++ src | (src, u) <- unresolvedWithSource]
 
         -- Compiled targets require the typed Stage-R representation. Falling
@@ -218,7 +248,9 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
             concatMap requireStageR
                 [ (key, lam)
                 | (key, lam) <- Map.toList usedLams
-                , not (hasImplicit lam || lambdaHasSemanticImplicit lam (lookupLambdaBinderInfo key env))
+                , not (hasImplicit lam || hasOpenRequirements lam
+                    || lambdaHasSemanticImplicit lam
+                      (lookupLambdaBinderInfo key env))
                 ]
             ++ concatMap checkExistingStageR (Map.toList usedInsts)
         requireStageR item@(key, _) = case stageRFor item of
@@ -328,9 +360,9 @@ rewriteStageRFunctionCalls plannedFunctions lambda = lambda
             rewrittenArguments = Prelude.map rewriteArgument arguments
             selectedSpecialization = case kind of
               DirectCall -> elabHeadName rewrittenHead >>=
-                (\baseName -> selectSpecialization baseName rewrittenArguments)
+                (\baseName -> selectSpecialization baseName rewrittenArguments retTy)
               EvidenceCall InstanceWitness{witnessKey = selectedKey} ->
-                selectSpecialization selectedKey rewrittenArguments
+                selectSpecialization selectedKey rewrittenArguments retTy
               _ -> Nothing
             selectedHead = case kind of
               DirectCall -> maybe rewrittenHead
@@ -391,21 +423,34 @@ rewriteStageRFunctionCalls plannedFunctions lambda = lambda
       EActionLet binderName value -> EActionLet binderName (rewrite value)
       EActionExpr value -> EActionExpr (rewrite value)
 
-    selectSpecialization baseName arguments = do
+    -- A generic result can carry specialization information that is absent
+    -- from runtime arguments (for example, @renderer[a]() : a -> String@).
+    -- Requiring one exact argument-and-result match also prevents HashMap
+    -- iteration order from silently choosing among indistinguishable clones.
+    selectSpecialization baseName arguments callResultType = do
       candidates <- Map.lookup baseName specializations
       let argumentTypes =
             [ stripType (preferExprType argument)
             | argument <- arguments
             , EM.binderRelevance (elabBinderInfo (elabArgBinder argument)) == EM.Runtime
+            , EM.binderRole (elabBinderInfo (elabArgBinder argument))
+                /= EM.EvidenceRole
             ]
-      fst <$> Maybe.listToMaybe
-        [ candidate
-        | candidate@(_, candidateLambda) <- candidates
-        , let parameterTypes = Prelude.map (stripType . typ)
-                (Prelude.drop (Prelude.length (lamRequires candidateLambda))
-                  (Prelude.filter isRuntimeVar (params candidateLambda)))
-        , parameterTypes == argumentTypes
-        ]
+          matches =
+            [ candidate
+            | candidate@(_, candidateLambda) <- candidates
+            , let parameterTypes = Prelude.map (stripType . typ) $
+                    Prelude.drop (Prelude.length (lamRequires candidateLambda)) $
+                      Prelude.filter isRuntimeVar (params candidateLambda)
+            , let evidencePrefix = Prelude.length argumentTypes - Prelude.length parameterTypes
+            , evidencePrefix >= 0
+            , evidencePrefix <= Prelude.length (lamRequires candidateLambda)
+            , parameterTypes == Prelude.drop evidencePrefix argumentTypes
+            , stripType (lamType candidateLambda) == stripType callResultType
+            ]
+      case matches of
+        [(specializedName, _)] -> Just specializedName
+        _ -> Nothing
 
     preferExprType argument = case elabExpressionType (elabArgExpr argument) of
       UNDEFINED -> elabBinderType (elabArgBinder argument)
@@ -471,6 +516,16 @@ computeReachableSet :: [Name] -> Name -> MonomorphLevel -> Environment
 computeReachableSet entryPoints targetName monoLevel env =
     go HSet.empty HSet.empty HSet.empty HSet.empty entryPoints
   where
+    allElaboratedDeclarations = Map.union
+        (topLambdasByRep ElabLambdaRep env)
+        (instanceLambdasByRep ElabLambdaRep env)
+
+    stageRRefs name = case Map.lookup name (topLambdasR env) of
+      Just lambda -> collectStageRArtifactRefs allElaboratedDeclarations lambda
+      Nothing -> case Map.lookup name (instanceLambdasR env) of
+        Just lambda -> collectStageRArtifactRefs allElaboratedDeclarations lambda
+        Nothing -> []
+
     -- Target instances for the specific backend (e.g., "native")
     tInstMap = case Map.lookup targetName (targetInstances env) of
         Just ti -> ti
@@ -506,7 +561,7 @@ computeReachableSet entryPoints targetName monoLevel env =
                 Just lam | not (hasImplicit lam) ->
                     -- Concrete function: add it, collect its callees
                     let funcs' = HSet.insert name funcs
-                        refs = collectLambdaRefs env lam
+                        refs = collectLambdaRefs env lam ++ stageRRefs name
                         paramRefs = concatMap (collectSurfaceRefs env . val) (params lam)
                         newWork = filter (notVisited funcs' insts) (refs ++ paramRefs)
                     in go funcs' insts cons typs (newWork ++ rest)
@@ -517,7 +572,7 @@ computeReachableSet entryPoints targetName monoLevel env =
                     -- where instance body refs can reference back to implicit-param functions)
                     let funcs' = HSet.insert name funcs
                     -- Check handler ops first (effectSeq, putStrLn, etc.)
-                        handlerBodyRefs = case Map.lookup name handlerOpsMap of
+                        handlerBodyRefs = stageRRefs name ++ case Map.lookup name handlerOpsMap of
                             Just hLam -> collectLambdaRefs env hLam
                             Nothing -> []
                     -- Then check target instances (algebra methods like +, show)
@@ -548,7 +603,7 @@ computeReachableSet entryPoints targetName monoLevel env =
                     case lookupInstanceLambdaByKeyRep ElabLambdaRep name env of
                         Just lam ->
                             let insts' = HSet.insert name insts
-                                refs = collectLambdaRefs env lam
+                                refs = collectLambdaRefs env lam ++ stageRRefs name
                                 newWork = filter (notVisited funcs insts') refs
                             in go funcs insts' cons typs (newWork ++ rest)
                         Nothing ->

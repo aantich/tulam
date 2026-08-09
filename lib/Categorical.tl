@@ -67,8 +67,12 @@ algebra Arrow(arr: Type -> Type -> Type) extends Category(arr) = {
 
     // Defaults
     function second(f:arr(a, b)) : arr(Pair(c, a), Pair(c, b)) =
-        let swap = arrlift(fn(p) = Pair(p.snd, p.fst)) in
-        ccompose(swap, ccompose(first(f), swap));
+        let {
+            swapInput = arrlift(
+                fn(p:Pair(c, a)) : Pair(a, c) = Pair(p.snd, p.fst));
+            swapOutput = arrlift(
+                fn(p:Pair(b, c)) : Pair(c, b) = Pair(p.snd, p.fst))
+        } in ccompose(swapOutput, ccompose(first(f), swapInput));
     function arrsplit(f:arr(a, b), g:arr(c, d)) : arr(Pair(a, c), Pair(b, d)) =
         ccompose(second(g), first(f));
     function fanout(f:arr(a, b), g:arr(a, c)) : arr(a, Pair(b, c)) =

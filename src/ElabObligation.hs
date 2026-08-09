@@ -97,6 +97,7 @@ evidenceFailureMessage failure =
       candidates = evidenceFailureCandidates failure
   in case evidenceFailureKind failure of
       EvidenceNotFound -> "missing evidence for " ++ headText
+        ++ " while resolving method " ++ oblMethod obligation
       EvidenceResolutionAmbiguous -> "ambiguous evidence for " ++ headText
         ++ if Prelude.null candidates then ""
            else "; candidates: " ++ intercalate ", " candidates

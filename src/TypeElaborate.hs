@@ -89,6 +89,33 @@ buildElabEnv = Map.fromList . mapMaybe extract
         UNDEFINED -> Nothing
         _         -> Just (n, t)
 
+-- | Match every source binder against one expected Pi domain. This is a
+-- checking operation, so a partial match is discarded rather than inventing
+-- a result type from the remaining fragment.
+matchExpectedLambdaType :: [Var] -> Maybe Expr -> Maybe ([Var], Expr)
+matchExpectedLambdaType parameters expected = go parameters expected
+  where
+    go [] (Just resultType) = Just ([], resultType)
+    go (parameter:rest) (Just (Pi _ domain codomain)) = do
+        (typedRest, resultType) <- go rest (Just codomain)
+        let typedParameter = parameter
+              { typ = if typ parameter == UNDEFINED then domain else typ parameter }
+        pure (typedParameter : typedRest, resultType)
+    go _ _ = Nothing
+
+-- | Reconstruct the value type of an anonymous lambda from its flat binder
+-- telescope. Named binders are retained because later result fields may depend
+-- on the accepted argument term.
+lambdaValueType :: [Var] -> Expr -> Expr
+lambdaValueType parameters resultType = Prelude.foldr addBinder resultType parameters
+  where
+    addBinder parameter codomain =
+      let binder = case name parameter of
+            "" -> Nothing
+            "_" -> Nothing
+            parameterName -> Just parameterName
+      in Pi binder (typ parameter) codomain
+
 -- ============================================================================
 -- Core Elaboration
 -- ============================================================================
@@ -119,14 +146,21 @@ elaborateExpr env elabEnv mExpected expr = case expr of
     Id n -> case Map.lookup n elabEnv of
         Just t  -> Typed (Id n) t
         Nothing ->
-            -- Check if it's a constructor (capitalized)
-            if isUpperName n
-                then case lookupConstructor n env of
-                    Just (lam, _) -> case lamType lam of
-                        UNDEFINED -> Id n
-                        t -> Typed (Id n) t
-                    Nothing -> Id n
-                else Id n
+            -- A checked higher-order argument can be a bare top-level function
+            -- name. Its declaration stores parameters and result separately,
+            -- so `lamType` alone is not the value's function type; preserve the
+            -- exact expected Pi type supplied by the checked call site.
+            case (lookupLambda n env, mExpected >>= concreteType) of
+                (Just _, Just expected) -> Typed (Id n) expected
+                _ ->
+                    -- Check if it's a constructor (capitalized)
+                    if isUpperName n
+                        then case lookupConstructor n env of
+                            Just (lam, _) -> case lamType lam of
+                                UNDEFINED -> Id n
+                                t -> Typed (Id n) t
+                            Nothing -> Id n
+                        else Id n
 
     -- Constructor application: resolve type params from arg types
     App (Id n) args | isUpperName n ->
@@ -184,19 +218,36 @@ elaborateExpr env elabEnv mExpected expr = case expr of
             args' = map (elaborateExpr env elabEnv Nothing) args
         in App f' args'
 
-    -- Function/Lambda: elaborate body with extended env, wrap with return type
+    -- A lambda is a function value, so its annotation is the complete Pi type,
+    -- never merely its result type. Pure elaboration also runs for generated
+    -- defaults that bypass the checker-produced tree; use the expected Pi
+    -- telescope to recover omitted binder annotations in that path.
     Function lam ->
-        let innerEnv = Map.union (buildElabEnv (params lam)) elabEnv
+        let matchedExpected = matchExpectedLambdaType (params lam)
+                (mExpected >>= concreteType)
+            params' = case matchedExpected of
+                Just (expectedParams, _) -> expectedParams
+                Nothing -> params lam
+            expectedResult = snd <$> matchedExpected
+            innerEnv = Map.union (buildElabEnv params') elabEnv
             innerExpected = case lamType lam of
-                UNDEFINED -> mExpected
+                UNDEFINED -> expectedResult >>= concreteType
                 t         -> concreteType t
             body' = elaborateExpr env innerEnv innerExpected (body lam)
-            lam' = lam { body = body' }
-            -- If lambda has known return type, use it; otherwise infer from body
-            retType = case lamType lam of
-                UNDEFINED -> typeOfExpr body'
+            resultType = case lamType lam of
+                UNDEFINED -> case typeOfExpr body' of
+                    Just inferred -> Just inferred
+                    Nothing -> expectedResult
                 t         -> Just t
-        in wrapTyped (Function lam') retType
+            lam' = lam
+                { params = params'
+                , body = body'
+                , lamType = fromMaybe UNDEFINED resultType
+                }
+            functionType = case matchedExpected of
+                Just _ -> mExpected >>= concreteType
+                Nothing -> lambdaValueType params' <$> resultType
+        in wrapTyped (Function lam') functionType
 
     -- Let-in: elaborate bindings, extend env, elaborate body
     LetIn binds bodyExpr ->
@@ -277,18 +328,18 @@ elaborateExpr env elabEnv mExpected expr = case expr of
             arrType = fmap (\et -> App (Id "Array") [et]) elemType
         in wrapTyped (ArrayLit es') arrType
 
-    -- RecFieldAccess: elaborate inner, try to resolve field type from class/record
-    RecFieldAccess ac@(fieldName, _) e ->
+    -- RecFieldAccess: elaborate inner and recover the stable physical slot.
+    -- Generated structure wrappers do not pass through checkTopLevelElab, so
+    -- this pass must close nominal product projections as well as class fields.
+    RecFieldAccess ac@(fieldName, requestedIndex) e ->
         let e' = elaborateExpr env elabEnv Nothing e
-            -- Try to find field type from base expression's type (class fields)
-            fieldType = case typeOfExpr e' of
-                Just (Id className) -> case lookupClass className env of
-                    Just cm -> case [typ v | v <- cmAllFields cm, name v == fieldName] of
-                        (ft:_) -> validType ft
-                        []     -> Nothing
-                    Nothing -> Nothing
-                _ -> Nothing
-        in wrapTyped (RecFieldAccess ac e') fieldType
+            resolved = typeOfExpr e' >>= resolveProjection env e'
+                fieldName requestedIndex
+            resolvedAccess = case resolved of
+                Just (fieldIndex, _) -> (fieldName, fieldIndex)
+                Nothing -> ac
+            fieldType = resolved >>= validType . snd
+        in wrapTyped (RecFieldAccess resolvedAccess e') fieldType
 
     -- ReprCast: elaborate inner
     ReprCast e t ->
@@ -459,7 +510,7 @@ elaborateOperands env elabEnv mLam l r =
 -- | Get the type of the i-th value parameter (skipping implicit params).
 getValParamType :: Lambda -> Int -> Maybe Expr
 getValParamType lam i =
-    let valParams = filter (not . isImplicitVar) (params lam)
+    let valParams = sourceValueParams (callableSignature lam)
     in if i < length valParams
        then case typ (valParams !! i) of
            UNDEFINED -> Nothing
@@ -542,7 +593,8 @@ resolveConstructorType env consLam args' =
 -- If the function has implicit params, try to substitute them from arg types.
 resolveReturnType :: Environment -> Lambda -> [Expr] -> Maybe Expr
 resolveReturnType _env lam args' =
-    let retType = lamType lam
+    let signature = callableSignature lam
+        retType = lamType signature
     in case retType of
         UNDEFINED -> Nothing
         _ ->
@@ -551,7 +603,7 @@ resolveReturnType _env lam args' =
                 then Just retType
                 else
                     -- Try to resolve type variables in the return type
-                    let valParams = filter (not . isImplicitVar) (params lam)
+                    let valParams = sourceValueParams signature
                         typeVarNames = HSet.fromList (map name implParams)
                         bindings = catMaybes
                             [ case typeOfExpr arg of
@@ -561,6 +613,29 @@ resolveReturnType _env lam args' =
                             ]
                         subst = foldl (Map.unionWith const) Map.empty bindings
                     in Just (applyTypeSubst subst retType)
+
+-- Structure members are represented by a type-parameter wrapper whose
+-- `lamType` contains the declared member lambda. Calls use the member's value
+-- telescope and result type while retaining the wrapper's type binders for
+-- specialization. A value-level `Function` must never escape as a type
+-- annotation.
+callableSignature :: Lambda -> Lambda
+callableSignature lambda = case lamType lambda of
+    Function signature -> signature
+    _ -> lambda
+
+-- Checked planning lambdas materialize one leading runtime evidence binder for
+-- each `requires` clause. Those binders are not part of the source call
+-- telescope and must not shift top-down argument typing.
+sourceValueParams :: Lambda -> [Var]
+sourceValueParams lambda = Prelude.drop evidenceCount valueParameters
+  where
+    valueParameters = filter (not . isImplicitVar) (params lambda)
+    evidenceCount = Prelude.length (Prelude.takeWhile isEvidenceParameter
+      (Prelude.take (Prelude.length (lamRequires lambda)) valueParameters))
+    isEvidenceParameter parameter =
+      Prelude.take 9 (name parameter) == "evidence_"
+        || typ parameter `Prelude.elem` lamRequires lambda
 
 -- ============================================================================
 -- Pattern Type Extraction (for CaseOf)
@@ -627,3 +702,61 @@ applyTypeSubst :: HashMap Name Expr -> Expr -> Expr
 applyTypeSubst subst (Id n) = fromMaybe (Id n) (Map.lookup n subst)
 applyTypeSubst subst (App f args) = App (applyTypeSubst subst f) (map (applyTypeSubst subst) args)
 applyTypeSubst _ e = e
+
+-- | Resolve a named or positional projection against its semantic owner.
+-- The checker remains authoritative for branch-sensitive sums and dependent
+-- refinements; this pure path closes generated wrappers whose base already has
+-- an ordinary nominal product or class type.
+resolveProjection :: Environment -> Expr -> Name -> Int -> Expr
+                  -> Maybe (Int, Expr)
+resolveProjection env _base fieldName requestedIndex baseType =
+    resolveClassProjection `orElseMaybe` resolveProductProjection
+  where
+    (ownerName, ownerArguments) = case stripType baseType of
+        Id owner -> (owner, [])
+        App (Id owner) arguments -> (owner, arguments)
+        _ -> ("", [])
+
+    resolveClassProjection = do
+        classMetadata <- lookupClass ownerName env
+        fieldIndex <- selectFieldIndex (cmAllFields classMetadata)
+        field <- safeIndex fieldIndex (cmAllFields classMetadata)
+        pure (fieldIndex, typ field)
+
+    resolveProductProjection = do
+        SumType declaration <- Map.lookup ownerName (types env)
+        Constructors constructors <- pure (body declaration)
+        let typeSubstitution = Map.fromList
+              (zip (map name (params declaration)) ownerArguments)
+            candidates = mapMaybe
+              (constructorCandidate typeSubstitution) constructors
+        case candidates of
+            first:rest | all (== first) rest -> Just first
+            _ -> Nothing
+
+    constructorCandidate typeSubstitution constructor = do
+        fieldIndex <- selectFieldIndex (params constructor)
+        field <- safeIndex fieldIndex (params constructor)
+        pure (fieldIndex, applyTypeSubst typeSubstitution (typ field))
+
+    selectFieldIndex fields
+        | fieldName /= "" = fst <$> findFieldByName 0 fields
+        | requestedIndex >= 0 && requestedIndex < length fields =
+            Just requestedIndex
+        | otherwise = Nothing
+
+    findFieldByName _ [] = Nothing
+    findFieldByName index (field:rest)
+        | name field == fieldName = Just (index, field)
+        | otherwise = findFieldByName (index + 1) rest
+
+    safeIndex index values
+        | index >= 0 && index < length values = Just (values !! index)
+        | otherwise = Nothing
+
+    stripType (Typed _ annotation) = stripType annotation
+    stripType (LevelConstrained _ inner) = stripType inner
+    stripType valueType = valueType
+
+    orElseMaybe (Just value) _ = Just value
+    orElseMaybe Nothing fallback = fallback

@@ -615,9 +615,7 @@ type parameters, we need some helper methods to manipulate them
 -}
 -- first, identifying such a function:
 hasImplicit :: Lambda -> Bool
-hasImplicit lam = case params lam of
-    (Var _ (Implicit _) _):_ -> True
-    _ -> False
+hasImplicit = Prelude.any isImplicitVar . params
 
 -- | Check if a Var has an Implicit type wrapper
 isImplicitVar :: Var -> Bool

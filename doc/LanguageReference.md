@@ -197,6 +197,14 @@ Numeric and string literals are elaborated through expected type and standard
 literal algebras. `Int`, `Float64`, and the standard string type are defaults
 only when context does not determine a more specific type.
 
+Character and string source text is Unicode. A character literal denotes
+exactly one Unicode scalar value; surrogate code points are not values of
+`Char`. The closed escape set for character and string literals is `\\`, `\"`,
+`\'`, `\0`, `\n`, `\r`, `\t`, and `\u{HEX}`. A Unicode escape contains one to
+six hexadecimal digits and must denote a scalar in `0` through `10FFFF`,
+excluding `D800` through `DFFF`. Unknown escapes, malformed escapes, literal
+line breaks, and invalid scalar escapes are lexical errors.
+
 ## 4. Universes and Type Expressions
 
 ### 4.1 Universes
@@ -1003,6 +1011,94 @@ strict semantics.
 
 The runtime API exposes semantic identity only. It does not expose compile-time
 `DataCode`, hidden constructors, private fields, or provider `LayoutRep`.
+
+### 11.10 Unicode text and UTF-8
+
+`Char` denotes a Unicode scalar value, not a UTF-8 byte or UTF-16 code unit.
+`codePoint` is its integer code point. `charFromCodePoint` is checked and
+returns `Nothing` for negative values, surrogate code points, and values above
+`10FFFF`. `nextChar` and `previousChar` are checked scalar successors and skip
+the surrogate range. Consequently `Char` does not implement `Enum`: an
+unconditional `succ`, `pred`, or `toEnum` cannot satisfy the `Enum` laws at the
+scalar boundaries and surrogate gap.
+
+`String` is an immutable finite sequence of Unicode scalar values. It may
+contain the zero scalar. It performs no implicit Unicode normalization:
+canonically equivalent scalar sequences remain distinct unless a separate
+normalization API is applied. `Eq(String)` compares exact scalar sequences and
+`Ord(String)` is lexicographic scalar order.
+
+The portable text contract is:
+
+```tulam
+algebra Textual(text:Type) = {
+    function concat(left:text, right:text) : text;
+    function length(value:text) : Int;
+    function utf8ByteLength(value:text) : Int;
+    function charAt(value:text, index:Int) : Maybe(Char);
+    function slice(value:text, start:Int, end:Int) : Maybe(text);
+    function indexOf(value:text, needle:text) : Maybe(Int);
+    function trimAscii(value:text) : text;
+    function toAsciiUpper(value:text) : text;
+    function toAsciiLower(value:text) : text;
+    function startsWith(value:text, prefix:text) : Bool;
+    function endsWith(value:text, suffix:text) : Bool;
+    function replace(value:text, old:text, replacement:text) : text;
+    function split(value:text, delimiter:text) : List(text);
+    function join(parts:List(text), separator:text) : text;
+    function fromChar(value:Char) : text;
+    function toChars(value:text) : List(Char)
+};
+```
+
+Every index and range in this contract is a scalar index. Ranges are half-open.
+`charAt` and `slice` return `Nothing` for negative or out-of-bounds indices.
+`indexOf` returns a scalar index, returns `Just(0)` for an empty needle, and
+returns `Nothing` when no match exists. Replacing an empty pattern leaves the
+input unchanged; splitting on an empty delimiter returns a singleton list.
+`trimAscii` removes only `09` through `0D` and `20` at both ends. ASCII case
+conversion changes only `A` through `Z` or `a` through `z`; its name makes the
+limited mapping explicit.
+
+`Show(String)` emits a canonical Tulam string literal. Printable ASCII scalar
+values are emitted directly except for quote and backslash; the named escape
+set is used for supported controls, and every other non-ASCII or non-printable
+scalar is emitted as an uppercase `\u{HEX}` escape. `Hashable(String)` is the
+unsalted FNV-1a 64-bit hash of the canonical UTF-8 encoding, interpreted as a
+signed `Int`. Runtime hash tables may apply a private per-table salt after this
+stable semantic hash.
+
+`Utf8` is the portable opaque type of validated, canonical UTF-8 bytes. Its
+public constructors are `encodeUtf8 : String -> Utf8` and
+`utf8FromBytes : Array(Byte) -> Either(Utf8Error, Utf8)`; `decodeUtf8` and
+`utf8Bytes` are total. Validation rejects invalid leading bytes, unexpected
+continuations, truncated sequences, overlong encodings, surrogate encodings,
+and values above `10FFFF`, and reports the failing byte offset. `Utf8`
+implements `Textual`, `Eq`, `Ord`, `Show`, `Hashable`, `Semigroup`, and
+`Monoid` with the same scalar semantics as `String`.
+
+```tulam
+repr String as Utf8 where {
+    function toRepr(value:String) : Utf8 = encodeUtf8(value);
+    function fromRepr(value:Utf8) : String = decodeUtf8(value)
+};
+```
+
+This portable representation edge is semantic evidence, not a mandate for one
+physical layout. The native provider uses validated UTF-8 as the physical
+`String` representation, so these conversions erase to identity. A future
+.NET provider may instead map `String` to `System.String` while retaining the
+portable `Utf8` type and implementing both through the same `Textual` API.
+
+String literals use `FromString(result)` when an expected result type supplies
+that evidence; otherwise they have type `String`. `FromString` receives the
+already validated semantic `String`, never raw source bytes:
+
+```tulam
+algebra FromString(result:Type) = {
+    function fromStringLiteral(text:String) : result
+};
+```
 
 ## 12. Classes and Objects
 

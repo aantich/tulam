@@ -106,9 +106,10 @@ validateRuntimeCore policy program = entryProblems ++ concatMap validateFunction
     scan owner expression = localProblems expression ++ childProblems expression
       where
         localProblems expr = case expr of
-          CLMIAP _ _ | runtimeRejectImplicitDispatch policy ->
+          CLMIAP callee _ | runtimeRejectImplicitDispatch policy ->
             [problem owner "residual implicit dispatch"
-              "CLMIAP must be resolved before a compiled target receives runtime core."]
+              ("CLMIAP for " ++ implicitHead callee
+                ++ " must be resolved before a compiled target receives runtime core.")]
           CLMEFFECT request _ | runtimeRejectUnloweredEffects policy ->
             [problem owner "unlowered effect request" (show request)]
           CLMREQUEST request _ _ | runtimeRejectUnloweredEffects policy ->
@@ -167,6 +168,10 @@ validateRuntimeCore policy program = entryProblems ++ concatMap validateFunction
 
         scanCheck (CLMCheckTag _ value) = scan owner value
         scanCheck (CLMCheckLit _ value) = scan owner value
+
+    implicitHead (CLMID name) = "'" ++ name ++ "'"
+    implicitHead (CLMFieldAccess (name, _) _) = "field '" ++ name ++ "'"
+    implicitHead callee = show callee
 
     widthProblem owner kind actual = case runtimeMaxRetainedFields policy of
       Just maximumFields | actual > maximumFields ->

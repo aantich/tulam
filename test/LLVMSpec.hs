@@ -1421,7 +1421,9 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
 
     it "sizes and escapes Unicode globals by UTF-8 bytes" $ do
       let ir = emitModule (LModule "unicode" [LGlobalString "lambda" "λ"] [] [])
-      ir `shouldContain` "@lambda = private unnamed_addr constant [3 x i8] c\"\\CE\\BB\\00\""
+      ir `shouldContain`
+        "@lambda = private unnamed_addr constant { i32, i32, i64, i64, i64, [3 x i8] }"
+      ir `shouldContain` "[3 x i8] c\"\\CE\\BB\\00\""
 
     it "assigns distinct deterministic IDs to distinct attribute sets" $ do
       let leaf = LFunction "leaf" [] LTInt64

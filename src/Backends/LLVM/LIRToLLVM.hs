@@ -11,11 +11,12 @@ module Backends.LLVM.LIRToLLVM
   , addRuntimeExterns
   ) where
 
-import Data.List (intercalate, nub)
+import Data.Bits (xor)
+import Data.List (foldl', intercalate, nub)
 import qualified Data.ByteString as BS
 import qualified Data.Text as Text
 import qualified Data.Text.Encoding as Text
-import Data.Word (Word8)
+import Data.Word (Word8, Word32, Word64)
 import Surface (Name)
 import Backends.LLVM.LIR
 
@@ -71,10 +72,38 @@ emitGlobal :: LGlobal -> [String]
 emitGlobal (LGlobalString name str) =
   let bytes = Text.encodeUtf8 (Text.pack str)
       escaped = concatMap escapeByte (BS.unpack bytes) ++ "\\00"
-      len = BS.length bytes + 1  -- UTF-8 payload plus null terminator
-  in ["@" ++ name ++ " = private unnamed_addr constant [" ++ show len ++ " x i8] c\"" ++ escaped ++ "\""]
+      payloadLength = BS.length bytes + 1
+      scalarLength = length str
+      layoutId = stableId32 "runtime:string"
+      stableHash = foldl' fnv64Step 14695981039346656037 (BS.unpack bytes)
+      globalType = "{ i32, i32, i64, i64, i64, ["
+        ++ show payloadLength ++ " x i8] }"
+      fields = "{ i32 " ++ show layoutId
+        ++ ", i32 2147483648"
+        ++ ", i64 " ++ show (BS.length bytes)
+        ++ ", i64 " ++ show scalarLength
+        ++ ", i64 " ++ show stableHash
+        ++ ", [" ++ show payloadLength ++ " x i8] c\"" ++ escaped ++ "\" }"
+  in ["@" ++ name ++ " = private unnamed_addr constant "
+      ++ globalType ++ " " ++ fields ++ ", align 8"]
+emitGlobal (LGlobalCString name str) =
+  let bytes = Text.encodeUtf8 (Text.pack str)
+      escaped = concatMap escapeByte (BS.unpack bytes) ++ "\\00"
+      len = BS.length bytes + 1
+  in ["@" ++ name ++ " = private unnamed_addr constant ["
+      ++ show len ++ " x i8] c\"" ++ escaped ++ "\""]
 emitGlobal (LGlobalInt name val ty) =
   ["@" ++ name ++ " = global " ++ emitType ty ++ " " ++ show val]
+
+stableId32 :: String -> Word32
+stableId32 identity =
+  let hashed = foldl' (\acc character ->
+        (acc `xor` fromIntegral (fromEnum character)) * 16777619)
+        2166136261 identity
+  in if hashed == 0 then 1 else hashed
+
+fnv64Step :: Word64 -> Word8 -> Word64
+fnv64Step hash byte = (hash `xor` fromIntegral byte) * 1099511628211
 
 -- | LLVM string constants are byte sequences, so encode Unicode as UTF-8
 -- before escaping each byte and calculating the array size.
@@ -647,8 +676,11 @@ emitOperandBare (LLitBool True)     = "1"
 emitOperandBare (LLitBool False)    = "0"
 emitOperandBare LLitNull            = "null"
 emitOperandBare (LLitString name str) =
-  let len = length str + 1  -- +1 for null terminator
-  in "getelementptr inbounds ([" ++ show len ++ " x i8], ptr @" ++ name ++ ", i64 0, i64 0)"
+  let _ = str in "@" ++ name
+emitOperandBare (LLitCString name str) =
+  let len = BS.length (Text.encodeUtf8 (Text.pack str)) + 1
+  in "getelementptr inbounds ([" ++ show len ++ " x i8], ptr @"
+      ++ name ++ ", i64 0, i64 0)"
 emitOperandBare (LFuncRef name) = "@" ++ name
 
 -- | Show a double in LLVM IR format (hex for exact representation).

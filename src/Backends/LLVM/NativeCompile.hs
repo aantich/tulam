@@ -665,8 +665,8 @@ layoutRegistrationArtifacts memoryProfile descriptors =
   where
     indexed = zip [0 :: Int ..] descriptors
     descriptorGlobals (index, descriptor) =
-      [ LGlobalString (identityName index) (nativeLayoutIdentity descriptor)
-      , LGlobalString (fieldPlanName index)
+      [ LGlobalCString (identityName index) (nativeLayoutIdentity descriptor)
+      , LGlobalCString (fieldPlanName index)
           (map fieldOwnershipCode
             (providerFieldOwnership (nativeLayoutLifetime descriptor)))
       ]
@@ -686,8 +686,8 @@ layoutRegistrationArtifacts memoryProfile descriptors =
         , LLitInt (fromIntegral
             (maybe (-1) id (nativeLayoutFieldCount descriptor))) LTInt32
         , LLitInt (fromIntegral (layoutFlags descriptor)) LTInt32
-        , LLitString (identityName index) (nativeLayoutIdentity descriptor)
-        , LLitString (fieldPlanName index)
+        , LLitCString (identityName index) (nativeLayoutIdentity descriptor)
+        , LLitCString (fieldPlanName index)
             (map fieldOwnershipCode
               (providerFieldOwnership (nativeLayoutLifetime descriptor)))
         ] LTVoid)]

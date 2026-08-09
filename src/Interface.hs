@@ -43,7 +43,7 @@ import System.IO (hClose, openBinaryTempFile)
 -- | Cache format version. Bump this when Environment/CLM/Surface types change
 -- to auto-invalidate stale caches.
 cacheVersion :: Int
-cacheVersion = 44  -- v44: invalidate interfaces predating provider/module ownership separation
+cacheVersion = 55  -- v55: close full Pi-typed generated lambdas and Unicode String Stage-R
 
 -- | Cached module: an Environment slice + metadata for freshness checking.
 data ModuleCache = ModuleCache

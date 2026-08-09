@@ -205,6 +205,12 @@ buildExternMapWithOwnership valueType returnType parameterChecked resultChecked
           validateContiguousSchema funcName operation sourceParameters sourceResult
       | instruction == "load indexed" && length parameterTypes == 2 =
           Right (EKInline "load indexed")
+      | instruction == "identity" =
+          case parameterTypes of
+            [parameterType]
+              | parameterType == resultStorage -> Right (EKInline "identity")
+            _ -> Left ("extern '" ++ funcName
+              ++ "' selects inline identity with incompatible storage types")
       | instruction == "truncate" || instruction == "zero extend" =
           validateIntegerConversion funcName instruction parameterTypes resultStorage
       | otherwise = case llvmInstrBuilder instruction (length parameterTypes) of
@@ -224,6 +230,8 @@ buildExternMapWithOwnership valueType returnType parameterChecked resultChecked
         ([parameterStorage], Just resultWidth) ->
           case integerWidth parameterStorage of
             Just parameterWidth
+              | parameterWidth == resultWidth ->
+                  Right (EKInline "identity")
               | instruction == "truncate" && parameterWidth > resultWidth ->
                   Right (EKInline instruction)
               | instruction == "zero extend" && parameterWidth < resultWidth ->
@@ -327,6 +335,9 @@ resolveExtern externMap funcName =
       EKInline "load indexed" -> Just $ \ops -> case ops of
         [container, index] -> LGepLoad container index (eiRetType info)
         _ -> error "validated indexed load received the wrong arity"
+      EKInline "identity" -> Just $ \ops -> case ops of
+        [value] -> LCopy value
+        _ -> error "validated identity received the wrong arity"
       EKInline "truncate" -> Just $ \ops -> case ops of
         [value] -> LTrunc value (eiRetType info)
         _ -> error "validated truncate received the wrong arity"
@@ -419,6 +430,7 @@ data LowerState = LowerState
   , lsCurrentBlock  :: Name                  -- Current block label
   , lsGlobals       :: [LGlobal]             -- Accumulated globals (reversed)
   , lsStringMap     :: HashMap String Name   -- Dedup string constants
+  , lsCStringMap    :: HashMap String Name   -- Dedup raw metadata strings
   , lsEnv           :: HashMap Name LOperand -- Variable bindings
   , lsFuncMap       :: HashMap Name (Name, [LType], LType) -- func name → (llvm name, param types, ret type)
   , lsExternMap     :: ExternMap             -- Declarative extern specs from Native.tl
@@ -535,6 +547,23 @@ getOrCreateString str = do
       modifyS $ \s -> s
         { lsGlobals = global : lsGlobals s
         , lsStringMap = Map.insert str gname (lsStringMap s)
+        }
+      return gname
+
+getOrCreateCString :: String -> LowerM Name
+getOrCreateCString str = do
+  mname <- getsS (Map.lookup str . lsCStringMap)
+  case mname of
+    Just name -> return name
+    Nothing -> do
+      prefix <- getsS lsGlobalPrefix
+      n <- getsS lsNextVar
+      modifyS $ \s -> s { lsNextVar = n + 1 }
+      let gname = prefix ++ "cstr_" ++ show n
+          global = LGlobalCString gname str
+      modifyS $ \s -> s
+        { lsGlobals = global : lsGlobals s
+        , lsCStringMap = Map.insert str gname (lsCStringMap s)
         }
       return gname
 
@@ -842,8 +871,8 @@ lowerExpr (CLMBIND name expr) = do
 
 -- Error
 lowerExpr (CLMERR msg _srcInfo) = do
-  gname <- getOrCreateString msg
-  emitFresh "_err_" LTVoid (LCall "tlm_error" [LLitString gname msg] LTVoid)
+  gname <- getOrCreateCString msg
+  emitFresh "_err_" LTVoid (LCall "tlm_error" [LLitCString gname msg] LTVoid)
   return LLitNull
 
 -- Erased types
@@ -868,9 +897,9 @@ lowerExpr (CLMCASE checks body)
       bodyOp <- lowerExpr body
       sealBlock (LBr mergeLabel) elseLabel
 
-      errStr <- getOrCreateString "pattern match failure"
+      errStr <- getOrCreateCString "pattern match failure"
       _ <- emitFresh "_err_" LTVoid
-        (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
+        (LCall "tlm_error" [LLitCString errStr "pattern match failure"] LTVoid)
       sealBlock LUnreachable mergeLabel
       pure bodyOp
 
@@ -1882,9 +1911,9 @@ lowerTagSwitchRet scrutName tagCases mDefault retTy' originalCases = do
     Nothing -> return ()
 
   -- Failure block
-  errStr <- getOrCreateString "pattern match failure"
+  errStr <- getOrCreateCString "pattern match failure"
   _ <- emitFresh "_err_" LTVoid
-    (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
+    (LCall "tlm_error" [LLitCString errStr "pattern match failure"] LTVoid)
   st <- getS
   let failBlock = LBlock (lsCurrentBlock st)
                     (reverse (lsCurrentInstrs st))
@@ -1930,9 +1959,9 @@ lowerCaseChainLinear cases retTy' = do
         sealBlock (LRet coercedOp) nextCheck
 
   -- Failure block
-  errStr <- getOrCreateString "pattern match failure"
+  errStr <- getOrCreateCString "pattern match failure"
   _ <- emitFresh "_err_" LTVoid
-    (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
+    (LCall "tlm_error" [LLitCString errStr "pattern match failure"] LTVoid)
   st <- getS
   let failBlock = LBlock (lsCurrentBlock st)
                     (reverse (lsCurrentInstrs st))
@@ -2024,9 +2053,9 @@ lowerTagSwitchExpr scrutName tagCases mDefault originalCases = do
       return []
 
   -- Failure block
-  errStr <- getOrCreateString "pattern match failure"
+  errStr <- getOrCreateCString "pattern match failure"
   _ <- emitFresh "_err_" LTVoid
-    (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
+    (LCall "tlm_error" [LLitCString errStr "pattern match failure"] LTVoid)
   let allResults = bodyResults ++ defResult
       allTrmps = map snd allResults
   sealBlock LUnreachable (head allTrmps)
@@ -2099,9 +2128,9 @@ lowerCaseExprChainLinear cases = do
         return (resultOp, trmpLabel)
 
   -- Failure block: error + unreachable, then start first trampoline
-  errStr <- getOrCreateString "pattern match failure"
+  errStr <- getOrCreateCString "pattern match failure"
   _ <- emitFresh "_err_" LTVoid
-    (LCall "tlm_error" [LLitString errStr "pattern match failure"] LTVoid)
+    (LCall "tlm_error" [LLitCString errStr "pattern match failure"] LTVoid)
   let trmpLabels = map (\(_,_,t) -> t) labels
   sealBlock LUnreachable (head trmpLabels)
 
@@ -2143,6 +2172,7 @@ emptyLowerState = LowerState
   , lsCurrentBlock = "entry"
   , lsGlobals = []
   , lsStringMap = Map.empty
+  , lsCStringMap = Map.empty
   , lsEnv = Map.empty
   , lsFuncMap = Map.empty
   , lsExternMap = Map.empty

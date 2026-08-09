@@ -8,7 +8,7 @@
 module Main where
 
 import           Data.Char           (isSpace)
-import           Data.List           (intercalate, isPrefixOf, isSuffixOf,
+import           Data.List           (dropWhileEnd, intercalate, isPrefixOf, isSuffixOf,
                                       sortBy, groupBy, stripPrefix, foldl')
 import           Data.Maybe          (mapMaybe, fromMaybe, isJust)
 import           Data.Ord            (comparing)
@@ -338,7 +338,7 @@ processDocLine db line
 
 generateMarkdown :: [Module] -> String -> String
 generateMarkdown modules timestamp =
-  unlines $ concat
+  unlines $ dropWhileEnd null $ concat
     [ header timestamp
     , [""]
     , tableOfContents modules

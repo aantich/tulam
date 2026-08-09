@@ -45,8 +45,11 @@ Effects remain visible in function types.
 ## Representation, strings, SIMD, and mathematics
 
 `Repr` contains representation mappings and is separate from semantic
-reflection; string modules distinguish primitive
-and UTF-8-oriented abstractions; `SIMD` defines vector and lane facilities.
+reflection. `String` defines Unicode scalar semantics and the representation-
+independent `Textual` algebra; `Utf8` supplies the portable validated canonical
+UTF-8 implementation. Targets may map semantic `String` to a host string while
+retaining `Utf8` as an ordinary portable type. `SIMD` defines vector and lane
+facilities.
 Mathematical modules cover numeric, linear algebra, statistics, transforms,
 optimization, and random APIs as their implementations mature.
 

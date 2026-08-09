@@ -582,14 +582,33 @@ generic evidence head. Future bulk operations extend the same schema.
 
 ### 6.3 String Representation
 
-The built-in `String` type compiles to a UTF-8 byte array:
+The native provider represents semantic `String` as one immutable managed
+allocation containing validated canonical UTF-8:
 
 ```
-┌──────────┬──────────┬──────────┬────────────────────┐
-│ header   │ length   │ capacity │ UTF-8 bytes...     │
-│ 8B       │ 8B       │ 8B       │ length bytes       │
-└──────────┴──────────┴──────────┴────────────────────┘
+┌──────────┬─────────────┬───────────────┬─────────────┬──────────────────┐
+│ header   │ byte length │ scalar length │ stable hash │ UTF-8 payload... │
+│ 8B       │ 8B          │ 8B            │ 8B          │ bytes + NUL      │
+└──────────┴─────────────┴───────────────┴─────────────┴──────────────────┘
 ```
+
+The 32-byte prefix matches `RuntimeString` in `runtime/LLVM/tlm_runtime.cpp`.
+The trailing NUL is an ABI convenience only: byte length remains authoritative,
+so equality, ordering, hashing, printing, slicing, and concatenation preserve
+embedded NUL scalars. Scalar length and normative FNV-1a hash are cached at
+construction. String literals use the same runtime-compatible aggregate layout
+as dynamic strings.
+
+The physical representation implements the target-independent `Textual(String)`
+and `repr String as Utf8` contracts declared by the standard library and native
+provider. LLVM lowering knows only the closed provider layout and operation
+vocabulary; it does not redefine scalar semantics. Portable `Utf8` conversions
+erase to identity on native.
+
+Concatenation, canonical display, ASCII mapping, and replacement precompute the
+result size and allocate once. Scalar-indexed operations scan UTF-8 boundaries;
+an optional future scalar-offset index may refine large random-access workloads
+without changing `Textual` semantics.
 
 Small-string tagging is not implemented. Any future SSO must be selected by the
 provider representation contract and preserve checked ownership at generic
@@ -1435,9 +1454,11 @@ declare void @tlm_replace_field(ptr %obj, i32 %index, i64 %value)
 declare i16 @tlm_get_tag(ptr %obj)
 
 ; String operations
-declare ptr @tlm_string_concat(ptr %a, ptr %b)
-declare i64 @tlm_string_length(ptr %s)
-; ... etc (compiled from StringOps/StringExt intrinsics)
+declare ptr @__string_concat(ptr %a, ptr %b)
+declare i64 @__string_length(ptr %s)
+declare i64 @__string_utf8_byte_length(ptr %s)
+declare i64 @__string_hash(ptr %s)
+; ... etc (compiled from Textual and Utf8 provider associations)
 
 ; Array operations
 declare ptr @tlm_mutarray_alloc(i32 %layout_id, i64 %len,

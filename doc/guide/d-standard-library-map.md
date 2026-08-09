@@ -14,7 +14,8 @@
 | `Mutable` | References and mutable arrays |
 | `Repr` | Representation mappings |
 | `SIMD` | Vector and lane abstractions |
-| `Str` and string modules | UTF-8 and string operations |
+| `String` | Unicode scalar operations and the `Textual` contract |
+| `Utf8` | Portable validated canonical UTF-8 text and codecs |
 | `Math.*` | Numeric, linear algebra, statistics, transforms, optimization, random |
 | `System.Time` | Time facilities |
 | `Backend.LLVM.Native` | Current native providers and intrinsics |

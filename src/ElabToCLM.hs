@@ -43,7 +43,7 @@ import ClassNames (staticMethodImplementationName)
 import Logs (SourceInfo(..))
 import Monomorphize (resolveImplicitCalls)
 import State
-import Specialize (parseInstanceKey)
+import Specialize (mkSpecKey, parseInstanceKey)
 import Surface
 import qualified Surface as SurfaceExpr
 import TypeCheck (resolveStageRLambdaEvidence, substTyVar, toStageRLambda)
@@ -198,9 +198,23 @@ lowerExpr :: LowerContext -> Set Name -> ElabExpr -> LowerM CLMExpr
 lowerExpr context scope expression = case expression of
   EVar ref -> pure (CLMID (elabRefName ref))
   EGlobal ref -> lowerGlobal context scope (elabRefName ref)
-  EEvidenceMember witness _ -> pure $ CLMFieldAccess
-    (witnessMethod witness, witnessMemberIndex witness)
-    (CLMID (witnessEvidenceName witness))
+  EEvidenceMember witness valueType -> case witness of
+    InstanceWitness{witnessKey} ->
+      case Map.lookup witnessKey (lowerTargetInstances context) of
+        Just provider -> do
+          providerValue <- providerFunctionValue context witnessKey
+            (enrichWitnessTarget context witness provider)
+          pure (materializeEvidenceMember context witness valueType providerValue)
+        -- An evidence member is a first-class function value. Applying the
+        -- canonical provider would turn a method into its result. Algebra
+        -- values are different: they are stored as nullary providers and must
+        -- be materialized exactly once at selection.
+        Nothing -> pure (materializeEvidenceMember context witness valueType
+          (CLMID witnessKey))
+    HandlerWitness{witnessMethod} -> lowerGlobal context scope witnessMethod
+    LexicalEvidenceWitness{} -> pure $ CLMFieldAccess
+      (witnessMethod witness, witnessMemberIndex witness)
+      (CLMID (witnessEvidenceName witness))
   ELit literal -> lowerLiteral context scope literal
   EType _ -> pure CLMEMPTY
   EAnn inner valueType -> CLMTYPED
@@ -277,6 +291,50 @@ lowerExpr context scope expression = case expression of
   EMarker UndefinedMarker -> pure CLMEMPTY
   EMarker IntrinsicMarker -> pure CLMPRIMCALL
   EMarker DeriveMarker -> pure CLMPRIMCALL
+
+-- Structure functions and structure values share one evidence namespace, but
+-- instance storage represents the latter as nullary lambdas. Keep methods
+-- first-class while evaluating constants at their semantic selection point.
+materializeEvidenceMember :: LowerContext -> SemanticWitness -> Expr -> CLMExpr
+                          -> CLMExpr
+materializeEvidenceMember context witness valueType provider =
+  case structureMemberIsFunction (lowerEnvironment context)
+         (witnessMethod witness) of
+    Just True -> provider
+    Just False -> CLMAPP provider []
+    Nothing
+      | isFunctionValueType valueType -> provider
+      | valueType == UNDEFINED -> provider
+      | otherwise -> CLMAPP provider []
+
+-- Member kind is semantic information owned by the checked structure. It
+-- cannot be reconstructed reliably from an unresolved Stage-R annotation:
+-- both a nullary function and an algebra value may lower through a nullary
+-- provider lambda.
+structureMemberIsFunction :: Environment -> Name -> Maybe Bool
+structureMemberIsFunction env memberName = case nub memberKinds of
+  [memberKind] -> Just memberKind
+  _ -> Nothing
+  where
+    memberKinds =
+      [ memberKind
+      | Structure structureLambda _ <- Map.elems (types env)
+      , member <- case body structureLambda of
+          DeclBlock members -> members
+          _ -> []
+      , (nameOfMember, memberKind) <- case member of
+          Function signature -> [(lamName signature, True)]
+          Value value _ -> [(SurfaceExpr.name value, False)]
+          _ -> []
+      , nameOfMember == memberName
+      ]
+
+isFunctionValueType :: Expr -> Bool
+isFunctionValueType valueType = case valueType of
+  Pi{} -> True
+  Typed _ annotation -> isFunctionValueType annotation
+  LevelConstrained _ inner -> isFunctionValueType inner
+  _ -> False
 
 lowerNestedLambda :: LowerContext -> Set Name -> [ElabBinder] -> ElabExpr
                   -> LowerM CLMLam
@@ -594,7 +652,8 @@ lowerEvidenceCall :: LowerContext -> Set Name -> SemanticWitness -> [ElabArg]
 lowerEvidenceCall context _ witness allArguments arguments retTy = case witness of
   InstanceWitness{witnessKey} ->
     case Map.lookup witnessKey (lowerTargetInstances context) of
-      Just provider -> inlineProvider context witnessKey provider arguments
+      Just provider -> inlineProvider context witnessKey
+        (enrichWitnessTarget context witness provider) arguments
       Nothing -> lowerCanonicalCall context witnessKey allArguments arguments retTy
   HandlerWitness{witnessMethod} ->
     case Map.lookup witnessMethod (lowerHandlerOps context) of
@@ -628,7 +687,9 @@ lowerSemanticByName context _ functionName maybeObligation allArguments loweredA
           | otherwise -> Nothing
   in case exactProvider `orElse` resolveProviderByKey context candidateKeys of
       Just (ResolvedTarget providerKey provider) ->
-        inlineProvider context providerKey provider loweredArguments
+        inlineProvider context providerKey
+          (enrichSemanticTarget context providerKey maybeObligation provider)
+          loweredArguments
       Just (ResolvedCanonical instanceKey) ->
         lowerCanonicalCall context instanceKey allArguments loweredArguments retTy
       Nothing
@@ -637,7 +698,89 @@ lowerSemanticByName context _ functionName maybeObligation allArguments loweredA
             pure (CLMAPP (CLMID functionName) loweredArguments)
         | otherwise -> case Map.lookup functionName (lowerHandlerOps context) of
             Just provider -> inlineProvider context functionName provider loweredArguments
-            Nothing -> pure (CLMIAP (CLMID functionName) loweredArguments)
+            Nothing -> case closedArtifactFunction context functionName
+                maybeObligation of
+              Just artifactName -> do
+                recordProviderDecision context functionName
+                  "artifact-specialization" artifactName
+                lowerNamedDirect context artifactName allArguments
+                  loweredArguments retTy
+              Nothing -> do
+                recordProviderDecision context functionName "implicit-retained"
+                  (maybe "no-obligation"
+                    (\obligation -> oblClass obligation ++ "(" ++
+                      intercalate "," (oblTypeArgs obligation) ++ ")")
+                    maybeObligation)
+                pure (CLMIAP (CLMID functionName) loweredArguments)
+
+-- Semantic helper calls in portable defaults are specialized during artifact
+-- planning. Reconnect the checked obligation to that exact Stage-R identity;
+-- RuntimeCore must never receive the generic implicit-dispatch spelling.
+closedArtifactFunction
+  :: LowerContext -> Name -> Maybe SemanticObligation -> Maybe Name
+closedArtifactFunction context functionName maybeObligation = do
+  obligation <- maybeObligation
+  let typeNames = oblTypeArgs obligation
+      artifactName = mkSpecKey functionName typeNames
+  if not (Prelude.null typeNames)
+      && Prelude.all isConcreteTypeName typeNames
+    then case Map.lookup artifactName (lowerCanonicalStageRMap context) of
+      Just lambda | Prelude.null (elabLamEvidence lambda) -> Just artifactName
+      _ -> Nothing
+    else Nothing
+
+-- Target declarations are intentionally allowed to omit types already fixed
+-- by the canonical algebra member. Recover those checked types from the exact
+-- evidence obligation before the target body crosses Stage-R. This keeps
+-- declarative providers concise without letting untyped target-local calls
+-- reintroduce open dispatch.
+enrichSemanticTarget
+  :: LowerContext -> Name -> Maybe SemanticObligation -> Lambda -> Lambda
+enrichSemanticTarget _ _ Nothing provider = provider
+enrichSemanticTarget context providerKey (Just obligation) provider =
+  case resolveEvidenceNames (oblClass obligation) concreteTypeNames
+      (oblTag obligation) (lowerEnvironment context) of
+    EvidenceResolved evidenceMatch ->
+      enrichTargetMethod context (matchedEvidence evidenceMatch)
+        (instantiateEvidenceTypeArgs evidenceMatch) (oblMethod obligation) provider
+    _ -> provider
+  where
+    concreteTypeNames = case parseInstanceKey providerKey of
+      Just (_, typeNames, _) -> Prelude.map stripSpecializationMarker typeNames
+      Nothing -> oblTypeArgs obligation
+
+    stripSpecializationMarker ('$':rest) = rest
+    stripSpecializationMarker typeName = typeName
+
+enrichWitnessTarget :: LowerContext -> SemanticWitness -> Lambda -> Lambda
+enrichWitnessTarget context witness@InstanceWitness{} provider =
+  case matchingEvidence of
+    [evidenceMatch] -> enrichTargetMethod context
+      (matchedEvidence evidenceMatch)
+      (instantiateEvidenceTypeArgs evidenceMatch)
+      (witnessMethod witness) provider
+    _ -> provider
+  where
+    env = lowerEnvironment context
+    structureNames = nub
+      [ evidenceStructure declaration
+      | declarations <- Map.elems (evidenceDecls env)
+      , declaration <- declarations
+      , witnessMethod witness `Prelude.elem` evidenceMethods declaration
+      ]
+    matchingEvidence =
+      [ evidenceMatch
+      | structureName <- structureNames
+      , EvidenceResolved evidenceMatch <-
+          [resolveEvidence structureName (witnessTypeArgs witness)
+            (witnessTag witness) env]
+      , let declaration = matchedEvidence evidenceMatch
+            candidateKey = mkInstanceKey (witnessMethod witness)
+              (evidenceProviderTypeNames evidenceMatch)
+              (evidenceTag declaration)
+      , candidateKey == witnessKey witness
+      ]
+enrichWitnessTarget _ _ provider = provider
 
 -- A resolved canonical instance may delegate to a target-owned implementation.
 -- Select that implementation before emitting the canonical evidence telescope;
@@ -698,7 +841,9 @@ callResolutionKeys context functionName maybeObligation arguments retTy =
 inlineProvider :: LowerContext -> Name -> Lambda -> [CLMExpr] -> LowerM CLMExpr
 inlineProvider context providerName provider arguments = do
   providerLambda <- lowerProviderLambda context providerName provider
-  resolveProviderDispatch context
+  -- Preserve the exact selected evidence member while closing inherited
+  -- defaults. Its carrier types identify artifact-local generic helpers.
+  resolveProviderDispatch (context { lowerCurrentName = providerName })
     (Set.fromList [providerName, lowerCurrentName context])
     (applyCLMLam providerLambda arguments)
 
@@ -807,9 +952,14 @@ resolveProviderDispatch context seen expression = case expression of
         providerLambda <- lowerProviderLambda context operationName provider
         let applied = applyCLMLam providerLambda loweredArguments
         resolveProviderDispatch context (Set.insert operationName seen) applied
-      _ -> case providerEffectRequest context operationName of
-        Just request -> pure (CLMEFFECT request loweredArguments)
-        Nothing -> pure (CLMIAP (CLMID operationName) loweredArguments)
+      _ -> case inheritedDefaultArtifact context operationName loweredArguments of
+        Just (artifactName, artifactCall) -> do
+          recordProviderDecision context operationName
+            "portable-default-artifact" artifactName
+          pure artifactCall
+        Nothing -> case providerEffectRequest context operationName of
+          Just request -> pure (CLMEFFECT request loweredArguments)
+          Nothing -> pure (CLMIAP (CLMID operationName) loweredArguments)
   CLMIAP headExpr arguments -> CLMIAP
     <$> resolveProviderDispatch context seen headExpr
     <*> mapM (resolveProviderDispatch context seen) arguments
@@ -855,6 +1005,34 @@ resolveProviderDispatch context seen expression = case expression of
     <$> resolveProviderDispatch context seen bodyExpr
     <*> resolveProviderDispatch context seen finalizer
   _ -> pure expression
+
+-- Target instances may inherit portable structure defaults. Those defaults
+-- have crossed Stage-R, but a generic helper call in the inherited body still
+-- carries implicit-dispatch intent while the provider is being inlined. Close
+-- it only against a verified specialization in this immutable artifact.
+inheritedDefaultArtifact
+  :: LowerContext -> Name -> [CLMExpr] -> Maybe (Name, CLMExpr)
+inheritedDefaultArtifact context functionName arguments = do
+  (_, providerTypes, _) <- parseInstanceKey (lowerCurrentName context)
+  let concreteTypes =
+        [ stripSpecializationMarker typeName
+        | typeName <- providerTypes
+        , not (Prelude.null typeName)
+        ]
+      candidates =
+        [ mkSpecKey functionName concreteTypes
+        | not (Prelude.null concreteTypes)
+        ]
+  artifactName <- find closedArtifact candidates
+  pure (artifactName, CLMAPP (CLMID artifactName) arguments)
+  where
+    closedArtifact candidate = case Map.lookup candidate
+        (lowerCanonicalStageRMap context) of
+      Just lambda -> Prelude.null (elabLamEvidence lambda)
+      Nothing -> False
+
+    stripSpecializationMarker ('$':rest) = rest
+    stripSpecializationMarker typeName = typeName
 
 -- Preserve an unambiguous non-parameterized effect call originating in a
 -- checked target-refinement body as a target-neutral request. Same-name and
@@ -1027,9 +1205,14 @@ materializeCallEvidence context functionName arguments retTy =
                 ]
           in case resolveEvidence (oblClass obligation) concreteTypes
                     (oblTag obligation) (lowerEnvironment context) of
-              EvidenceResolved evidenceMatch -> evidenceTuple evidenceMatch
+              EvidenceResolved evidenceMatch -> do
+                recordProviderDecision context functionName
+                  "evidence-materialized"
+                  (evidenceHeadText (matchedEvidence evidenceMatch))
+                evidenceTuple evidenceMatch
               EvidenceMissing -> pure (CLMERR
-                ("missing evidence for " ++ oblClass obligation
+                ("missing evidence while calling " ++ functionName
+                  ++ ": " ++ oblClass obligation
                   ++ " at " ++ show concreteTypes
                   ++ maybe "" (" as " ++) (oblTag obligation)
                   ++ "; available heads: " ++ intercalate ", "
@@ -1409,7 +1592,11 @@ directCanonicalTarget context providerKey canonical arguments
           -- ordinary parameter once those constraints are erased, so do not feed
           -- evidence into its value binders while discovering the target method.
           valueArity = Prelude.length (runtimeVars (params providerShapeLambda))
-          suppliedEvidence = min (Prelude.length (lamRequires canonical))
+          evidenceArity = case Map.lookup providerKey
+              (lowerCanonicalStageRMap context) of
+            Just stageRLambda -> Prelude.length (elabLamEvidence stageRLambda)
+            Nothing -> Prelude.length (lamRequires canonical)
+          suppliedEvidence = min evidenceArity
             (max 0 (Prelude.length arguments - valueArity))
           valueArguments = Prelude.drop suppliedEvidence arguments
       canonicalLambda <- lowerProviderLambda context providerKey
@@ -1420,20 +1607,58 @@ directCanonicalTarget context providerKey canonical arguments
           recordProviderDecision context providerKey "direct-provider" targetKey
           pure $ Just
             (DirectCanonicalProvider targetKey targetProvider targetArguments)
-        Nothing -> case selectedExternCall context applied of
-          Just externName -> do
-            recordProviderDecision context providerKey "direct-extern" externName
-            pure (Just (DirectCanonicalExpression applied))
-          Nothing
-            | primitiveTerminal applied -> do
-                recordProviderDecision context providerKey
-                  "intrinsic-terminal" "primitive"
-                pure Nothing
-            | otherwise -> do
-                recordProviderDecision context providerKey "evidence-retained"
-                  (providerExpressionHead applied ++ "|tags="
-                    ++ show (canonicalEvidenceTags context providerKey canonical))
-                pure Nothing
+        Nothing -> case canonicalArtifactDefault context providerKey applied of
+          Just (artifactName, artifactCall) -> do
+            recordProviderDecision context providerKey
+              "portable-default-artifact" artifactName
+            pure (Just (DirectCanonicalExpression artifactCall))
+          Nothing -> case selectedExternCall context applied of
+            Just externName -> do
+              recordProviderDecision context providerKey "direct-extern" externName
+              pure (Just (DirectCanonicalExpression applied))
+            Nothing
+              | primitiveTerminal applied -> do
+                  recordProviderDecision context providerKey
+                    "intrinsic-terminal" "primitive"
+                  pure Nothing
+              | otherwise -> do
+                  recordProviderDecision context providerKey "evidence-retained"
+                    (providerExpressionHead applied ++ "|tags="
+                      ++ show (canonicalEvidenceTags context providerKey canonical))
+                  pure Nothing
+
+canonicalArtifactDefault
+  :: LowerContext -> Name -> CLMExpr -> Maybe (Name, CLMExpr)
+canonicalArtifactDefault context providerKey expression = do
+  (_, providerTypes, _) <- parseInstanceKey providerKey
+  (functionName, arguments) <- calledOperation expression
+  let concreteTypes = Prelude.map stripSpecializationMarker providerTypes
+      artifactName = mkSpecKey functionName concreteTypes
+  lambda <- Map.lookup artifactName (lowerCanonicalStageRMap context)
+  let runtimeArity = Prelude.length (retainedBinders (elabLamBinders lambda))
+      runtimeArguments = Prelude.drop
+        (max 0 (Prelude.length arguments - runtimeArity)) arguments
+  if Prelude.null concreteTypes && not (Prelude.null (elabLamEvidence lambda))
+    then Nothing
+    else if Prelude.null (elabLamEvidence lambda)
+      then Just (artifactName, CLMAPP (CLMID artifactName) runtimeArguments)
+      else Nothing
+  where
+    calledOperation candidate = case candidate of
+      CLMIAP headExpr arguments -> (, arguments) <$> operationHead headExpr
+      CLMAPP headExpr arguments -> (, arguments) <$> operationHead headExpr
+      CLMPAP headExpr arguments -> (, arguments) <$> operationHead headExpr
+      CLMTYPED inner _ -> calledOperation inner
+      _ -> Nothing
+
+    operationHead headExpr = case headExpr of
+      CLMID name -> Just name
+      CLMFieldAccess (name, _) _ -> Just name
+      CLMTYPED inner _ -> operationHead inner
+      _ -> Nothing
+
+    stripSpecializationMarker ('$':rest) = rest
+    stripSpecializationMarker typeName = typeName
 
 recordProviderDecision :: LowerContext -> Name -> String -> String -> LowerM ()
 recordProviderDecision context canonical outcome target = modify $ \state -> state

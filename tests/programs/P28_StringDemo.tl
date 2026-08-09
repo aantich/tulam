@@ -1,38 +1,12 @@
-// Simple string manipulation demo
-// Requires :s newstrings on
+// Scalar-indexed Unicode String demo.
 
-// T1: Create a string and get its byte length
-function t1() : Int =
-    let s = "Hello" in
-    s.byteLen;
-
-// T2: Concatenate two strings
-function t2() : Int =
-    let s = combine("Hello", " World") in
-    s.byteLen;
-
-// T3: Check string equality
+function t1() : Int = utf8ByteLength("Hello");
+function t2() : Int = utf8ByteLength(combine("Hello", " World"));
 function t3() : Bool = "abc" == "abc";
-
-// T4: Check string inequality
 function t4() : Bool = "abc" != "xyz";
-
-// T5: Count characters
-function t5() : Int = charCount("Hello");
-
-// T6: startsWith
-function t6() : Bool = strStartsWith("Hello World", "Hello");
-
-// T7: endsWith
-function t7() : Bool = strEndsWith("Hello World", "World");
-
-// T8: indexOf
-function t8() : Int = strIndexOf("Hello World", "World");
-
-// T9: Slice a string and check byte length
-function t9() : Int =
-    let s = strSlice("Hello World", 0, 5) in
-    s.byteLen;
-
-// T10: Empty string check
-function t10() : Bool = strIsEmpty("");
+function t5() : Int = length("A\u{E9}\u{1F600}");
+function t6() : Bool = startsWith("Hello World", "Hello");
+function t7() : Bool = endsWith("Hello World", "World");
+function t8() : Maybe(Int) = indexOf("Hello World", "World");
+function t9() : Maybe(String) = slice("Hello World", 0, 5);
+function t10() : Bool = length("") == 0;

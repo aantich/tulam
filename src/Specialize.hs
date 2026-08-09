@@ -153,7 +153,7 @@ specializeOne st candidate =
                 substBody = substituteTypeVarsInExpr typeSubst (body source)
                 substParams = map (substituteTypeVarsInVar typeSubst) (params source)
                 substResult = applyTypeSubst typeSubst (lamType source)
-                typeEnv = buildTypeEnvFromParams substParams
+                typeEnv = buildDispatchTypeEnvFromParams substParams
                 resolved = resolveImplicitCalls debug MonoFull (ssEnv st)
                     (ssTInstances st) (ssHandlerOps st) typeEnv
                     (exprToTypeName' substResult) substBody
@@ -164,6 +164,8 @@ specializeOne st candidate =
                     { body = resolved
                     , params = substParams
                     , lamType = substResult
+                    , lamRequires = Prelude.map (applyTypeSubst typeSubst)
+                        (lamRequires source)
                     }
                 specKey = candidateKey candidate
                 visited = HSet.insert specKey (ssVisited st)
@@ -203,7 +205,19 @@ collectSpecCandidates st (funcName, lam) =
         result = collectFromExpr st typeEnv (body lam)
     in dbg (ssDebug st && not (null result)) ("scanning " ++ funcName ++ " found " ++ show (length result) ++ " candidates") result
 
-collectFromExpr :: SpecState -> HashMap Name Name -> Expr -> [SpecCandidate]
+type SpecializationTypeEnv = HashMap Name Expr
+
+collectFromExpr :: SpecState -> SpecializationTypeEnv -> Expr -> [SpecCandidate]
+collectFromExpr st typeEnv (Typed (App (Id funcName) args) resultType)
+  | '\0' `notElem` funcName =
+      checkFunctionCallSiteExpected st typeEnv funcName args (Just resultType)
+        ++ concatMap (collectFromExpr st typeEnv) args
+collectFromExpr st typeEnv (Typed (App function args) resultType)
+  | Just funcName <- typedCalleeName function
+  , '\0' `notElem` funcName =
+      checkFunctionCallSiteExpected st typeEnv funcName args (Just resultType)
+        ++ collectFromExpr st typeEnv function
+        ++ concatMap (collectFromExpr st typeEnv) args
 collectFromExpr st typeEnv expr = case expr of
     -- Instance calls and ordinary generic functions share the same fixed-point
     -- specialization engine but remain in distinct artifact namespaces.
@@ -257,7 +271,7 @@ collectFromExpr st typeEnv expr = case expr of
     ArrayLit es -> concatMap (collectFromExpr st typeEnv) es
     _ -> []
 
-collectFromActionStmt :: SpecState -> HashMap Name Name -> ActionStmt -> [SpecCandidate]
+collectFromActionStmt :: SpecState -> SpecializationTypeEnv -> ActionStmt -> [SpecCandidate]
 collectFromActionStmt st typeEnv (ActionExpr e) = collectFromExpr st typeEnv e
 collectFromActionStmt st typeEnv (ActionBind _ e) = collectFromExpr st typeEnv e
 collectFromActionStmt st typeEnv (ActionLet _ e) = collectFromExpr st typeEnv e
@@ -267,7 +281,7 @@ collectFromActionStmt st typeEnv (ActionLet _ e) = collectFromExpr st typeEnv e
 --   1. The callee is an instance key (contains \0)
 --   2. The instance Lambda has implicit (type) params
 --   3. We can infer concrete type args from the actual arguments
-checkCallSite :: SpecState -> HashMap Name Name -> Name -> [Expr] -> [SpecCandidate]
+checkCallSite :: SpecState -> SpecializationTypeEnv -> Name -> [Expr] -> [SpecCandidate]
 checkCallSite st typeEnv funcName args
     | '\0' `notElem` funcName = []  -- not an instance key
     | otherwise =
@@ -278,12 +292,13 @@ checkCallSite st typeEnv funcName args
             Just instLam ->
                 let variables = genericTypeVariables instLam
                     valueParams = sourceValueParams instLam
+                    valueArgs = sourceValueArgs instLam args
                     debug = ssDebug st
                 in if null variables
-                    then dbg debug ("candidate " ++ show funcName
-                        ++ " — found but has no free type variables") []
-                    else case inferFunctionTypeSubst (ssEnv st) typeEnv variables
-                            valueParams args of
+                        then dbg debug ("candidate " ++ show funcName
+                            ++ " — found but has no free type variables") []
+                        else case inferFunctionTypeSubst (ssEnv st) typeEnv variables
+                            valueParams valueArgs Nothing of
                         Nothing ->
                             dbg debug ("candidate " ++ funcName
                                 ++ " — could not infer type substitution"
@@ -310,17 +325,29 @@ checkCallSite st typeEnv funcName args
 -- This is required for representation-sensitive polymorphism such as explicit
 -- runtime type reflection, and is also the native provider's general
 -- monomorphization path for mixed machine representations.
-checkFunctionCallSite :: SpecState -> HashMap Name Name -> Name -> [Expr]
+checkFunctionCallSite :: SpecState -> SpecializationTypeEnv -> Name -> [Expr]
                       -> [SpecCandidate]
 checkFunctionCallSite st typeEnv functionName arguments =
+    checkFunctionCallSiteExpected st typeEnv functionName arguments Nothing
+
+-- Generic result variables are inferred from the checked call annotation just
+-- as argument variables are inferred from checked operands. This is required
+-- for functions such as `convert : a -> b`, where no argument can determine
+-- `b` but the surrounding expected type already did.
+checkFunctionCallSiteExpected :: SpecState -> SpecializationTypeEnv -> Name
+                              -> [Expr] -> Maybe Expr -> [SpecCandidate]
+checkFunctionCallSiteExpected st typeEnv functionName arguments expectedResult =
     case Map.lookup functionName (ssAllFunctions st) of
       Nothing -> []
       Just functionLambda ->
         let variables = genericTypeVariables functionLambda
+            valueArguments = sourceValueArgs functionLambda arguments
         in if null variables
           then []
           else case inferFunctionTypeSubst (ssEnv st) typeEnv variables
-                  (runtimeParams functionLambda) arguments of
+                  (runtimeParams functionLambda) valueArguments
+                  (fmap (\actualResult ->
+                    (lamType functionLambda, actualResult)) expectedResult) of
             Nothing -> []
             Just substitution ->
               let labels =
@@ -363,29 +390,46 @@ genericTypeVariables lambda = stableNub
     isTypeVariableName [] = False
     isTypeVariableName (first:_) = first >= 'a' && first <= 'z'
 
-inferFunctionTypeSubst :: Environment -> HashMap Name Name -> [Name] -> [Var]
-                       -> [Expr] -> Maybe (HashMap Name Expr)
-inferFunctionTypeSubst env typeEnv variables parameters arguments = do
+inferFunctionTypeSubst :: Environment -> SpecializationTypeEnv -> [Name] -> [Var]
+                       -> [Expr] -> Maybe (Expr, Expr)
+                       -> Maybe (HashMap Name Expr)
+inferFunctionTypeSubst env typeEnv variables parameters arguments resultTypes = do
     let variableSet = HSet.fromList variables
         bindings = catMaybes
           [ inferExprTypeExpr env typeEnv argument >>=
               unifyTypes variableSet (typ parameter)
           | (parameter, argument) <- zip parameters arguments
           ]
-        substitution = foldl (Map.unionWith const) Map.empty bindings
+        resultBinding = resultTypes >>= \(declaredResult, actualResult) ->
+          unifyTypes variableSet declaredResult actualResult
+        substitution = foldl (Map.unionWith const) Map.empty
+          (bindings ++ maybe [] pure resultBinding)
     if all (`Map.member` substitution) variables
       && all closedType (Map.elems substitution)
       then Just substitution
       else Nothing
   where
     closedType expression = case expression of
+      Meta _ -> False
+      UNDEFINED -> False
+      Id ('?':'t':_) -> False
       Id name -> not (isLowerName name)
       App function arguments -> closedType function && all closedType arguments
+      Pi binder domain codomain -> closedType domain
+        && closedTypeUnder binder codomain
+      Sigma binder domain codomain -> closedType domain
+        && closedTypeUnder binder codomain
       Telescope fields -> all (closedType . snd) fields
       RecordType fields _ -> all (closedType . snd) fields
+      RowExtend _ fieldType rest -> closedType fieldType && closedType rest
+      EffType row resultType -> closedType row && closedType resultType
+      Exists binders payload -> all (closedType . typ) binders
+        && closedType payload
       Typed _ annotation -> closedType annotation
       LevelConstrained _ inner -> closedType inner
       _ -> True
+    closedTypeUnder Nothing = closedType
+    closedTypeUnder (Just binder) = closedType . substTyVar binder (Id "Bound")
     isLowerName [] = False
     isLowerName (first:_) = first >= 'a' && first <= 'z'
 
@@ -396,7 +440,7 @@ inferFunctionTypeSubst env typeEnv variables parameters arguments = do
 -- | Infer the type substitution by matching actual args against instance param types.
 -- Given implicit params [a:Type], value params [x:List(a)], and actual args [someList],
 -- infers {a → Int} by matching List(a) against the inferred type of someList (List(Int)).
-inferTypeSubst :: Environment -> HashMap Name Name
+inferTypeSubst :: Environment -> SpecializationTypeEnv
                -> [Var]          -- implicit (type) params
                -> [Var]          -- value params
                -> [Expr]         -- actual arguments
@@ -414,7 +458,7 @@ inferTypeSubst env typeEnv implicitParams valueParams args =
 
 -- | Match a param type pattern against an actual argument to extract type variable bindings.
 -- E.g., matching `List(a)` against an arg of type `List(Int)` yields {a → Id "Int"}.
-matchType :: Environment -> HashMap Name Name -> HashSet Name -> Expr -> Expr -> Maybe (HashMap Name Expr)
+matchType :: Environment -> SpecializationTypeEnv -> HashSet Name -> Expr -> Expr -> Maybe (HashMap Name Expr)
 matchType env typeEnv typeVars paramType arg =
     case inferExprTypeExpr env typeEnv arg of
         Nothing -> Nothing
@@ -423,13 +467,11 @@ matchType env typeEnv typeVars paramType arg =
 -- | Infer the full type expression of a Surface expression.
 -- After Pass 3.2 (type elaboration), most expressions have Typed wrappers.
 -- Falls back to literal/variable lookup for un-elaborated cases.
-inferExprTypeExpr :: Environment -> HashMap Name Name -> Expr -> Maybe Expr
+inferExprTypeExpr :: Environment -> SpecializationTypeEnv -> Expr -> Maybe Expr
 inferExprTypeExpr _ _ (Typed _ t) = Just t                     -- primary: read from elaboration
 inferExprTypeExpr _ _ (Lit lit) = fmap Id (litTypeName lit)    -- fallback: literal
 inferExprTypeExpr _ typeEnv (Id n) =
-    case Map.lookup n typeEnv of
-        Just tn -> Just (Id tn)
-        Nothing -> Nothing
+    Map.lookup n typeEnv
 inferExprTypeExpr _ _ (ActionBlock _) = Just (Id "Unit")
 -- Fallback for un-elaborated constructor/function applications
 inferExprTypeExpr env typeEnv (App (Id n) args) =
@@ -455,24 +497,114 @@ inferExprTypeExpr env typeEnv (App (Id n) args) =
                 Nothing -> Nothing
 inferExprTypeExpr _ _ _ = Nothing
 
--- | Simple structural unification to extract type variable bindings.
--- Matches a pattern type (with type vars) against a concrete type.
+-- | Structural matching for specialization variables. Unlike the type
+-- checker's unifier, this is pure and only binds the declaration-owned
+-- variables supplied by the caller. It still has to understand every compound
+-- type that can carry such a variable because result-directed specialization
+-- may inspect higher-order and dependent results.
 unifyTypes :: HashSet Name -> Expr -> Expr -> Maybe (HashMap Name Expr)
 unifyTypes typeVars (Id n) concrete
     | HSet.member n typeVars = Just (Map.singleton n concrete)
     | otherwise = case concrete of
         Id m | n == m -> Just Map.empty
         _ -> Nothing
-unifyTypes typeVars (App (Id pn) pargs) (App (Id cn) cargs)
-    | pn == cn && length pargs == length cargs =
-        mergeBindings [unifyTypes typeVars pa ca | (pa, ca) <- zip pargs cargs]
+unifyTypes typeVars (App patternHead patternArgs) (App concreteHead concreteArgs)
+    | length patternArgs == length concreteArgs =
+        mergeBindings (unifyTypes typeVars patternHead concreteHead :
+          [ unifyTypes typeVars patternArg concreteArg
+          | (patternArg, concreteArg) <- zip patternArgs concreteArgs
+          ])
+unifyTypes typeVars (Pi patternBinder patternDomain patternCodomain)
+    (Pi concreteBinder concreteDomain concreteCodomain) =
+      mergeBindings
+        [ unifyTypes typeVars patternDomain concreteDomain
+        , unifyTypes typeVars patternCodomain
+            (alignBinder patternBinder concreteBinder concreteCodomain)
+        ]
+unifyTypes typeVars (Sigma patternBinder patternDomain patternCodomain)
+    (Sigma concreteBinder concreteDomain concreteCodomain) =
+      mergeBindings
+        [ unifyTypes typeVars patternDomain concreteDomain
+        , unifyTypes typeVars patternCodomain
+            (alignBinder patternBinder concreteBinder concreteCodomain)
+        ]
 unifyTypes typeVars (Telescope patternFields) (Telescope concreteFields)
     | length patternFields == length concreteFields
     , and (zipWith compatibleLabel patternFields concreteFields) =
         mergeBindings
           [unifyTypes typeVars patternTy concreteTy
           | ((_, patternTy), (_, concreteTy)) <- zip patternFields concreteFields]
-unifyTypes _ _ _ = Nothing
+unifyTypes typeVars (RecordType patternFields patternOpen)
+    (RecordType concreteFields concreteOpen)
+    | patternOpen == concreteOpen
+    , Prelude.map fst patternFields == Prelude.map fst concreteFields =
+        mergeBindings
+          [ unifyTypes typeVars patternType concreteType
+          | ((_, patternType), (_, concreteType)) <-
+              zip patternFields concreteFields
+          ]
+unifyTypes typeVars (RowExtend patternLabel patternType patternRest)
+    (RowExtend concreteLabel concreteType concreteRest)
+    | patternLabel == concreteLabel = mergeBindings
+        [ unifyTypes typeVars patternType concreteType
+        , unifyTypes typeVars patternRest concreteRest
+        ]
+unifyTypes typeVars (EffType patternRow patternResult)
+    (EffType concreteRow concreteResult) = mergeBindings
+      [ unifyTypes typeVars patternRow concreteRow
+      , unifyTypes typeVars patternResult concreteResult
+      ]
+unifyTypes typeVars (Exists patternBinders patternPayload)
+    (Exists concreteBinders concretePayload)
+    | Prelude.length patternBinders == Prelude.length concreteBinders =
+        unifyExistentialTypes typeVars patternBinders concreteBinders
+          patternPayload concretePayload
+unifyTypes typeVars (PropEq patternLeft patternRight)
+    (PropEq concreteLeft concreteRight) = mergeBindings
+      [ unifyTypes typeVars patternLeft concreteLeft
+      , unifyTypes typeVars patternRight concreteRight
+      ]
+unifyTypes typeVars (Implies patternLeft patternRight)
+    (Implies concreteLeft concreteRight) = mergeBindings
+      [ unifyTypes typeVars patternLeft concreteLeft
+      , unifyTypes typeVars patternRight concreteRight
+      ]
+unifyTypes typeVars (NamedRef patternType patternTag)
+    (NamedRef concreteType concreteTag)
+    | patternTag == concreteTag = unifyTypes typeVars patternType concreteType
+unifyTypes typeVars (LevelConstrained _ patternType) concreteType =
+    unifyTypes typeVars patternType concreteType
+unifyTypes typeVars patternType (LevelConstrained _ concreteType) =
+    unifyTypes typeVars patternType concreteType
+unifyTypes _ patternType concreteType
+    | patternType == concreteType = Just Map.empty
+    | otherwise = Nothing
+
+alignBinder :: Maybe Name -> Maybe Name -> Expr -> Expr
+alignBinder (Just patternBinder) (Just concreteBinder) concreteCodomain
+  | patternBinder /= concreteBinder =
+      substTyVar concreteBinder (Id patternBinder) concreteCodomain
+alignBinder _ _ concreteCodomain = concreteCodomain
+
+unifyExistentialTypes :: HashSet Name -> [Var] -> [Var] -> Expr -> Expr
+                      -> Maybe (HashMap Name Expr)
+unifyExistentialTypes typeVars = go []
+  where
+    go renamings [] [] patternPayload concretePayload =
+      unifyTypes typeVars patternPayload (applyRenamings renamings concretePayload)
+    go renamings (patternBinder:patternRest) (concreteBinder:concreteRest)
+        patternPayload concretePayload =
+      mergeBindings
+        [ unifyTypes typeVars (typ patternBinder)
+            (applyRenamings renamings (typ concreteBinder))
+        , go ((name concreteBinder, name patternBinder):renamings)
+            patternRest concreteRest patternPayload concretePayload
+        ]
+    go _ _ _ _ _ = Nothing
+
+    applyRenamings renamings expression = Prelude.foldl
+      (\current (fromName, toName) -> substTyVar fromName (Id toName) current)
+      expression renamings
 
 compatibleLabel :: (Maybe Name, Expr) -> (Maybe Name, Expr) -> Bool
 compatibleLabel (patternName, _) (concreteName, _) =
@@ -481,7 +613,18 @@ compatibleLabel (patternName, _) (concreteName, _) =
 mergeBindings :: [Maybe (HashMap Name Expr)] -> Maybe (HashMap Name Expr)
 mergeBindings candidates = do
     bindings <- sequence candidates
-    pure (foldl (Map.unionWith const) Map.empty bindings)
+    Prelude.foldl mergeOne (Just Map.empty) bindings
+  where
+    mergeOne Nothing _ = Nothing
+    mergeOne (Just accumulated) next =
+      Prelude.foldl insertOne (Just accumulated) (Map.toList next)
+    insertOne Nothing _ = Nothing
+    insertOne (Just accumulated) (variable, concrete) =
+      case Map.lookup variable accumulated of
+        Nothing -> Just (Map.insert variable concrete accumulated)
+        Just existing
+          | existing == concrete -> Just accumulated
+          | otherwise -> Nothing
 
 -- | Apply a type substitution to a type expression.
 applyTypeSubst :: HashMap Name Expr -> Expr -> Expr
@@ -550,15 +693,28 @@ rewriteCallSitesWithSpec debug env allInstances allFunctions lam =
         (body lam) }
 
 rewriteExpr :: Bool -> Environment -> HashMap Name Lambda -> HashMap Name Lambda
-            -> HashMap Name Name -> Expr -> Expr
+            -> SpecializationTypeEnv -> Expr -> Expr
 rewriteExpr debug env allInstances allFunctions typeEnv = go
   where
     go expr = case expr of
+        Typed (App (Id funcName) args) resultType ->
+            let args' = map go args
+                rewritten
+                  | '\0' `elem` funcName = tryRewrite funcName args'
+                  | otherwise = tryRewriteFunction funcName args' (Just resultType)
+            in Typed (fromMaybe (App (Id funcName) args') rewritten) resultType
+        Typed (App function args) resultType
+          | Just funcName <- typedCalleeName function ->
+              let args' = map go args
+                  rewritten = if '\0' `elem` funcName
+                    then tryRewrite funcName args'
+                    else tryRewriteFunction funcName args' (Just resultType)
+              in Typed (fromMaybe (App (go function) args') rewritten) resultType
         App (Id funcName) args ->
             let args' = map go args
                 rewritten
                   | '\0' `elem` funcName = tryRewrite funcName args'
-                  | otherwise = tryRewriteFunction funcName args'
+                  | otherwise = tryRewriteFunction funcName args' Nothing
             in case rewritten of
                 Just newExpr -> newExpr
                 Nothing -> App (Id funcName) args'
@@ -566,7 +722,7 @@ rewriteExpr debug env allInstances allFunctions typeEnv = go
             let args' = map go args
             in case if '\0' `elem` funcName
                 then tryRewrite funcName args'
-                else tryRewriteFunction funcName args' of
+                else tryRewriteFunction funcName args' Nothing of
               Just newExpr -> newExpr
               Nothing -> App (go function) args'
         App (Function lam) args ->
@@ -610,9 +766,10 @@ rewriteExpr debug env allInstances allFunctions typeEnv = go
             Just instLam ->
                 let variables = genericTypeVariables instLam
                     valParams = sourceValueParams instLam
+                    valueArgs = sourceValueArgs instLam args'
                 in if null variables then Nothing
                    else case inferFunctionTypeSubst env typeEnv variables
-                            valParams args' of
+                            valParams valueArgs Nothing of
                        Nothing -> Nothing
                        Just typeSubst ->
                            let specTypes =
@@ -626,16 +783,18 @@ rewriteExpr debug env allInstances allFunctions typeEnv = go
                                     Just (App (Id specKey) args')
                                else Nothing
 
-    tryRewriteFunction functionName arguments =
+    tryRewriteFunction functionName arguments expectedResult =
       case Map.lookup functionName allFunctions of
         Nothing -> Nothing
         Just functionLambda ->
           let variables = genericTypeVariables functionLambda
-              valueParams = filter (not . isImplicitVar) (params functionLambda)
+              valueParams = sourceValueParams functionLambda
+              valueArguments = sourceValueArgs functionLambda arguments
           in if null variables
             then Nothing
             else case inferFunctionTypeSubst env typeEnv variables valueParams
-                    arguments of
+                    valueArguments (fmap (\actualResult ->
+                      (lamType functionLambda, actualResult)) expectedResult) of
               Nothing -> Nothing
               Just substitution ->
                 let labels =
@@ -690,13 +849,27 @@ splitOn sep s =
         (_:rs) -> splitOn sep rs
 
 -- | Build type env from params (same as Monomorphize.buildTypeEnv but local).
-buildTypeEnvFromParams :: [Var] -> HashMap Name Name
+buildTypeEnvFromParams :: [Var] -> SpecializationTypeEnv
 buildTypeEnvFromParams = Map.fromList . mapMaybe extract
   where
     extract (Var _ (Implicit _) _) = Nothing
+    extract (Var _ UNDEFINED _) = Nothing
+    extract (Var n t _) = Just (n, stripTypeAnnotation t)
+
+    stripTypeAnnotation (Typed _ annotation) = stripTypeAnnotation annotation
+    stripTypeAnnotation (LevelConstrained _ inner) = stripTypeAnnotation inner
+    stripTypeAnnotation other = other
+
+-- Legacy semantic-dispatch resolution needs only the nominal head. Keep that
+-- lossy view local; specialization itself must preserve complete type terms so
+-- List(String), Array(Byte), and other parameterized carriers remain distinct.
+buildDispatchTypeEnvFromParams :: [Var] -> HashMap Name Name
+buildDispatchTypeEnvFromParams = Map.fromList . mapMaybe extract
+  where
+    extract (Var _ (Implicit _) _) = Nothing
     extract (Var n t _) = case exprToTypeName' t of
-        Just tn -> Just (n, tn)
-        Nothing -> Nothing
+      Just typeName -> Just (n, typeName)
+      Nothing -> Nothing
 
 -- | Extract concrete type name from type expr.
 exprToTypeName' :: Expr -> Maybe Name
@@ -719,6 +892,20 @@ typedCalleeName expression = case expression of
 sourceValueParams :: Lambda -> [Var]
 sourceValueParams lambda = Prelude.drop (Prelude.length (lamRequires lambda))
   (filter (not . isImplicitVar) (params lambda))
+
+-- Checked planning calls may already carry one leading evidence argument for
+-- each `requires` clause. Earlier Surface forms do not. Match against the
+-- user-visible argument telescope in either representation while retaining
+-- the original argument list in the rewritten call.
+sourceValueArgs :: Lambda -> [Expr] -> [Expr]
+sourceValueArgs lambda arguments
+  | Prelude.length arguments ==
+      Prelude.length valueParameters + evidenceCount =
+      Prelude.drop evidenceCount arguments
+  | otherwise = arguments
+  where
+    evidenceCount = Prelude.length (lamRequires lambda)
+    valueParameters = sourceValueParams lambda
 
 -- | Build handler ops map (mirrors Monomorphize.buildHandlerOpsMap).
 buildHandlerOpsMapForSpec :: Name -> Environment -> HashMap Name Lambda

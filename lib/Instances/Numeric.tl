@@ -5,6 +5,7 @@
 module Instances.Numeric;
 import Core;
 import Algebra;
+import String;
 
 // ============================================================================
 // Int
@@ -236,15 +237,13 @@ instance Show(UInt64) = intrinsic;
 instance Eq(Char) = intrinsic;
 instance Ord(Char) = intrinsic;
 instance Show(Char) = intrinsic;
-instance Enum(Char) = intrinsic;
 instance Hashable(Char) = intrinsic;
 
 // ============================================================================
 // String
 // ============================================================================
 
-instance StringOps(String) = intrinsic;
-instance StringExt(String) = intrinsic;
+instance Textual(String) = intrinsic;
 instance Eq(String) = intrinsic;
 instance Ord(String) = intrinsic;
 instance Show(String) = intrinsic;
@@ -259,18 +258,4 @@ instance Semigroup(String) = {
 instance Monoid(String) = {
     function combine(x:String, y:String) : String = concat(x, y);
     value empty : String = ""
-};
-
-/// StringLike instance for the primitive String type.
-instance StringLike(String) = {
-    function byteLength(s:String) : Int = length(s);
-    function strSlice(s:String, start:Int, end:Int) : String = substring(s, start, end);
-    function strDecodeAt(s:String, byteOffset:Int) : Maybe(Pair(Char, Int)) =
-        if byteOffset >= length(s) then Nothing
-        else Just(Pair(charAt(s, byteOffset), byteOffset + 1));
-    function strIndexOf(haystack:String, needle:String) : Int = indexOf(haystack, needle);
-    function strFromChar(c:Char) : String = fromChar(c);
-    function strToUpper(s:String) : String = toUpper(s);
-    function strToLower(s:String) : String = toLower(s);
-    function strReplace(s:String, old:String, new:String) : String = replace(s, old, new)
 };

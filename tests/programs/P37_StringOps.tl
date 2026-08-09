@@ -1,4 +1,4 @@
-// P37: String algebra operations — split, join, fromChar, Semigroup/Monoid, StringLike
+// P37: Textual String operations: split, join, scalar conversion, and monoids.
 
 // t1: split basic
 function t1() : List(String) = split("hello world foo", " ");

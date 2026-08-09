@@ -20,18 +20,17 @@ Interop composes existing abstractions rather than adding one FFI sublanguage:
 
 ## 2. Contract First
 
-Use an algebra for pure behavior over values:
+Use an algebra for pure behavior over values. The standard `Textual` algebra is
+the canonical example: code depends on scalar-indexed text behavior rather than
+on one storage encoding or host class.
 
 ```tulam
-algebra StringLike(s:Type) = {
-    function concat(x:s, y:s) : s;
-    function charLength(x:s) : Int;
-    function substring(x:s, start:Int, end:Int) : s;
-
-    law concatAssociativity(x:s, y:s, z:s) =
-        concat(concat(x,y),z) === concat(x,concat(y,z))
-};
+function surround[text:Type](left:text, item:text, right:text) : text
+    requires Textual(text) = concat(left, concat(item, right));
 ```
+
+The complete `Textual` member set and its scalar-indexing rules are normative
+in [LanguageReference.md](LanguageReference.md#1110-unicode-text-and-utf-8).
 
 Use a class for nominal object identity, inheritance, and dynamic methods. Use
 an effect for operations whose observation involves mutation, I/O, control,
@@ -42,14 +41,16 @@ contract independent of deployment.
 
 ## 3. Portable Implementation
 
-Where practical, provide a portable implementation:
+Where practical, provide a portable implementation. `Utf8` is the standard
+example: it is an opaque, validated canonical UTF-8 value implemented in Tulam
+and usable on every target independently of that target's preferred host string
+type.
 
 ```tulam
-instance StringLike(Str) = {
-    function concat(x,y) = appendUtf8(x,y);
-    function charLength(x) = countCodePoints(x);
-    function substring(x,start,end) = sliceCodePoints(x,start,end)
-};
+function portableRoundTrip(item:String) : String =
+    decodeUtf8(encodeUtf8(item));
+
+function portableLength(item:Utf8) : Int = length(item);
 ```
 
 A portable implementation is strongly preferred for language-level structures,
@@ -67,11 +68,7 @@ Target blocks scope implementations, not contracts:
 
 ```tulam
 target dotnet {
-    instance StringLike(Str) = {
-        function concat(x,y) = intrinsic;
-        function charLength(x) = intrinsic;
-        function substring(x,start,end) = intrinsic
-    };
+    instance Textual(String) = intrinsic;
 };
 ```
 
@@ -92,16 +89,31 @@ They cannot create public target-only declarations in a portable module.
 
 ## 5. Representations
 
-Use `repr` when the foreign/native storage differs from the semantic value:
+Use `repr` when the foreign/native storage differs from the semantic value. A
+provider can map canonical `String` to its host string while portable `Utf8`
+continues to compile as an ordinary Tulam type:
 
 ```tulam
 target dotnet {
-    repr Str as SystemString where {
-        function toRepr(value) = intrinsic;
-        function fromRepr(value) = intrinsic
+    repr String as SystemString where {
+        function toRepr(value:String) : SystemString = intrinsic;
+        function fromRepr(value:SystemString) : String = intrinsic
     };
 };
 ```
+
+The provider then maps `Textual(String)` operations to checked `System.String`
+operations. `Textual(Utf8)` remains the portable implementation of the same API.
+Consequently generic text code works with either type without an FFI-flavored
+call surface. The native provider chooses validated UTF-8 for canonical
+`String`, so its `repr String as Utf8` conversions erase to identity.
+
+These roles must not be collapsed:
+
+- `String` is the target-independent semantic text type;
+- `Utf8` is the portable validated byte representation and fallback text type;
+- `SystemString` is a provider-owned foreign/host representation;
+- `repr` relates storage identities, while `Textual` relates behavior.
 
 `repr` is based on `Iso` for a total round trip or `Embed` for a restricted
 domain. A lossy conversion is `Convertible`, not a representation identity.
@@ -217,6 +229,10 @@ Examples:
   in Unicode scalar indices;
 - platform collection iteration with unstable order cannot implement a stable
   traversal law.
+
+For text, a provider must adapt UTF-16 indices or choose another implementation
+for `Textual.charAt`, `slice`, and `indexOf`; binding those members directly to
+code-unit operations would violate the canonical contract.
 
 Only proved or build-trusted laws license optimizer rewrites. Conformance tests
 compare native and portable observations.

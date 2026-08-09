@@ -8,10 +8,10 @@
       "backends": ["frontend", "llvm"],
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
-        "features": 116,
-        "programs": 189,
-        "resultRows": 189,
-        "passRows": 175,
+        "features": 120,
+        "programs": 197,
+        "resultRows": 197,
+        "passRows": 183,
         "knownGapRows": 14,
         "failures": 0,
         "unexpectedPasses": 0
@@ -96,7 +96,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 52, "nativeAssertions": 270, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 54, "nativeAssertions": 342, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "tulam-toolchain"]
     },

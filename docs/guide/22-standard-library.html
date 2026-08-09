@@ -120,7 +120,7 @@
 <h2 id="effects-and-mutable-facilities">Effects and mutable facilities</h2>
 <p><code>Effect</code> declares console, file, exception, state, and sequencing contracts plus standard handlers. <code>Mutable</code> supplies explicit references and mutable arrays. Effects remain visible in function types.</p>
 <h2 id="representation-strings-simd-and-mathematics">Representation, strings, SIMD, and mathematics</h2>
-<p><code>Repr</code> contains representation mappings and is separate from semantic reflection; string modules distinguish primitive and UTF-8-oriented abstractions; <code>SIMD</code> defines vector and lane facilities. Mathematical modules cover numeric, linear algebra, statistics, transforms, optimization, and random APIs as their implementations mature.</p>
+<p><code>Repr</code> contains representation mappings and is separate from semantic reflection. <code>String</code> defines Unicode scalar semantics and the representation- independent <code>Textual</code> algebra; <code>Utf8</code> supplies the portable validated canonical UTF-8 implementation. Targets may map semantic <code>String</code> to a host string while retaining <code>Utf8</code> as an ordinary portable type. <code>SIMD</code> defines vector and lane facilities. Mathematical modules cover numeric, linear algebra, statistics, transforms, optimization, and random APIs as their implementations mature.</p>
 <h2 id="backend-layer">Backend layer</h2>
 <p><code>Backend.LLVM.Native</code> supplies current native intrinsics and handlers. Programs should depend on portable contracts where possible and leave provider selection to target refinement.</p>
 <h2 id="navigating-the-library">Navigating the library</h2>

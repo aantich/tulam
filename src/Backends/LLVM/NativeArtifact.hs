@@ -425,7 +425,8 @@ providerPlanEventFields (Right providerPlan) =
 providerDecisionSummary :: [ProviderDecision] -> String
 providerDecisionSummary [] = "none"
 providerDecisionSummary decisions = intercalate "," $ take 16 $ nub
-  [ clean (providerDecisionCanonical decision)
+  [ clean (providerDecisionCaller decision)
+      ++ "->" ++ clean (providerDecisionCanonical decision)
       ++ "=" ++ providerDecisionOutcome decision
       ++ ":" ++ clean (providerDecisionTarget decision)
   | decision <- decisions

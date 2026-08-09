@@ -44,10 +44,12 @@ static_assert(offsetof(RuntimeArray, payload) == 24,
 
 struct RuntimeString {
     tlm::Header header;
-    int64_t length;
+    int64_t byte_length;
+    int64_t scalar_length;
+    uint64_t stable_hash;
     char payload[];
 };
-static_assert(offsetof(RuntimeString, payload) == 16,
+static_assert(offsetof(RuntimeString, payload) == 32,
     "managed string payload offset must remain stable");
 
 struct ExternalAllocation {
@@ -757,7 +759,7 @@ extern "C" uint16_t tlm_get_tag(tlm::Object* obj) {
 
 // ---- Printing ----
 
-static const char* stringData(const void* value);
+static const RuntimeString* runtimeString(const void* value);
 
 extern "C" void tlm_print_int(int64_t val) {
     std::printf("%lld", static_cast<long long>(val));
@@ -768,7 +770,9 @@ extern "C" void tlm_print_float(double val) {
 }
 
 extern "C" void tlm_print_string(const char* s) {
-    std::printf("%s", stringData(s));
+    const RuntimeString* string = runtimeString(s);
+    std::fwrite(string->payload, 1,
+        static_cast<size_t>(string->byte_length), stdout);
 }
 
 extern "C" void tlm_print_newline() {
@@ -806,19 +810,43 @@ extern "C" void tlm_print_bool(int32_t val) {
 
 static bool isManagedObject(const tlm::Object* obj);
 
-static const char* stringData(const void* value) {
-    if (!value) return "";
-    auto* object = reinterpret_cast<const tlm::Object*>(value);
-    if (isManagedObject(object)) {
-        const auto descriptor = descriptorCopy(object->header.layout_id);
-        if (descriptor.flags & LAYOUT_VARIABLE_STRING) {
-            return reinterpret_cast<const RuntimeString*>(value)->payload;
-        }
+static const RuntimeString* runtimeString(const void* value) {
+    if (!value) {
+        std::fprintf(stderr, "tulam runtime error: null String value\n");
+        std::abort();
     }
-    return static_cast<const char*>(value);
+    return static_cast<const RuntimeString*>(value);
 }
 
-static const char* makeManagedString(const char* source, size_t length) {
+static size_t utf8SequenceLength(unsigned char lead) {
+    if (lead < 0x80) return 1;
+    if (lead < 0xE0) return 2;
+    if (lead < 0xF0) return 3;
+    return 4;
+}
+
+static int64_t countUtf8Scalars(const char* source, size_t length) {
+    int64_t count = 0;
+    for (size_t offset = 0; offset < length;
+            offset += utf8SequenceLength(
+                static_cast<unsigned char>(source[offset]))) {
+        ++count;
+    }
+    return count;
+}
+
+static uint64_t stableStringHash(const char* source, size_t length) {
+    uint64_t hash = UINT64_C(14695981039346656037);
+    for (size_t index = 0; index < length; ++index) {
+        hash ^= static_cast<unsigned char>(source[index]);
+        hash *= UINT64_C(1099511628211);
+    }
+    return hash;
+}
+
+static RuntimeString* allocateManagedString(size_t length,
+                                             int64_t scalarLength,
+                                             uint64_t stableHash) {
     if (length > std::numeric_limits<size_t>::max()
             - offsetof(RuntimeString, payload) - 1) {
         std::fprintf(stderr, "tulam runtime error: string size overflow\n");
@@ -831,37 +859,142 @@ static const char* makeManagedString(const char* source, size_t length) {
         std::abort();
     }
     new (&string->header) tlm::Header(requiredLayoutId("runtime:string"));
-    string->length = static_cast<int64_t>(length);
-    std::memcpy(string->payload, source, length);
+    string->byte_length = static_cast<int64_t>(length);
+    string->scalar_length = scalarLength;
+    string->stable_hash = stableHash;
     string->payload[length] = '\0';
     registerExternalAllocation(reinterpret_cast<tlm::Object*>(string), bytes);
     noteAllocation(bytes, false);
+    return string;
+}
+
+static const char* makeManagedStringKnown(const char* source, size_t length,
+                                           int64_t scalarLength,
+                                           uint64_t stableHash) {
+    RuntimeString* string = allocateManagedString(
+        length, scalarLength, stableHash);
+    std::memcpy(string->payload, source, length);
     return reinterpret_cast<const char*>(string);
 }
 
+static const char* makeManagedString(const char* source, size_t length) {
+    return makeManagedStringKnown(source, length,
+        countUtf8Scalars(source, length), stableStringHash(source, length));
+}
+
+extern "C" const char* tlm_string_from_utf8(const char* source,
+                                               int64_t length) {
+    if (!source || length < 0) {
+        std::fprintf(stderr, "tulam runtime error: invalid UTF-8 input\n");
+        std::abort();
+    }
+    return makeManagedString(source, static_cast<size_t>(length));
+}
+
+static const char* retainString(const RuntimeString* string) {
+    tlm_rc_inc(reinterpret_cast<tlm::Object*>(
+        const_cast<RuntimeString*>(string)));
+    return reinterpret_cast<const char*>(string);
+}
+
+static size_t scalarByteOffset(const RuntimeString* string, int64_t index) {
+    size_t offset = 0;
+    for (int64_t scalar = 0; scalar < index; ++scalar) {
+        offset += utf8SequenceLength(
+            static_cast<unsigned char>(string->payload[offset]));
+    }
+    return offset;
+}
+
+static uint32_t decodeScalar(const char* source, size_t* width) {
+    const auto first = static_cast<unsigned char>(source[0]);
+    if (first < 0x80) {
+        *width = 1;
+        return first;
+    }
+    if (first < 0xE0) {
+        *width = 2;
+        return ((first & 0x1Fu) << 6)
+            | (static_cast<unsigned char>(source[1]) & 0x3Fu);
+    }
+    if (first < 0xF0) {
+        *width = 3;
+        return ((first & 0x0Fu) << 12)
+            | ((static_cast<unsigned char>(source[1]) & 0x3Fu) << 6)
+            | (static_cast<unsigned char>(source[2]) & 0x3Fu);
+    }
+    *width = 4;
+    return ((first & 0x07u) << 18)
+        | ((static_cast<unsigned char>(source[1]) & 0x3Fu) << 12)
+        | ((static_cast<unsigned char>(source[2]) & 0x3Fu) << 6)
+        | (static_cast<unsigned char>(source[3]) & 0x3Fu);
+}
+
+static size_t encodeScalar(uint32_t scalar, char output[4]) {
+    if (scalar < 0x80) {
+        output[0] = static_cast<char>(scalar);
+        return 1;
+    }
+    if (scalar < 0x800) {
+        output[0] = static_cast<char>(0xC0u | (scalar >> 6));
+        output[1] = static_cast<char>(0x80u | (scalar & 0x3Fu));
+        return 2;
+    }
+    if (scalar < 0x10000) {
+        output[0] = static_cast<char>(0xE0u | (scalar >> 12));
+        output[1] = static_cast<char>(0x80u | ((scalar >> 6) & 0x3Fu));
+        output[2] = static_cast<char>(0x80u | (scalar & 0x3Fu));
+        return 3;
+    }
+    output[0] = static_cast<char>(0xF0u | (scalar >> 18));
+    output[1] = static_cast<char>(0x80u | ((scalar >> 12) & 0x3Fu));
+    output[2] = static_cast<char>(0x80u | ((scalar >> 6) & 0x3Fu));
+    output[3] = static_cast<char>(0x80u | (scalar & 0x3Fu));
+    return 4;
+}
+
+static int compareBytes(const char* left, const char* right, size_t length) {
+    for (size_t index = 0; index < length; ++index) {
+        const unsigned char leftByte = static_cast<unsigned char>(left[index]);
+        const unsigned char rightByte = static_cast<unsigned char>(right[index]);
+        if (leftByte < rightByte) return -1;
+        if (leftByte > rightByte) return 1;
+    }
+    return 0;
+}
+
+static int compareStrings(const RuntimeString* left,
+                          const RuntimeString* right) {
+    const size_t shared = static_cast<size_t>(std::min(
+        left->byte_length, right->byte_length));
+    const int comparison = compareBytes(left->payload, right->payload, shared);
+    if (comparison != 0) return comparison;
+    if (left->byte_length < right->byte_length) return -1;
+    if (left->byte_length > right->byte_length) return 1;
+    return 0;
+}
+
 extern "C" const char* __string_concat(const char* a, const char* b) {
-    const char* left = stringData(a);
-    const char* right = stringData(b);
-    const size_t la = std::strlen(left);
-    const size_t lb = std::strlen(right);
+    const RuntimeString* left = runtimeString(a);
+    const RuntimeString* right = runtimeString(b);
+    const size_t la = static_cast<size_t>(left->byte_length);
+    const size_t lb = static_cast<size_t>(right->byte_length);
+    if (la == 0) return retainString(right);
+    if (lb == 0) return retainString(left);
     if (la > std::numeric_limits<size_t>::max() - lb) {
         std::fprintf(stderr, "tulam runtime error: string size overflow\n");
         std::abort();
     }
-    char* buffer = static_cast<char*>(std::malloc(la + lb));
-    if (!buffer && la + lb != 0) {
-        std::fprintf(stderr, "tulam runtime error: out of memory\n");
-        std::abort();
-    }
-    std::memcpy(buffer, left, la);
-    std::memcpy(buffer + la, right, lb);
-    const char* result = makeManagedString(buffer ? buffer : "", la + lb);
-    std::free(buffer);
-    return result;
+    RuntimeString* result = allocateManagedString(la + lb,
+        left->scalar_length + right->scalar_length, 0);
+    std::memcpy(result->payload, left->payload, la);
+    std::memcpy(result->payload + la, right->payload, lb);
+    result->stable_hash = stableStringHash(result->payload, la + lb);
+    return reinterpret_cast<const char*>(result);
 }
 
 extern "C" void __print_string(const char* s) {
-    std::printf("%s", stringData(s));
+    tlm_print_string(s);
 }
 
 extern "C" void __print_newline() {
@@ -882,73 +1015,353 @@ extern "C" const char* __show_f64(double val) {
 }
 
 extern "C" const char* __show_bool(int64_t val) {
-    return val ? "True" : "False";
+    const char* text = val ? "True" : "False";
+    return makeManagedString(text, std::strlen(text));
 }
 
 extern "C" const char* __show_char(int32_t c) {
-    char buf[16];
-    if (c == '\n')      std::snprintf(buf, sizeof(buf), "'\\n'");
-    else if (c == '\t') std::snprintf(buf, sizeof(buf), "'\\t'");
-    else if (c == '\r') std::snprintf(buf, sizeof(buf), "'\\r'");
-    else if (c == '\\') std::snprintf(buf, sizeof(buf), "'\\\\'" );
-    else if (c == '\'') std::snprintf(buf, sizeof(buf), "'\\''" );
-    else if (c >= 32 && c < 127) std::snprintf(buf, sizeof(buf), "'%c'", static_cast<char>(c));
-    else std::snprintf(buf, sizeof(buf), "'\\x%X'", static_cast<unsigned>(c));
-    return makeManagedString(buf, std::strlen(buf));
+    char buffer[24];
+    const uint32_t scalar = static_cast<uint32_t>(c);
+    if (scalar == 0) std::snprintf(buffer, sizeof(buffer), "'\\0'");
+    else if (scalar == '\n') std::snprintf(buffer, sizeof(buffer), "'\\n'");
+    else if (scalar == '\r') std::snprintf(buffer, sizeof(buffer), "'\\r'");
+    else if (scalar == '\t') std::snprintf(buffer, sizeof(buffer), "'\\t'");
+    else if (scalar == '\\') std::snprintf(buffer, sizeof(buffer), "'\\\\'");
+    else if (scalar == '\'') std::snprintf(buffer, sizeof(buffer), "'\\''");
+    else if (scalar >= 32 && scalar <= 126) {
+        std::snprintf(buffer, sizeof(buffer), "'%c'", static_cast<char>(scalar));
+    } else {
+        std::snprintf(buffer, sizeof(buffer), "'\\u{%X}'", scalar);
+    }
+    return makeManagedString(buffer, std::strlen(buffer));
 }
 
 extern "C" const char* __string_show(const char* s) {
-    const char* source = stringData(s);
-    const size_t len = std::strlen(source);
-    char* buffer = static_cast<char*>(std::malloc(len + 2));
-    if (!buffer) {
-        std::fprintf(stderr, "tulam runtime error: out of memory\n");
-        std::abort();
+    const RuntimeString* source = runtimeString(s);
+    const size_t sourceLength = static_cast<size_t>(source->byte_length);
+    size_t shownLength = 2;
+    size_t offset = 0;
+    while (offset < sourceLength) {
+        size_t width = 0;
+        const uint32_t scalar = decodeScalar(source->payload + offset, &width);
+        switch (scalar) {
+        case 0:
+        case '\n':
+        case '\r':
+        case '\t':
+        case '\\':
+        case '"':
+            shownLength += 2;
+            break;
+        default:
+            if (scalar >= 32 && scalar <= 126) shownLength += 1;
+            else {
+                uint32_t remaining = scalar;
+                size_t digits = 1;
+                while (remaining >= 16) {
+                    remaining >>= 4;
+                    ++digits;
+                }
+                shownLength += 4 + digits;
+            }
+            break;
+        }
+        offset += width;
     }
-    buffer[0] = '"';
-    std::memcpy(buffer + 1, source, len);
-    buffer[len + 1] = '"';
-    const char* result = makeManagedString(buffer, len + 2);
-    std::free(buffer);
-    return result;
+    RuntimeString* shown = allocateManagedString(
+        shownLength, static_cast<int64_t>(shownLength), 0);
+    size_t output = 0;
+    shown->payload[output++] = '"';
+    offset = 0;
+    while (offset < sourceLength) {
+        size_t width = 0;
+        const uint32_t scalar = decodeScalar(source->payload + offset, &width);
+        const bool escaped = scalar == 0 || scalar == '\n' || scalar == '\r'
+            || scalar == '\t' || scalar == '\\' || scalar == '"';
+        if (escaped) {
+            shown->payload[output++] = '\\';
+            switch (scalar) {
+            case 0: shown->payload[output++] = '0'; break;
+            case '\n': shown->payload[output++] = 'n'; break;
+            case '\r': shown->payload[output++] = 'r'; break;
+            case '\t': shown->payload[output++] = 't'; break;
+            case '\\': shown->payload[output++] = '\\'; break;
+            default: shown->payload[output++] = '"'; break;
+            }
+        } else {
+            if (scalar >= 32 && scalar <= 126) {
+                shown->payload[output++] = static_cast<char>(scalar);
+            } else {
+                static const char hex[] = "0123456789ABCDEF";
+                char digits[8];
+                size_t digitCount = 0;
+                uint32_t remaining = scalar;
+                do {
+                    digits[digitCount++] = hex[remaining & 0xFu];
+                    remaining >>= 4;
+                } while (remaining != 0);
+                shown->payload[output++] = '\\';
+                shown->payload[output++] = 'u';
+                shown->payload[output++] = '{';
+                while (digitCount > 0) {
+                    shown->payload[output++] = digits[--digitCount];
+                }
+                shown->payload[output++] = '}';
+            }
+        }
+        offset += width;
+    }
+    shown->payload[output++] = '"';
+    shown->stable_hash = stableStringHash(shown->payload, output);
+    return reinterpret_cast<const char*>(shown);
 }
 
 // ---- String comparison & query ----
 
 extern "C" int64_t __string_length(const char* s) {
-    return static_cast<int64_t>(std::strlen(stringData(s)));
+    return runtimeString(s)->scalar_length;
+}
+
+extern "C" int64_t __string_utf8_byte_length(const char* s) {
+    return runtimeString(s)->byte_length;
+}
+
+extern "C" int64_t __string_hash(const char* s) {
+    const uint64_t hash = runtimeString(s)->stable_hash;
+    int64_t result = 0;
+    std::memcpy(&result, &hash, sizeof(result));
+    return result;
 }
 
 extern "C" int64_t __string_eq(const char* a, const char* b) {
-    return std::strcmp(stringData(a), stringData(b)) == 0 ? 1 : 0;
+    const RuntimeString* left = runtimeString(a);
+    const RuntimeString* right = runtimeString(b);
+    return left->byte_length == right->byte_length
+        && compareBytes(left->payload, right->payload,
+            static_cast<size_t>(left->byte_length)) == 0 ? 1 : 0;
 }
 
 extern "C" int64_t __string_neq(const char* a, const char* b) {
-    return std::strcmp(stringData(a), stringData(b)) != 0 ? 1 : 0;
+    return __string_eq(a, b) ? 0 : 1;
 }
 
 extern "C" int64_t __string_lt(const char* a, const char* b) {
-    return std::strcmp(stringData(a), stringData(b)) < 0 ? 1 : 0;
+    return compareStrings(runtimeString(a), runtimeString(b)) < 0 ? 1 : 0;
 }
 
 extern "C" int64_t __string_le(const char* a, const char* b) {
-    return std::strcmp(stringData(a), stringData(b)) <= 0 ? 1 : 0;
+    return compareStrings(runtimeString(a), runtimeString(b)) <= 0 ? 1 : 0;
 }
 
 extern "C" int64_t __string_gt(const char* a, const char* b) {
-    return std::strcmp(stringData(a), stringData(b)) > 0 ? 1 : 0;
+    return compareStrings(runtimeString(a), runtimeString(b)) > 0 ? 1 : 0;
 }
 
 extern "C" int64_t __string_ge(const char* a, const char* b) {
-    return std::strcmp(stringData(a), stringData(b)) >= 0 ? 1 : 0;
+    return compareStrings(runtimeString(a), runtimeString(b)) >= 0 ? 1 : 0;
 }
 
-// ---- Char operations ----
+extern "C" int32_t __string_char_at_unchecked(const char* s, int64_t index) {
+    const RuntimeString* string = runtimeString(s);
+    size_t width = 0;
+    return static_cast<int32_t>(decodeScalar(
+        string->payload + scalarByteOffset(string, index), &width));
+}
 
-extern "C" int32_t __char_succ(int32_t c) { return c + 1; }
-extern "C" int32_t __char_pred(int32_t c) { return c - 1; }
-extern "C" int32_t __int_to_char(int64_t i) { return static_cast<int32_t>(i); }
-extern "C" int64_t __char_to_int(int32_t c) { return static_cast<int64_t>(c); }
+extern "C" const char* __string_slice_unchecked(const char* s,
+                                                   int64_t start,
+                                                   int64_t end) {
+    const RuntimeString* string = runtimeString(s);
+    if (start == 0 && end == string->scalar_length) return retainString(string);
+    const size_t byteStart = scalarByteOffset(string, start);
+    const size_t byteEnd = scalarByteOffset(string, end);
+    return makeManagedStringKnown(string->payload + byteStart,
+        byteEnd - byteStart, end - start,
+        stableStringHash(string->payload + byteStart, byteEnd - byteStart));
+}
+
+extern "C" int64_t __string_index_of(const char* haystackValue,
+                                        const char* needleValue) {
+    const RuntimeString* haystack = runtimeString(haystackValue);
+    const RuntimeString* needle = runtimeString(needleValue);
+    if (needle->byte_length == 0) return 0;
+    if (needle->byte_length > haystack->byte_length) return -1;
+    size_t offset = 0;
+    int64_t scalar = 0;
+    const size_t last = static_cast<size_t>(
+        haystack->byte_length - needle->byte_length);
+    while (offset <= last) {
+        if (compareBytes(haystack->payload + offset, needle->payload,
+                static_cast<size_t>(needle->byte_length)) == 0) return scalar;
+        offset += utf8SequenceLength(
+            static_cast<unsigned char>(haystack->payload[offset]));
+        ++scalar;
+    }
+    return -1;
+}
+
+static bool isAsciiWhitespaceByte(unsigned char byte) {
+    return byte == 32 || (byte >= 9 && byte <= 13);
+}
+
+extern "C" const char* __string_trim_ascii(const char* s) {
+    const RuntimeString* string = runtimeString(s);
+    size_t start = 0;
+    size_t end = static_cast<size_t>(string->byte_length);
+    while (start < end && isAsciiWhitespaceByte(
+            static_cast<unsigned char>(string->payload[start]))) ++start;
+    while (end > start && isAsciiWhitespaceByte(
+            static_cast<unsigned char>(string->payload[end - 1]))) --end;
+    if (start == 0 && end == static_cast<size_t>(string->byte_length)) {
+        return retainString(string);
+    }
+    return makeManagedString(string->payload + start, end - start);
+}
+
+static const char* mapAsciiCase(const RuntimeString* string, bool upper) {
+    const size_t length = static_cast<size_t>(string->byte_length);
+    bool changed = false;
+    for (size_t index = 0; index < length; ++index) {
+        const unsigned char byte =
+            static_cast<unsigned char>(string->payload[index]);
+        changed = changed || (upper && byte >= 'a' && byte <= 'z')
+            || (!upper && byte >= 'A' && byte <= 'Z');
+    }
+    if (!changed) return retainString(string);
+    RuntimeString* result = allocateManagedString(
+        length, string->scalar_length, 0);
+    for (size_t index = 0; index < length; ++index) {
+        const unsigned char byte =
+            static_cast<unsigned char>(string->payload[index]);
+        if (upper && byte >= 'a' && byte <= 'z') {
+            result->payload[index] = static_cast<char>(byte - ('a' - 'A'));
+        } else if (!upper && byte >= 'A' && byte <= 'Z') {
+            result->payload[index] = static_cast<char>(byte + ('a' - 'A'));
+        } else {
+            result->payload[index] = string->payload[index];
+        }
+    }
+    result->stable_hash = stableStringHash(result->payload, length);
+    return reinterpret_cast<const char*>(result);
+}
+
+extern "C" const char* __string_to_ascii_upper(const char* s) {
+    return mapAsciiCase(runtimeString(s), true);
+}
+
+extern "C" const char* __string_to_ascii_lower(const char* s) {
+    return mapAsciiCase(runtimeString(s), false);
+}
+
+extern "C" int64_t __string_starts_with(const char* s, const char* prefix) {
+    const RuntimeString* string = runtimeString(s);
+    const RuntimeString* wanted = runtimeString(prefix);
+    return wanted->byte_length <= string->byte_length
+        && compareBytes(string->payload, wanted->payload,
+            static_cast<size_t>(wanted->byte_length)) == 0 ? 1 : 0;
+}
+
+extern "C" int64_t __string_ends_with(const char* s, const char* suffix) {
+    const RuntimeString* string = runtimeString(s);
+    const RuntimeString* wanted = runtimeString(suffix);
+    if (wanted->byte_length > string->byte_length) return 0;
+    return compareBytes(string->payload
+            + static_cast<size_t>(string->byte_length - wanted->byte_length),
+        wanted->payload, static_cast<size_t>(wanted->byte_length)) == 0 ? 1 : 0;
+}
+
+extern "C" const char* __string_replace(const char* s, const char* oldValue,
+                                           const char* replacementValue) {
+    const RuntimeString* string = runtimeString(s);
+    const RuntimeString* old = runtimeString(oldValue);
+    const RuntimeString* replacement = runtimeString(replacementValue);
+    if (old->byte_length == 0 || old->byte_length > string->byte_length) {
+        return retainString(string);
+    }
+    const size_t length = static_cast<size_t>(string->byte_length);
+    const size_t oldLength = static_cast<size_t>(old->byte_length);
+    const size_t replacementLength =
+        static_cast<size_t>(replacement->byte_length);
+    size_t offset = 0;
+    size_t matches = 0;
+    while (offset < length) {
+        if (oldLength <= length - offset
+                && compareBytes(string->payload + offset, old->payload,
+                    oldLength) == 0) {
+            offset += oldLength;
+            ++matches;
+        } else {
+            offset += utf8SequenceLength(
+                static_cast<unsigned char>(string->payload[offset]));
+        }
+    }
+    if (matches == 0) return retainString(string);
+    size_t resultLength = length;
+    if (replacementLength >= oldLength) {
+        const size_t growth = replacementLength - oldLength;
+        if (growth != 0 && matches >
+                (std::numeric_limits<size_t>::max() - length) / growth) {
+            std::fprintf(stderr, "tulam runtime error: string size overflow\n");
+            std::abort();
+        }
+        resultLength += matches * growth;
+    } else {
+        resultLength -= matches * (oldLength - replacementLength);
+    }
+    const int64_t scalarLength = string->scalar_length
+        + static_cast<int64_t>(matches)
+            * (replacement->scalar_length - old->scalar_length);
+    RuntimeString* result = allocateManagedString(
+        resultLength, scalarLength, 0);
+    offset = 0;
+    size_t output = 0;
+    while (offset < length) {
+        if (oldLength <= length - offset
+                && compareBytes(string->payload + offset, old->payload,
+                    oldLength) == 0) {
+            std::memcpy(result->payload + output, replacement->payload,
+                replacementLength);
+            output += replacementLength;
+            offset += oldLength;
+        } else {
+            const size_t width = utf8SequenceLength(
+                static_cast<unsigned char>(string->payload[offset]));
+            std::memcpy(result->payload + output,
+                string->payload + offset, width);
+            output += width;
+            offset += width;
+        }
+    }
+    result->stable_hash = stableStringHash(result->payload, output);
+    return reinterpret_cast<const char*>(result);
+}
+
+extern "C" const char* __string_from_char(int32_t c) {
+    char encoded[4];
+    const size_t length = encodeScalar(static_cast<uint32_t>(c), encoded);
+    return makeManagedStringKnown(encoded, length, 1,
+        stableStringHash(encoded, length));
+}
+
+extern "C" const char* utf8AssumeValid(const void* bytesValue) {
+    const RuntimeArray* bytes = static_cast<const RuntimeArray*>(bytesValue);
+    if (!bytes || bytes->element_bytes != 1 || bytes->length < 0) {
+        std::fprintf(stderr, "tulam runtime error: invalid UTF-8 byte array\n");
+        std::abort();
+    }
+    return makeManagedString(reinterpret_cast<const char*>(bytes->payload),
+        static_cast<size_t>(bytes->length));
+}
+
+extern "C" void* utf8Bytes(const char* value) {
+    const RuntimeString* string = runtimeString(value);
+    auto* bytes = static_cast<RuntimeArray*>(tlm_mutarray_alloc(
+        static_cast<int32_t>(requiredLayoutId("runtime:array:immediate")),
+        string->byte_length, 0, 1));
+    std::memcpy(bytes->payload, string->payload,
+        static_cast<size_t>(string->byte_length));
+    return bytes;
+}
 
 // ---- Mutable arrays ----
 
@@ -1524,7 +1937,7 @@ extern "C" void __writeref(int64_t* ref, int64_t val) {
 // ---- Error handling ----
 
 extern "C" [[noreturn]] void tlm_error(const char* msg) {
-    std::fprintf(stderr, "tulam runtime error: %s\n", stringData(msg));
+    std::fprintf(stderr, "tulam runtime error: %s\n", msg ? msg : "<null>");
     std::exit(1);
 }
 
