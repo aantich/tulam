@@ -1036,6 +1036,10 @@ and sanitizer gates.
 8. Build a typed region-based `CompilationPlan` using canonical semantic IDs.
 9. Model LLVM native as the initial target provider, followed by the local
     process/container provider used to prove provider independence.
+10. Retire the pre-Phase-9 `ProviderBootstrap` selection path: resolve providers
+    from typed profiles and the deployment set, load only the provider modules
+    required by selected regions/capabilities, and keep backend-owned bootstrap
+    descriptors only as low-level compiler-provider registration metadata.
 
 ### Acceptance gate
 
@@ -1266,6 +1270,53 @@ These run through all phases and do not get deferred to a cleanup phase.
 - fuzzing for parser, substitution, unification, and serialization;
 - benchmark gates with correctness checks and recorded environments.
 
+### Standard-library stabilization
+
+`lib/Base.tl` is the curated stable and executable standard-library facade, not
+an inventory of every library contract that Tulam may eventually provide. A
+module may be re-exported from `Base` only when every public declaration exposed
+through that re-export:
+
+- passes strict checking and closed Stage-R validation;
+- has a documented, internally consistent, target-independent contract;
+- has a complete implementation for at least one registered compilation target,
+  currently the LLVM native reference target;
+- compiles, links, and executes through that target;
+- has source-language acceptance for ordinary behavior and important failures;
+- cannot reach an unimplemented intrinsic, handler, provider operation, or
+  external symbol.
+
+Target-provider overlays are selected and loaded by the compiler. They are not
+part of the portable `Base` namespace. A wider library surface may remain in
+explicit preview or experimental modules, or in design documents before it is
+ready to be a source API. Unsupported imported operations must fail during
+target planning with a structured diagnostic; a successful compilation may not
+defer that failure to the linker.
+
+Until Phase 9, compiler-shipped overlays are discovered through the small
+target-neutral `ProviderBootstrap` registry. The registry only maps the current
+command/project target name to required and canonical-module-conditional
+provider source modules; backend descriptors own those module paths, and the
+generic module loader contains no LLVM/native knowledge. This is transitional
+discovery plumbing, not the target-selection design. Phase 9 must replace its
+string/alias lookup and eager whole-provider loading with typed target-profile,
+capability, region, and deployment planning. Bootstrap descriptors may survive
+only as compiler-provider registration metadata beneath that planner.
+
+The initial stabilization order is:
+
+1. separate native-provider loading from the `Base` re-export graph and remove
+   provider-only and declaration-only future modules from the stable facade;
+2. redesign portable `String` semantics, its portable UTF-8 implementation,
+   target representations, native interop boundaries, and executable tests;
+3. close or remove incomplete stable effects, especially console input, file
+   I/O, exception, and state handlers;
+4. reconcile numeric laws, primitive edge semantics, literal construction, and
+   total versus partial conversion;
+5. complete the selected stable collection instance matrix and native behavior;
+6. generate deterministic standard-library documentation from checked module
+   information and enforce the facade/provider matrix in CI.
+
 ### Performance
 
 - measure compile time, runtime, allocation, code size, transfer, and latency;
@@ -1276,8 +1327,12 @@ These run through all phases and do not get deferred to a cleanup phase.
 ## 21. Immediate Next Work
 
 Phases 0 through 7F are complete for the current LLVM native reference scope.
-The approved optimization tranche is complete. Further phase implementation is
-intentionally paused for design discussion. Candidate next work is:
+The approved optimization tranche is complete. The immediate work is the
+standard-library stabilization sequence above, beginning with the `Base`
+facade/provider split and the approved portable-string design direction. Later
+compiler phases remain paused while this release surface is made truthful.
+
+After that stabilization:
 
 1. review and approve the complete Phase 8 explicit-laziness design and planned
    Tulam matrix before implementing it;

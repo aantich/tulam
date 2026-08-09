@@ -65,6 +65,8 @@ import qualified Backends.LLVM.LIR as LIR
 import Backends.LLVM.LIRNamespace (namespaceLIRModule)
 import Backends.LLVM.ProviderPlan
 import Compiler.TargetProvider
+import Compiler.ProviderRegistry
+import Compiler.BuiltinProviders
 import Compiler.JITProtocol
 import Compiler.Toolchain (pinnedLLVMVersion)
 import Data.Aeson (eitherDecode, encode)
@@ -79,6 +81,10 @@ setupEnv = do
   where
     setup = do
         loadModuleTree baseModulePath
+        provider <- loadBuiltinProvider "native"
+        case provider of
+          Left problem -> liftIO (ioError (userError problem))
+          Right _ -> pure ()
 
 -- Helper: run an IntState action with a fresh state
 runFresh :: IntState a -> IO a
@@ -160,6 +166,18 @@ main :: IO ()
 main = do
     st <- setupEnv
     hspec $ do
+        describe "Provider bootstrap registry" $ do
+            it "registers native aliases without duplicate names" $ do
+                validateProviderRegistry builtinProviderRegistry `shouldBe` []
+                lookupBuiltinProvider "native" `shouldSatisfy` isJust
+                lookupBuiltinProvider "llvm.native" `shouldSatisfy` isJust
+
+            it "does not load optional SIMD declarations into stable Base" $ do
+                let modules = loadedModules (currentModuleEnv st)
+                Map.member "Backend.LLVM.Native" modules `shouldBe` True
+                Map.member "SIMD" modules `shouldBe` False
+                Map.member "Backend.LLVM.SIMD" modules `shouldBe` False
+
         describe "Compiler diagnostics and pass registry" $ do
             it "has a valid, closed stage/pass registry" $ do
                 validateStageRegistry `shouldBe` []
@@ -4790,14 +4808,13 @@ main = do
         -- Phase 1: New primitive types registered
         -- ============================================================
         describe "Primitive type registration" $ do
-            it "all primitive types registered after loading prelude" $ do
+            it "all stable primitive types are registered by Base" $ do
                 st <- setupEnv
                 let ts = types (currentEnvironment st)
                 let expectedTypes = ["Int", "Float64", "String", "Char",
                                      "Int8", "Int16", "Int32", "Int64",
                                      "UInt", "UInt8", "UInt16", "UInt32", "UInt64",
-                                     "Float32", "Byte", "Array",
-                                     "Vec2", "Vec4", "Vec8", "Vec16"]
+                                     "Float32", "Byte", "Array"]
                 mapM_ (\t -> Map.lookup t ts `shouldNotBe` Nothing) expectedTypes
 
         -- ============================================================

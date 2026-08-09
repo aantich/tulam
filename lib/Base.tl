@@ -1,7 +1,9 @@
-/// Umbrella module that re-exports all standard library modules.
+/// Curated stable standard-library facade.
 ///
-/// Loading Base.tl brings every standard library module into scope.
-/// Compiler commands load this through the normal module pipeline.
+/// Loading Base.tl brings the stable, executable library surface into scope.
+/// Preview and experimental modules remain available through explicit imports.
+/// Target-provider overlays are selected and loaded by the compiler rather than
+/// re-exported through this portable facade.
 ///
 /// Layer order:
 ///   0. Prelude      — primitive type declarations (loaded separately)
@@ -16,10 +18,7 @@
 ///   9. Collection   — container algebras (Foldable through Sliceable)
 ///  10. Effect       — effect declarations and handlers
 ///  11. Mutable      — mutable state primitives
-///  12. SIMD         — vector types and lane operations
-///  13. Str          — UTF-8 string type
-///  14. Math         — numeric, linear algebra, statistics, transforms,
-///                     optimization, random number generation
+///  12. System.Time  — monotonic clock and durations
 module Base;
 
 export Core;
@@ -33,13 +32,4 @@ export Categorical;
 export Collection;
 export Effect;
 export Mutable;
-export SIMD;
-export Str;
-export Math.Numeric;
-export Math.LinAlg;
-export Math.Stats;
-export Math.Transform;
-export Math.Optimize;
-export Math.Random;
 export System.Time;
-export Backend.LLVM.Native;

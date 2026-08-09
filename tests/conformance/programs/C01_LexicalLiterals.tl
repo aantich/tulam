@@ -1,6 +1,8 @@
 /// Lexical forms, comments, identifiers, and every literal family.
 /* The block comment deliberately contains punctuation: + * -> { }. */
 
+import SIMD;
+
 function c01_assert(name:String, condition:Bool) : Eff { console:Console } Unit = action {
     if condition
     then putStrLn(concat("  PASS: ", name))

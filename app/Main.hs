@@ -42,6 +42,7 @@ import Backends.LLVM.NativeCore
 import Compiler.REPL
 import Compiler.JITWorker (JITWorkerFailure(..))
 import Compiler.Toolchain (discoverToolchainBundle, toolchainLLVMVersion, toolchainRoot)
+import Compiler.BuiltinProviders (loadBuiltinProvider, lookupBuiltinProvider)
 
 import Text.Pretty.Simple (pPrint, pShow)
 
@@ -65,6 +66,20 @@ logProgress = logAt Normal
 -- | Print verbose/debug info — requires Verbose
 logDetail :: String -> IntState ()
 logDetail = logAt Verbose
+
+-- | Resolve compiler-shipped provider declarations through the temporary
+-- target-neutral bootstrap registry. Phase 9 replaces this command-name lookup
+-- with the typed target-profile planner.
+loadSelectedProviderBootstrap :: String -> IntState Bool
+loadSelectedProviderBootstrap targetName = do
+    result <- loadBuiltinProvider targetName
+    case result of
+      Right _ -> pure True
+      Left problem -> do
+        emitDiagnosticNow $ addHelp "Select a provider registered in this compiler build."
+          (mkDiagnostic "TLC-TARGET-0001" stageTargetPlanning SeverityError
+            TargetDiagnostic SourceInteractive "target provider is unavailable" problem)
+        pure False
 
 processNew :: T.Text -> IntState ()
 processNew source = do
@@ -644,6 +659,8 @@ resetReplSession = do
       (False, Just root) -> loadModuleTree (root </> "lib" </> "Base.tl")
       (False, Nothing) -> loadModuleTree baseModulePath
     reloadReplProject
+    unless (replNoStdlib old) $
+      void (loadSelectedProviderBootstrap "native")
     liftIO $ putStrLn "Session reset."
 
 reloadReplSession :: IntState ()
@@ -686,6 +703,7 @@ printCompilerReport = do
 -- | Compile function(s) to native binary via LLVM backend.
 compileNativeCmd :: [String] -> Bool -> IntState ()
 compileNativeCmd args emitIR = do
+    _ <- loadSelectedProviderBootstrap "native"
     st <- get
     let env = currentEnvironment st
     -- Check if Native.tl is loaded
@@ -953,7 +971,11 @@ setOptPass nm val = do
     updatePass _ _ f                   = f
 
 loadFileNew :: String -> IntState ()
-loadFileNew nm = void (loadFileAttempt nm)
+loadFileNew nm = do
+    loaded <- loadFileAttempt nm
+    state <- get
+    when (loaded && not (replNoStdlib state)) $
+      void (loadSelectedProviderBootstrap "native")
 
 -- | Transactionally compile a source graph and report whether it committed.
 -- Interactive callers retain their prior checked session on failure; batch
@@ -1073,6 +1095,7 @@ runFrontEndShell options = do
             case replCompilerRoot state of
               Just root -> lift $ configureReplProject options root
               Nothing -> pure ()
+            lift $ void (loadSelectedProviderBootstrap (driverBackend options))
     liftIO $ putStrLn "Ready."
     loop
 
@@ -1383,7 +1406,7 @@ compileProject options command compilerRoot plan = do
     let profile = planProfile plan
         availableTarget = any (`elem` ["llvm.native", "native"])
           (profileTargets profile)
-    if driverBackend options /= "native"
+    if driverBackend options `notElem` ["native", "llvm.native"]
       then projectFailure $ ProjectProblem "TLC-PROJECT-0020"
         "project backend is unavailable"
         "Project products currently compile through the LLVM native reference target."
@@ -1415,8 +1438,9 @@ compileProject options command compilerRoot plan = do
         loadResolvedModules
           [(projectModuleName sourceModule, projectModulePath sourceModule)
           | sourceModule <- planModules plan]
+        providerOK <- loadSelectedProviderBootstrap (driverBackend options)
         compiledState <- get
-        let frontOK = tcErrorCount compiledState == 0
+        let frontOK = providerOK && tcErrorCount compiledState == 0
               && compilationBlocked compiledState == Nothing
         if not frontOK then pure False else case command of
           ProjectCheck -> do
@@ -1554,11 +1578,6 @@ batchAction options mode = do
               DriverRun file -> file
               DriverBuild file -> file
               _ -> ""
-        when (driverBackend options == "native" && not (driverNoStdlib options)) $ do
-          state <- get
-          let nativeLoaded = Map.member "Backend.LLVM.Native"
-                (loadedModules (currentModuleEnv state))
-          unless nativeLoaded $ loadFileQuiet "lib/Backend/LLVM/Native.tl"
         loadedOK <- loadFileAttempt sourceFile
         state <- get
         let frontOK = loadedOK && tcErrorCount state == 0
@@ -1568,13 +1587,18 @@ batchAction options mode = do
             emitCompilerEvent Normal stageDriver EventSummary "check"
               ("checked " ++ sourceFile ++ " successfully") Nothing []
             pure True
-          DriverRun _ -> runBatchBackend options True state
-          DriverBuild _ -> runBatchBackend options False state
+          DriverRun _ -> runBatchBackend options True
+          DriverBuild _ -> runBatchBackend options False
           _ -> pure True
 
-runBatchBackend :: DriverOptions -> Bool -> InterpreterState -> IntState Bool
-runBatchBackend options execute state = case driverBackend options of
-    "native" -> do
+runBatchBackend :: DriverOptions -> Bool -> IntState Bool
+runBatchBackend options execute = do
+  providerOK <- if driverNoStdlib options
+    then pure True
+    else loadSelectedProviderBootstrap (driverBackend options)
+  state <- get
+  if not providerOK then pure False else case driverBackend options of
+    backend | backend `elem` ["native", "llvm.native"] -> do
       emitCompilerEvent Normal stageTargetPlanning EventTargetDecision
         "floating-point contraction"
         (case driverFPContract options of
@@ -1710,8 +1734,9 @@ parseDetail "explain" = Just DetailExplain
 parseDetail _ = Nothing
 
 parseBackend :: String -> Maybe String
-parseBackend "native" = Just "native"
-parseBackend _ = Nothing
+parseBackend value = case lookupBuiltinProvider value of
+  Just _ -> Just value
+  Nothing -> Nothing
 
 parseVerbosity :: String -> Maybe Verbosity
 parseVerbosity "silent" = Just Silent
@@ -1767,7 +1792,7 @@ printDriverHelp = putStrLn $ unlines
     , "  --max-errors N"
     , "  --project PATH  --product NAME  --profile NAME"
     , "  --locked  --offline"
-    , "  --backend native  --entry NAME  --output PATH"
+    , "  --backend native|llvm.native  --entry NAME  --output PATH"
     , "  --fp-contract=off|fast  (default: off)"
     , "  --memory-profile=balanced|throughput|low-latency|memory-tight"
     ]

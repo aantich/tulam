@@ -18,6 +18,17 @@
 /// E.g. EuclideanDomain(Int) with div/mod propagates (+) from AdditiveSemigroup(Int).
 module Backend.LLVM.Native;
 
+import Core;
+import Algebra;
+import String;
+import Morphism;
+import Instances;
+import Categorical;
+import Collection;
+import Effect;
+import Mutable;
+import System.Time;
+
 /// LLVM storage vocabulary understood by the native provider. These
 /// constructors describe destination storage; they do not introduce Tulam
 /// primitive types or expose LLVM choices through portable APIs.
@@ -169,28 +180,6 @@ target native {
         value llvmReturnStorage = LLVMPtr;
         value llvmLifetime = LLVMImmortalLifetime
     };
-};
-
-// ============================================================================
-// Portable fixed-lane vectors
-// ============================================================================
-
-// Vector operations remain ordinary Lane evidence. These refinements select a
-// contiguous native representation operation without exposing LLVM vocabulary
-// in portable SIMD code. Additional lane operations can choose scalar, native
-// SIMD, or library implementations independently.
-target native {
-    instance Lane(Vec2) = {
-        function extract(xs, i) = __vector_extract_vec2_f64(xs, i)
-    };
-    instance Lane(Vec4) = {
-        function extract(xs, i) = __vector_extract_vec4_f64(xs, i)
-    };
-
-    extern function __vector_extract_vec2_f64(xs:Vec2(Float64), i:Int)
-        : Float64 = inline "load indexed";
-    extern function __vector_extract_vec4_f64(xs:Vec4(Float64), i:Int)
-        : Float64 = inline "load indexed";
 };
 
 // ============================================================================

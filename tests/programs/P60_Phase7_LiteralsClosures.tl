@@ -1,6 +1,8 @@
 /// Phase 7B: expected-type vector literals and the uniform closure ABI across
 /// scalar, pointer, aggregate, and function representations.
 
+import SIMD;
+
 type P60Box = P60Box * amount:Int;
 
 function p60_assert(name:String, condition:Bool)

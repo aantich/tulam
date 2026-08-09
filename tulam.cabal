@@ -25,6 +25,7 @@ source-repository head
 
 library
   exposed-modules:
+      Backends.LLVM.Bootstrap
       Backends.LLVM.CLMToLIR
       Backends.LLVM.LIR
       Backends.LLVM.LIRNamespace
@@ -41,10 +42,12 @@ library
       CLM
       CLMOptimize
       CompileDriver
+      Compiler.BuiltinProviders
       Compiler.Derivation
       Compiler.Diagnostic
       Compiler.JITProtocol
       Compiler.JITWorker
+      Compiler.ProviderRegistry
       Compiler.REPL
       Compiler.RuntimeCore
       Compiler.RuntimePipeline
