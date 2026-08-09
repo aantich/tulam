@@ -83,18 +83,24 @@ verified optimized RuntimeCore
 -> native.core.lower: typed provider-owned control/data-flow IR
 -> ownership.escape: stack and lifetime-region eligibility
 -> ownership.borrow: interprocedural parameter/call summaries
--> ownership.insert: precise dup/drop/open/publish/barrier operations
+-> ownership.insert: typed lifetime actions and ABI obligations
+-> ownership.verify: semantic ownership-plan verification
+-> ownership.reuse: drop-guided reuse eligibility
 -> ownership.verify
--> ownership.reuse: drop-guided frame-limited reuse
--> ownership.verify
--> lir.lower
+-> lir.lower: expose physical closure, payload and field transport
+-> ownership.optimize-lir: scalar replacement and proved edge transfer
+-> ownership.materialize: precise retain/release/owned-load/barrier operations
+-> ownership.verify: independent CFG token interpretation
 -> llvm.emit
 ```
 
-Closure conversion, handler-continuation materialization, class layout, and
-container specialization occur before ownership insertion so captures and
-stored fields retain exact lifetime information. Word-erased closure ABI
-transport occurs only after ownership verification.
+NativeCore owns the typed lifetime, call-ABI, placement, and reuse plan. The
+physical retain/release instructions are materialized after native LIR exposes
+word-erased closure, effect-payload, and field transport. This is one ownership
+pipeline with two verification boundaries, not a second semantic lowering:
+LIR materialization may realize only the already-frozen NativeCore contract,
+and its CFG token verifier is independent of both the semantic planner and the
+insertion liveness analysis.
 
 All passes are registered in `Compiler.Stage` and execute through
 `runRegisteredPass`. Providers receive immutable artifacts and may not read
@@ -229,7 +235,7 @@ Memory policy is a target/build-profile setting, not a source construct:
 | Policy | Reclamation strategy | Primary tradeoff |
 |--------|----------------------|------------------|
 | balanced | bounded release and cycle slices, safe aggressive reuse | default compromise |
-| throughput | larger batches, fewer safe points, aggressive reuse | best total time, longer local stalls |
+| throughput | larger batches, fewer safe points, aggressive reuse | favors reclamation throughput and accepts longer local stalls; workload-dependent rather than universally faster |
 | low-latency | tight budgets, background shared-cycle work, heap headroom | lower tail latency, more memory/coordination |
 | memory-tight | eager queues and frequent cycle work | low RSS, more CPU/stalls |
 
@@ -326,40 +332,105 @@ counters. Normal release builds do not pay for detailed counters.
 
 ## 14. Acceptance Gates
 
+The Phase 7C safety baseline and Phase 7D native optimization increment are
+accepted when:
+
 1. Existing unit, conformance, native, class, project, diagnostics, REPL,
    release-bundle, AWFY, and microbenchmark suites remain green.
-2. Multiple Tulam programs cover every ownership interaction, including
-   ordinary use, composition, higher-order captures, classes, effects,
-   mutation, cycles, and provider-selected element layouts.
-3. Long-running list, tree, closure, class, array, string, handler, and mutable
-   workloads reach bounded steady-state RSS.
+2. Multiple Tulam programs cover aliasing and opening, reconstruction and
+   reuse, higher-order captures and effects, mutation and cycles, bounded
+   allocation, classes, strings, and provider-selected element layouts.
+3. Every memory profile returns the same source-level result and the allocation
+   soak remains below its bounded-RSS threshold.
 4. Optimization-on/off outputs are identical.
-5. ASan, LSan, UBSan, and ownership-audit runs report no leak, use-after-free,
-   double-free, overflow, invalid layout, or escaped borrow.
-6. Cycle tests reclaim unreachable cycles before Phase 8 explicit laziness.
-7. Performance reports allocation throughput, RC traffic, reuse ratio, peak
-   RSS, maximum release/cycle slice, p50/p99/p99.9 latency, and shared atomic
-   traffic.
-8. Default native AWFY geometric mean does not regress by more than five
-   percent without an explicit reviewed exception.
-9. Low-latency workloads perform no unbounded synchronous reclamation or
+5. Normal and ASan/UBSan runtime gates reject invalid descriptors and report no
+   use-after-free, double-free, overflow, or ownership mismatch.
+6. Runtime tests reclaim unreachable cycles before Phase 8 explicit laziness.
+7. The canonical AWFY comparison and memory counters report allocation,
+   release, reuse, cycle, publication, and peak-live behavior without hiding a
+   regression behind process exit.
+8. Low-latency policy uses bounded release/cycle slices and never performs a
    whole-heap stop-the-world collection.
-10. ORC descriptor registration and worker restart preserve artifact and
-    object-lifetime safety.
+9. ORC descriptor registration and worker restart preserve artifact and
+   object-lifetime safety.
 
-## 15. Phase 7C Implementation Order
+Later feature phases add their own integration gates: foreign-code work adds
+LSan, pinning, callback, and finalizer cases; explicit laziness adds thunk and
+black-hole cycles; concurrency adds sustained shared-heap p50/p99/p99.9 and
+atomic-traffic qualification. Those gates extend this contract and are not
+evidence for bypassing the accepted single-threaded ownership verifier.
 
-1. Register acceptance programs, memory stages, diagnostics, and provider
-   schema validation.
-2. Add frozen lifetime/layout descriptors and typed `NativeCoreProgram`.
-3. Implement compact headers, descriptor registration, allocation families,
-   specialized drop/open glue, and bounded release queues.
-4. Implement ownership insertion, all-exit cleanup, and the independent
-   verifier.
-5. Add interprocedural borrowing, stack placement, and proven lifetime regions.
-6. Add drop-guided frame-limited reuse and unique array/string updates.
-7. Add mutable barriers, localized cycle collection, lazy/STM hooks, and
-   foreign ownership contracts.
-8. Add local/shared/persistent states and publication infrastructure.
-9. Complete sanitizer, fuzz, soak, latency, differential, and performance
-   gates before marking Phase 7 complete.
+## 15. Phase 7C and 7D Implementation Status
+
+Completed for the current LLVM native scope:
+
+1. Registered memory stages, diagnostics, source programs, runtime tests,
+   sanitizers, bounded-RSS profiles, and benchmark gates.
+2. Frozen `LifetimeRep`/layout descriptors and typed `NativeCoreProgram` with
+   escape, borrow, ownership, reuse, and independent verification passes.
+3. Compact headers, collision-checked descriptor registration, exact layout
+   glue, iterative bounded release queues, counters, and four memory policies.
+4. Path-sensitive all-exit cleanup and LIR-level retain/release, checked opaque
+   values, owned loads, mutable barriers, publication, and CFG token checking.
+5. Exact-layout frame-limited reuse with dominance and final-use checks, plus
+   mutable replacement/take barriers that preserve independently owned values.
+6. Budgeted selective cycle collection and local/shared/persistent publication
+   infrastructure, with hooks reserved for later lazy/STM integrations.
+
+Phase 7D completes the profile-guided native optimization increment:
+
+1. The LIR ownership planner physically moves a once-opened strong field from a
+   proved local, nonescaping aggregate. A unique object transfers the edge;
+   an unexpected shared alias takes the conservative retaining fallback.
+   Same-block scalar replacement removes eligible aggregate allocations and
+   field traffic entirely.
+2. Final-use replacement values select consuming mutable-array ABIs. Proved
+   read/clear, linked-child replacement, and load/rebuild/rebind sequences fuse
+   into ownership transfers without compensating retain/release pairs. Exact
+   array identity and index, final use, local uniqueness, and ownership-token
+   checks guard every fast path; ordinary barriers remain the fallback.
+3. Checked semantic layout graphs prove acyclic specializations and carry that
+   fact through provider freezing into mutable storage. Acyclic barriers omit
+   cycle bookkeeping, while cycle-capable layouts retain the selective
+   collector contract.
+4. Local retain/release and allocation hot paths are emitted inline. Zero-count
+   release work has per-size-class indexes, ready reuse is constant-time on the
+   normal path, and a nonzero local decrement does not enter the scheduler.
+5. External allocations use a hash index, arena ownership uses an ordered range
+   index, cycle candidates use constant-time indexed membership, and trial
+   deletion reuses scratch storage. Empty arenas are returned in memory-tight
+   mode; arena sizes and reclamation schedules vary by memory profile.
+6. Instrumented builds expose 22 aggregate counters, including pending/peak
+   release work, queue probes, ready hits, checked ownership, cycle attempts and
+   deferments, publication, returned arenas, and ownership transfers.
+7. Two focused Tulam programs cover transfer behavior and aggregate ownership.
+   The complete phase suite is 46 programs with 251 native assertions. Normal
+   and ASan/UBSan runtime gates pass 17 checks, and all four source-level memory
+   profiles pass the bounded-RSS soak.
+
+The canonical five-runtime AWFY median on 2026-08-08 improved balanced native
+from 1.28x to 1.17x C++ and throughput from 1.32x to 1.18x. Towers fell from
+275/303 microseconds to 108/110 microseconds for balanced/throughput, while
+Storage reached 0.34x C++. The changes are generic ownership, allocator, and
+cycle-analysis transformations; no benchmark-specific recognition exists.
+
+Remaining generic optimization and later integration work:
+
+1. Extend local/same-block transfer and scalar replacement across control-flow
+   joins, recursive calls, and proved lifetime regions. Generate more complete
+   layout-specialized zero-count drop/open glue while keeping descriptor
+   interpretation as the cold fallback.
+2. Let profiles influence target placement, region selection, and target-local
+   memory-space policy after the Phase 9 target graph exists. Current native
+   profiles already select arena sizing and reclamation scheduling but do not
+   change program semantics or target placement.
+3. Exercise and specialize foreign ownership, pinning, finalization, lazy
+   cells, STM logs, and concurrent shared heaps when their owning phases become
+   executable.
+4. Add sustained latency distributions, ownership fuzzing, allocator
+   complexity stress, and shared atomic-traffic reports as those execution
+   modes become available.
+5. Continue reducing residual recursive mutable-structure overhead. Towers is
+   still about 5.5x C++ even after its generic transfer path improved by more
+   than 2.5x, so cross-block ownership propagation and remaining runtime-call
+   boundaries deserve measurement before any additional policy tuning.

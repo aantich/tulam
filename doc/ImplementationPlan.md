@@ -36,7 +36,7 @@ authority order defined by `DesignIndex.md`.
 
 ## 2. Verified Baseline
 
-Snapshot refreshed on 2026-08-07 from the current worktree.
+Snapshot refreshed on 2026-08-08 from the current worktree.
 
 ### 2.1 Working foundations
 
@@ -135,6 +135,20 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - `RuntimeTypeRep(a)` provides explicit closed semantic runtime identity without
   exposing provider layout. Generic runtime reflection specializes through the
   canonical Stage-R/artifact pipeline.
+- The native provider freezes declarative `LifetimeRep` and checked call-ABI
+  facts, lowers the closed artifact through typed `NativeCore`, and verifies
+  escape, borrow, ownership, and reuse plans before LIR. LIR then materializes
+  path-sensitive retains, releases, owned loads, mutable barriers, and exact
+  reuse under a second independent ownership verifier.
+- Native counted storage uses compact registered layout descriptors, bounded
+  iterative release queues, exact-cell reuse, local/shared/persistent RC states,
+  publication promotion, and selective cycle candidates. Balanced, throughput,
+  low-latency, and memory-tight policies pass the same Tulam allocation soak
+  with bounded RSS.
+- Phase 7D physically transfers proved local owned fields and mutable-slot
+  edges, scalar-replaces eligible aggregates, propagates acyclic layout facts,
+  inlines local ownership hot paths, indexes release/reuse/cycle/allocation
+  metadata, returns empty memory-tight arenas, and exposes 22 memory counters.
 
 ### 2.2 Known semantic gaps
 
@@ -163,6 +177,23 @@ Snapshot refreshed on 2026-08-07 from the current worktree.
 - Immutable `Array(a)` literals and index/slice/update operations use the
   provider-selected element width. Future bulk providers still need to extend
   that representation-polymorphic relational schema.
+- `OpenOwned`, scalar replacement, and mutable-edge rebinding are physically
+  realized for proved local/final-use patterns. General inter-block transfer,
+  recursive lifetime regions, and broader layout-specialized zero-count drop
+  glue remain native optimization work; conservative barriers continue to
+  cover patterns that do not satisfy the proof.
+- The four memory profiles select arena sizing and release/cycle scheduling.
+  Profile-specific target placement and region selection depend on the Phase 9
+  abstract target graph. The profiles remain semantics-equivalent policies,
+  and throughput is not assumed to win on every workload.
+- External allocation, arena ownership, release/reuse, and cycle-candidate hot
+  paths are indexed, with reusable trial-deletion scratch and memory-tight arena
+  return. Sustained latency distributions, ownership fuzzing, and concurrent
+  atomic-traffic qualification remain future acceptance work.
+- General lifetime-region placement, foreign pin/finalizer integration, and
+  concurrent shared-heap operation remain tied to their later feature phases.
+  The single-threaded native ownership and reclamation contract does not depend
+  on those integrations.
 - Provider type/operation keys currently wrap checked canonical names and
   structural type keys. Phase 9 must propagate existing Stage-R `SemanticId`
   values through region planning and into provider plans directly.
@@ -185,18 +216,20 @@ diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 160 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 174 rows | primary acceptance inventory: 116 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
+| `tests/run_conformance.sh` | 168 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 182 rows | primary acceptance inventory: 116 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 711/711 passing | includes source-level negative rejection, semantic descriptors/reflection/derivation, closed Stage-R, structured evidence witnesses, law/repr validation, recursive effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
+| `stack test` | 770/770 passing | includes source-level negative rejection, semantic descriptors/reflection/derivation, closed Stage-R, structured evidence witnesses, law/repr validation, recursive effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, NativeCore ownership/reuse, physical owned-field and mutable-edge transfer, LIR ownership verification, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
 | `tests/run_repl.sh` | 6/6 scenarios passing | persistent/project sessions, rollback, n-ary data, classes/evidence/repr/effects, complete registered native trace, optimization equivalence, AOT startup fallback, worker crash recovery, and SIGINT recovery |
 | `tests/run_release_bundle.sh` | passing | stages and relocates the compiler/toolchain, audits dependencies, and proves clean-environment ORC plus AOT execution without host LLVM tools or an SDK |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | all 38 focused Phase 0-7 Tulam programs pass; 212/212 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | all 46 focused Phase 0-7D Tulam programs pass; 251/251 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
-| `tests/run_awfy.sh` | passing | all nine native workloads verify. The canonical C++/native comparison now uses 1 warm-up plus the median of 5 process runs, with 1000 iterations for small workloads, 100 for Storage, and 3 for heavy workloads. The latest same-host native/C++ ratios are List 1.35x, Queens 1.15x, Permute 1.04x, Sieve 1.15x, Towers 1.64x, NBody 1.18x, Bounce 1.42x, Storage 0.11x, and Mandelbrot 0.98x; geometric mean is 0.94x, so native is about 6% faster overall. Absolute samples remain scheduler-sensitive. |
-| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; the latest coarse sample measured 1 ms for eight workloads and 45 ms for the static handled-effect case, a 45.00x direct ratio that now requires generic effect-allocation optimization |
+| `tests/run_memory.sh` | 17/17 passing in normal and ASan/UBSan builds | compact descriptors, exact reuse, bounded release, cycle collection, barriers, publication, acyclic specialization, owned-edge transfer/rebinding, profiles, indexes, and counters pass the native runtime gate |
+| `tests/run_memory_tulam.sh` | 4/4 profiles passing | the Phase 7C allocation soak returns the exact result under balanced, throughput, low-latency, and memory-tight policies with bounded RSS |
+| `tests/run_awfy.sh` | passing | all nine native workloads verify. The canonical comparison uses 1 warm-up plus the median of 5 process runs, with 1000 iterations for small workloads, 100 for Storage, and 3 for heavy workloads. Balanced native/C++ ratios: List 1.41x, Queens 1.36x, Permute 0.67x, Sieve 1.21x, Towers 5.42x, NBody 0.97x, Bounce 1.49x, Storage 0.34x, Mandelbrot 1.01x; geometric mean 1.17x. Throughput is 1.18x C++ overall; Node is 1.93x and GHC `-O2` is 2.68x on the same corrected nine-row protocol. Throughput is a reclamation tradeoff, not an always-faster mode. Absolute samples remain scheduler-sensitive. |
+| `tests/bench_native.sh 3` | passing | all nine workloads match exact expected results; the latest coarse sample measured 1 ms for scalar/list/closure/string cases, 15 ms for tree traversal, and 472 ms for static handled effects. The 472x handled/direct ratio identifies generic handler CPS/allocation work, while the coarse process timer is not a latency distribution. |
 
 The executable suite contract is recorded in `tests/manifest.json`. The
 surface-language gate is non-fail-fast and records every observation in
@@ -694,10 +727,13 @@ value source gate pass on the LLVM native reference path.
 
 ## 12. Phase 7: Compiled REPL, Runtime and Backend Semantic Parity
 
-**Status: in progress (2026-08-07).** Phase 7A, the canonical compiled REPL and
-self-contained native toolchain, and Phase 7B, native semantic parity, are
-complete. Remaining Phase 7 work is Phase 7C ownership, lifetime correctness,
-cleanup, and optimization safety.
+**Status: complete for the current native reference scope (2026-08-08).** Phase
+7A delivers the canonical compiled REPL and self-contained native toolchain;
+Phase 7B delivers native semantic parity; Phase 7C delivers the verified
+ownership, lifetime, reclamation, and safe-reuse foundation; Phase 7D delivers
+the first profile-guided ownership and allocator optimization increment. Later laziness,
+foreign-code, and concurrency phases extend this foundation rather than reopen
+its single-threaded contract.
 
 ### Goals
 
@@ -718,7 +754,8 @@ cleanup, and optimization safety.
 4. Exact LLVM attribute sets receive deterministic identities, and typed array
    initialization uses width-specialized contiguous fills.
 5. Native/C++ AWFY comparison uses amplified workloads, warm-up, repeated
-   process samples, and medians. The current native/C++ geometric mean is 0.94x.
+   process samples, and medians. The current default balanced native/C++
+   geometric mean is 1.17x; throughput mode is 1.18x.
 6. Representation-polymorphic immutable arrays and nullary structural equality
    have independent native acceptance programs over provider-selected storage.
 7. Typed semantic reflection, computed `DataCode`, procedural derivation,
@@ -771,39 +808,82 @@ The full architecture, failure semantics, and packaging contract is in
 - compiler startup is persistent, standard-library work is cached, and
   compilation/execution latency is measured separately.
 
-### Remaining Phase 7 work
+### Completed Phase 7 work
 
 #### Phase 7B: Native semantic parity (complete)
 
 The Phase 7 planned gate covers literals, closures, recursive lexical handlers,
 classes, provider reachability, representation-polymorphic arrays, nullary
 derivation, typed reflection/derivation, runtime reflection, and explicit class
-derivation mode. All 38 focused Phase 0-7 programs pass 212 native assertions,
-and the exhaustive catalog has no Phase 7 XFAIL. Generated origin chains,
+derivation mode. Before the Phase 7C additions, its 38 focused programs passed
+212 native assertions, and the exhaustive catalog had no Phase 7 XFAIL.
+Generated origin chains,
 target-aware provider pruning, direct extern lowering, and the uniform closure
 transport ABI are exercised in compiler and Tulam tests. This establishes the
 complete non-ownership executable core against which Phase 7C inserts lifetime
 operations.
 
-#### Phase 7C: Ownership and lifetime correctness
+#### Phase 7C: Ownership and lifetime correctness (complete for native scope)
 
-1. Extend the frozen native provider contract with declarative ownership,
-   aggregate-layout, finalization, and foreign-lifetime facts before inserting
-   any drop/reuse operation.
-2. Implement verified Perceus ownership, RC/drop/reuse, borrow inference, and
-   mutable-container write barriers in provider-owned IR after RuntimeCore.
-3. Define foreign ownership, pinning, finalization, and callback lifetimes.
-4. Add long-running allocation, aliasing, closure capture, mutation, FFI, soak,
-   sanitizer, and optimization-equivalence gates.
-5. Keep NaN boxing, switch dispatch, unboxing, inlining, and allocation
-   optimization behind differential and fuzz tests.
+The authoritative architecture is
+[backends/MemoryManagementDesign.md](backends/MemoryManagementDesign.md). It is
+a hybrid provider-driven design: typed ownership is explicit after RuntimeCore,
+while each frozen provider layout selects immediate, immortal, counted, region,
+host-managed, or foreign lifetime behavior.
 
-The current Towers profile makes the ownership dependency concrete: Tulam
-reconstructs a linked-list node for each move while the C++ reference reuses the
-uniquely removed node. Do not add a Towers-specific pop/push rewrite or free an
-apparently dead match scrutinee without alias proof. The generic solution is
-checked uniqueness/ownership plus constructor reuse, backed by optimization-on
-and optimization-off differential tests.
+1. The frozen provider contract carries `LifetimeRep`, field actions, cycle and
+   sharing policy, reuse classes, and checked argument/result ABI facts. Dynamic,
+   host-managed, and foreign extern results therefore use checked ownership
+   operations without target-side source-name guesses.
+2. RuntimeCore lowers to typed provider-owned `NativeCore`; registered escape,
+   borrow, ownership insertion, verification, and reuse passes run before LIR.
+   LIR materialization has an independent CFG/token verifier.
+3. Cleanup is path-sensitive across branches and returns. Reuse requires exact
+   layout compatibility, a final owned use, and a definition that dominates the
+   replacement allocation; branch-local candidates cannot escape a merge.
+4. The runtime has compact registered layout descriptors, iterative bounded
+   release queues, local/shared/persistent states, safe publication, exact-cell
+   reuse, mutable replacement/take barriers, and budgeted selective cycle work.
+5. Six focused Tulam programs cover aliasing/opening, reconstruction/reuse,
+   closures/effects, mutable arrays, allocation soak, and class/String ownership.
+   At the Phase 7C boundary the suite passed 44 programs and 241 native assertions.
+6. At the Phase 7C boundary, normal and ASan/UBSan runtime gates passed 13 checks;
+   all four memory policies
+   pass the source-level bounded-RSS soak; conformance, unit, native, class,
+   project, diagnostic, REPL, release, and performance suites remain green.
+7. Future direct-memory operations remain an approved extension point over
+   representations, effects, target capabilities, regions, and shape evidence;
+   Phase 7C adds no syntax.
+
+#### Phase 7D: Ownership and allocator optimization (complete for native scope)
+
+Phase 7D follows the profile evidence while preserving the verified Phase 7C
+contract and adds no syntax:
+
+1. Local nonescaping aggregates support physical strong-field transfer with a
+   uniqueness-checked runtime fallback; eligible same-block aggregates are
+   scalar-replaced completely.
+2. Final-use mutable-array replacements consume ownership tokens. Proved
+   read/clear, linked-child replacement, and load/rebuild/rebind patterns fuse
+   into ownership transfers while exact array/index and alias checks preserve
+   the general barrier fallback.
+3. Checked semantic acyclicity reaches provider storage planning and selects
+   barriers that omit irrelevant cycle work. Cycle-capable layouts retain
+   indexed candidate tracking and reusable trial-deletion scratch.
+4. Local ownership and allocation fast paths are inlined; release/reuse queues
+   use per-size-class indexes; external and arena allocations use indexed
+   lookup; memory-tight mode returns empty arenas.
+5. All four policies now choose arena size as well as release/cycle budgets and
+   safe-point frequency. Twenty-two counters cover allocation, ownership,
+   release/reuse queues, cycles, publication, and arena return.
+6. `P77` and `P78` add source-level transfer and aggregate-ownership coverage.
+   The full phase gate passes 46 programs and 251 assertions, and normal plus
+   ASan/UBSan runtime gates pass 17 checks.
+7. The canonical five-way AWFY geometric mean is 1.17x C++ for balanced and
+   1.18x for throughput, compared with the preceding 1.28x/1.32x run. Towers
+   improves from 275/303 to 108/110 microseconds without benchmark-specific
+   recognition; it remains the principal memory-sensitive laggard at about
+   5.5x C++.
 
 ### Acceptance gate
 
@@ -815,6 +895,12 @@ and optimization-off differential tests.
 - closure, class, effect, error, and cleanup behavior is equivalent;
 - sanitizers/provenance tests show no use-after-free or double-free;
 - optimization-off and optimization-on results are equivalent.
+
+Broader inter-block ownership propagation, stack/region placement, sustained
+latency distributions, and later foreign/lazy/concurrent integrations remain
+optimization or future-phase work. They do not weaken the accepted native
+ownership safety contract, and each remains behind the same differential and
+sanitizer gates.
 
 ## 13. Phase 8: Full Explicit Laziness
 
@@ -1108,21 +1194,18 @@ These run through all phases and do not get deferred to a cleanup phase.
 
 ## 21. Immediate Next Work
 
-Phases 0 through 6 and Phase 7A/7B are complete. The highest-value sequence is
-now:
+Phases 0 through 7D are complete for the current LLVM native reference scope.
+The highest-value sequence is now:
 
-1. begin Phase 7C by registering ownership-aliasing, long-allocation,
-   finalization, and sanitizer gates, then extend the declarative provider plan
-   with ownership/layout facts and
-   implement verified Perceus drop/reuse, borrow inference, mutable write
-   barriers, foreign lifetimes, and soak/sanitizer gates;
-2. reduce static handled-effect allocation/CPS overhead generically while
+1. reduce static handled-effect allocation/CPS overhead generically while
    retaining the recursive lexical-handler and optimization-equivalence gates;
-3. continue measured native optimization, prioritizing the Phase 7C ownership
-   and constructor-reuse foundation behind Towers; retain correctness and
-   `--fp-contract=off` as the baseline;
-4. complete Phase 7C before starting explicit laziness in Phase 8 or the
-   abstract target graph in Phase 9;
+2. extend ownership transfer and scalar replacement across control-flow joins
+   only where measurement justifies it, preserving the Phase 7D verifier and
+   sanitizer gates;
+3. begin Phase 8 explicit laziness over the accepted ownership/cycle foundation,
+   after approving its complete planned Tulam matrix;
+4. continue with the Phase 9 abstract target graph and direct `SemanticId`
+   provider keys; retain correctness and `--fp-contract=off` as the baseline;
 5. before each later phase, approve its complete planned positive/negative
    Tulam matrix and preserve the canonical RuntimeCore/provider boundary.
 

@@ -30,7 +30,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-stack exec tulam -- --verbosity warnings --color never >"$OUTPUT" 2>&1 <<'EOF'
+"$TULAM_BIN" --verbosity warnings --color never >"$OUTPUT" 2>&1 <<'EOF'
 function replScale(x:Int) : Int = x * 4
 replScale(6)
 function replScale(x:Int) : Int = x * 4 + 1
@@ -95,8 +95,8 @@ fi
 
 (
   cd tests/projects/basic
-  stack --stack-yaml "$ROOT/stack.yaml" exec tulam -- \
-    --verbosity normal --color never >"$PROJECT_OUTPUT" 2>&1 <<'EOF'
+  "$TULAM_BIN" --verbosity normal --color never \
+    >"$PROJECT_OUTPUT" 2>&1 <<'EOF'
 projectAnswer()
 :reset
 projectAnswer()
@@ -115,7 +115,7 @@ if ! rg -F -q "loaded project project-basic:app" "$PROJECT_OUTPUT"; then
   exit 1
 fi
 
-printf '1 + 2\n:quit\n' | stack exec tulam -- \
+printf '1 + 2\n:quit\n' | "$TULAM_BIN" \
   --verbosity trace --diagnostic-detail detailed --color never \
   >"$TRACE_OUTPUT" 2>&1
 for pass in target.plan clm.lower effects.elaborate clm.verify clm.optimize \
@@ -194,7 +194,7 @@ chmod +x "$FALLBACK_WORKER"
 FALLBACK_BUNDLE="$TEST_ROOT/fallback-bundle"
 make_test_bundle "$FALLBACK_BUNDLE" "$FALLBACK_WORKER"
 printf '3 + 4\n:quit\n' | TULAM_TOOLCHAIN="$FALLBACK_BUNDLE" \
-  stack exec tulam -- --verbosity warnings --color never \
+  "$TULAM_BIN" --verbosity warnings --color never \
   >"$FALLBACK_OUTPUT" 2>&1
 if ! rg -F -q "using the isolated AOT correctness fallback" "$FALLBACK_OUTPUT" || \
    ! rg -q '^7$' "$FALLBACK_OUTPUT"; then
@@ -218,7 +218,7 @@ chmod +x "$CRASH_WORKER"
 CRASH_BUNDLE="$TEST_ROOT/crash-bundle"
 make_test_bundle "$CRASH_BUNDLE" "$CRASH_WORKER"
 printf '1 + 2\n4 + 5\n:quit\n' | TULAM_TOOLCHAIN="$CRASH_BUNDLE" \
-  stack exec tulam -- --verbosity warnings --color never \
+  "$TULAM_BIN" --verbosity warnings --color never \
   >"$CRASH_OUTPUT" 2>&1
 if ! rg -F -q "isolated JIT execution failed" "$CRASH_OUTPUT" || \
    ! rg -F -q 'λtulam. 9' "$CRASH_OUTPUT"; then

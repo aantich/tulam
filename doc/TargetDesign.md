@@ -143,7 +143,7 @@ Target blocks may qualify representation choices.
 
 After semantic checking, each provider freezes an internal `LayoutRep` keyed by
 semantic type identity and specialization. It records provider storage for
-values and results plus aggregate/ABI facts. `LayoutRep` is not `TypeRep`:
+values and results plus aggregate/ABI and lifetime facts. `LayoutRep` is not `TypeRep`:
 portable reflection, computed data, and derivation cannot observe it. A target
 may expose an explicit expert diagnostics API for layout, but that API is
 target-qualified and does not alter semantic typing.
@@ -804,7 +804,7 @@ TargetVariant
 
 LayoutRep
   semanticTypeId, specialization, valueStorage, resultStorage,
-  retainedFieldMap, alignment, aggregateABI
+  retainedFieldMap, alignment, aggregateABI, lifetimeRep
 
 TargetRegion
   canonicalNodes, profile, selectedVariants,
@@ -817,6 +817,22 @@ TargetDispatch
 
 These belong after semantic elaboration. Surface AST nodes should carry parsed
 metadata, while the elaborated IR carries resolved evidence and requirements.
+
+### 20.1 Memory and lifetime policy
+
+Each target region freezes a memory profile together with its layouts. The
+profile may favor balanced behavior, throughput, low latency, or a tight memory
+bound. It controls reclamation budgets, queue draining, cycle work, allocator
+caches, and publication strategy; it cannot change observable language
+semantics. Different layouts in one region may use immediate, immortal,
+counted, region, host-managed, or foreign lifetimes.
+
+Future direct-memory operations remain target-qualified library capabilities.
+They compose existing representations, algebras/morphisms, effects,
+Sigma/telescope shape evidence, and region ownership instead of defining a
+second low-level language. No direct-memory surface spelling is selected here.
+The provider contract is specified in
+[backends/MemoryManagementDesign.md](backends/MemoryManagementDesign.md).
 
 ## 21. Conformance Requirements
 

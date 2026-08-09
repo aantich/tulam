@@ -35,8 +35,10 @@ Source
   -> runtime-core verification
   -> shared target-neutral runtime-core optimization
   -> runtime-core verification
-  -> target provider lowering
-  -> provider-owned IR where appropriate (native: LIR)
+  -> freeze target-provider representation and lifetime policy
+  -> provider-owned typed IR where appropriate (native: NativeCore)
+  -> provider-owned ownership/placement/reuse analysis and verification
+  -> provider-owned low-level IR where appropriate (native: LIR)
   -> link/package/deploy artifacts
 ```
 
@@ -152,6 +154,12 @@ diagnostic before encoding. The current LLVM object format accepts at most 255
 retained fields; CLM itself has no 255-field limit.
 
 ### 3.4 LIR
+
+The native provider first lowers RuntimeCore to typed `NativeCore`. `NativeCore`
+retains provider layouts and linear ownership resources while escape, borrow,
+drop, reuse, sharing, and cycle-candidate analyses run. Each transformation is
+verified before the result may lower to LIR. The complete contract is in
+[backends/MemoryManagementDesign.md](backends/MemoryManagementDesign.md).
 
 LIR is the native provider's low-level control, storage, arithmetic, closure,
 object, and runtime-call IR. Semantic integer widths, failure, and memory
@@ -285,6 +293,13 @@ load, slice, and update lowering. Literal, parameter, compact scalar, pointer,
 nested-array, and closure element representations pass native acceptance.
 Future bulk operations must extend this relational schema; source-name
 heuristics and target-side Tulam type switches remain forbidden.
+
+The frozen extern ABI also carries lifetime-check bits derived from
+`LifetimeRep` for every parameter and result. Opaque values whose selected
+lifetime is dynamic, host-managed, or foreign are retained/released through
+checked operations after LIR transport; immediate and statically counted values
+use their direct operations. This decision is declarative provider data, not a
+String- or operation-name heuristic in LLVM lowering.
 
 Aggregate/object layout defaults, constructor roles, unboxed Boolean
 constructor identity, discovery of specialized mutable-operation roles, runtime
@@ -470,7 +485,15 @@ types if platform failure/reentrancy semantics differ.
 
 ## 13. Memory Management
 
-Memory strategy is target-specific behind ownership-aware IR:
+Memory strategy is target-specific behind provider-owned typed IR. A frozen
+`LifetimeRep` selects immediate, immortal, counted, region, host-managed, or
+foreign lifetime behavior independently of source types. The native counted
+model uses verified ownership insertion, bounded release queues, uniqueness
+reuse, selective cycle candidates, and local/shared/persistent states. Managed
+providers may preserve the same semantic ownership facts while delegating
+reclamation to their host.
+
+Representative strategies include:
 
 - native Perceus-style reference counting, uniqueness, reuse, and regions;
 - managed runtime GC/handles;
@@ -481,6 +504,11 @@ Memory strategy is target-specific behind ownership-aware IR:
 Ownership analysis handles normal, failure, cancellation, handler resume, lazy
 capture, and target transfer paths. Backends cannot leak by design merely because
 the current benchmark process exits quickly.
+
+Memory policy is part of a target-region compilation plan, with balanced,
+throughput, low-latency, and memory-tight profiles. It changes scheduling and
+reclamation budgets, never source semantics. See
+[backends/MemoryManagementDesign.md](backends/MemoryManagementDesign.md).
 
 ## 14. Native LLVM Provider
 
@@ -494,7 +522,11 @@ TargetRegion
  -> verify closed runtime core
  -> shared runtime-core optimization
  -> verify optimized runtime core
- -> native provider: runtime core to LIR
+ -> freeze native layouts, lifetime policy, and memory profile
+ -> native provider: runtime core to typed NativeCore
+ -> ownership/escape/borrow/drop/reuse insertion and verification
+ -> NativeCore to LIR
+ -> registered LIR ownership transfer optimization
  -> LLVM IR emission
  -> compiler-shipped clang++/LLD/runtime link
  -> executable or emitted LLVM artifact
@@ -503,10 +535,13 @@ TargetRegion
 The native artifact adapter is the only native layer that may inspect the
 checked compiler environment. It freezes the artifact and target capabilities;
 the native provider and every later pass receive explicit immutable values.
-Demand, ownership/reuse, unboxing, and broader closure specialization remain
-future native optimizations and must be added after the shared verified-core
-boundary unless their semantics require a typed Stage-R pass shared by all
-targets.
+Verified local `OpenOwned` field transfer, same-block scalar replacement, and
+ownership-aware mutable-slot transfer are implemented as native provider
+optimizations. Broader inter-block scalar replacement, general lifetime-region
+placement, unboxing, and broader closure specialization remain native work.
+All such transformations stay after the shared verified-core boundary unless
+their semantics require a typed Stage-R pass shared by all targets; none may
+bypass NativeCore/LIR ownership verification.
 
 ### 14.2 Runtime ABI
 

@@ -299,36 +299,38 @@
 <section id="benchmarks">
   <div class="inner">
     <h2 class="section-title">AWFY Performance</h2>
-    <p class="section-sub">Native tulam compared with the bundled C++ implementation of all nine Are We Fast Yet workloads.</p>
+    <p class="section-sub">Tulam's balanced and throughput memory profiles compared with C++, Node.js, and GHC across all nine Are We Fast Yet workloads.</p>
 
     <div class="bench-table-wrap">
       <table class="bench-table">
         <thead>
           <tr>
             <th>Benchmark</th>
-            <th>Tulam native</th>
+            <th>Tulam balanced</th>
+            <th>Tulam throughput</th>
             <th>C++</th>
-            <th>Native / C++</th>
+            <th>Node.js</th>
+            <th>Haskell</th>
           </tr>
         </thead>
         <tbody>
-          <tr><td>Sieve</td><td class="col-tulam">23 µs</td><td>20 µs</td><td>1.15x</td></tr>
-          <tr><td>Queens</td><td class="col-tulam">15 µs</td><td>13 µs</td><td>1.15x</td></tr>
-          <tr><td>Bounce</td><td class="col-tulam">17 µs</td><td>12 µs</td><td>1.42x</td></tr>
-          <tr><td>Permute</td><td class="col-tulam">24 µs</td><td>23 µs</td><td>1.04x</td></tr>
-          <tr><td>Storage</td><td class="col-tulam">54 µs</td><td>482 µs</td><td>0.11x</td></tr>
-          <tr><td>Towers</td><td class="col-tulam">69 µs</td><td>42 µs</td><td>1.64x</td></tr>
-          <tr><td>List</td><td class="col-tulam">27 µs</td><td>20 µs</td><td>1.35x</td></tr>
-          <tr><td>Mandelbrot</td><td class="col-tulam">67.2 ms</td><td>68.6 ms</td><td>0.98x</td></tr>
-          <tr><td>NBody</td><td class="col-tulam">29.3 ms</td><td>24.9 ms</td><td>1.18x</td></tr>
+          <tr><td>Sieve</td><td class="col-tulam">11.0 µs</td><td class="col-tulam">12.0 µs</td><td>9.106 µs</td><td>23.7 µs</td><td>35.6 µs</td></tr>
+          <tr><td>Queens</td><td class="col-tulam">11.0 µs</td><td class="col-tulam">12.0 µs</td><td>8.104 µs</td><td>36.7 µs</td><td>3.632 µs</td></tr>
+          <tr><td>Bounce</td><td class="col-tulam">9.0 µs</td><td class="col-tulam">10.0 µs</td><td>6.040 µs</td><td>18.8 µs</td><td>274.2 µs</td></tr>
+          <tr><td>Permute</td><td class="col-tulam">9.0 µs</td><td class="col-tulam">9.0 µs</td><td>13.4 µs</td><td>41.1 µs</td><td>47.2 µs</td></tr>
+          <tr><td>Storage</td><td class="col-tulam">90.0 µs</td><td class="col-tulam">89.0 µs</td><td>261.9 µs</td><td>95.4 µs</td><td>77.5 µs</td></tr>
+          <tr><td>Towers</td><td class="col-tulam">108.0 µs</td><td class="col-tulam">110.0 µs</td><td>19.9 µs</td><td>59.4 µs</td><td>62.6 µs</td></tr>
+          <tr><td>List</td><td class="col-tulam">17.0 µs</td><td class="col-tulam">14.0 µs</td><td>12.0 µs</td><td>25.6 µs</td><td>81.8 µs</td></tr>
+          <tr><td>Mandelbrot</td><td class="col-tulam">26.8 ms</td><td class="col-tulam">26.6 ms</td><td>26.5 ms</td><td>27.1 ms</td><td>37.6 ms</td></tr>
+          <tr><td>NBody</td><td class="col-tulam">11.4 ms</td><td class="col-tulam">11.4 ms</td><td>11.8 ms</td><td>16.6 ms</td><td>33.0 ms</td></tr>
         </tbody>
         <tfoot>
-          <tr><td>Geometric mean</td><td class="col-tulam">0.94x C++</td><td>1.00x</td><td>0.94x</td></tr>
+          <tr><td>Geometric mean vs C++</td><td class="col-tulam">1.17x</td><td class="col-tulam">1.18x</td><td>1.00x</td><td>1.93x</td><td>2.68x</td></tr>
         </tfoot>
       </table>
     </div>
 
-    <p class="bench-note"><span class="bench-win-dot"></span>Local arm64 run on 2026-08-07 using <code>benchmarks/awfy/run_benchmarks.sh</code>: one warm-up plus the median of five independent process runs, with compilation and startup excluded. Small workloads use 1,000 self-timed iterations, Storage uses 100, and NBody/Mandelbrot use 3. Tulam uses <code>--fp-contract=off</code>; C++ uses clang++ C++17 <code>-O3</code>. Lower is better.</p>
+    <p class="bench-note"><span class="bench-win-dot"></span>Local arm64 run on 2026-08-08 using <code>benchmarks/awfy/run_benchmarks.sh</code>: one warm-up plus the median of five independent process runs, with compilation and startup excluded. Small workloads use 1,000 self-timed iterations, Storage uses 100, and NBody/Mandelbrot use 3. Tulam uses <code>--fp-contract=off</code>; C++ uses Apple clang 17 C++17 <code>-O3</code>, Node.js is 23.2.0, and Haskell uses GHC 9.10.3 <code>-O2</code>. Haskell repetitions are forced through runtime inputs; fractional microseconds are preserved. Lower is better.</p>
 
     <div class="status-grid">
       <div class="status-card">
@@ -338,7 +340,7 @@
           <li class="done">One canonical multi-target pipeline</li>
           <li class="done">Closed typed Stage-R and RuntimeCore</li>
           <li class="done">LLVM native provider</li>
-          <li class="wip">Production ownership and reuse</li>
+          <li class="done">Verified ownership, bounded reclamation, and exact reuse</li>
         </ul>
       </div>
       <div class="status-card">
@@ -366,7 +368,7 @@
 <section id="status">
   <div class="inner">
     <h2 class="section-title">Current Status</h2>
-    <p class="section-sub">The design is normative; implementation support is incremental. Snapshot: 2026-08-07.</p>
+    <p class="section-sub">The design is normative; implementation support is incremental. Snapshot: 2026-08-08.</p>
 
     <div class="status-grid">
       <div class="status-card">
@@ -382,8 +384,8 @@
       <div class="status-card">
         <h3>Verified Test Gates</h3>
         <ul class="status-list">
-          <li class="done">174-row catalog: 160 pass, 14 pinned future gaps</li>
-          <li class="done">38 phase programs with 212 native assertions</li>
+          <li class="done">182-row catalog: 168 pass, 14 pinned future gaps</li>
+          <li class="done">46 phase programs with 251 native assertions</li>
           <li class="done">31 project, product, dependency, and lock checks</li>
           <li class="done">Relocatable ORC and AOT release checks</li>
           <li class="done">Nine verified native AWFY workloads</li>
@@ -396,7 +398,8 @@
           <li class="done">Multi-module project and lockfile foundation</li>
           <li class="done">Persistent compiled REPL and shipped toolchain</li>
           <li class="done">Compiled REPL and native semantic parity</li>
-          <li class="planned">Ownership, lifetimes, and explicit laziness</li>
+          <li class="done">Ownership, lifetimes, bounded reclamation, and reuse</li>
+          <li class="planned">Full explicit laziness</li>
           <li class="planned">Targets, acceleration, interop, and concurrency</li>
         </ul>
       </div>

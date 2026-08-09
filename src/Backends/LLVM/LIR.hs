@@ -175,13 +175,24 @@ data LInstr
   | LLShr LOperand LOperand         -- ^ Logical shift right
 
   -- Memory / Heap
-  | LAlloc Int Int                   -- ^ alloc(tag, numFields) → ptr (via runtime call)
-  | LAllocInline Int Int             -- ^ alloc(tag, numFields) → ptr (inline bump pointer)
+  | LAlloc Int Int                   -- ^ alloc(layoutId, numFields) -> ptr
+  | LAllocInline Int Int             -- ^ alloc(layoutId, numFields) -> ptr
+  | LReuseOrAlloc LOperand Int Int   -- ^ consume candidate; reuse exact cell or allocate
   | LAllocTupleInline Int            -- ^ allocate one flat n-tuple object
   | LStore LOperand LOperand Int     -- ^ store value into object at field index
+  | LReplaceField LOperand LOperand Int -- ^ barriered field replacement
   | LLoad LOperand Int LType         -- ^ load field from object at index
+  | LLoadOwned LOperand Int          -- ^ load and retain one managed field word
+  | LLoadUnmanaged LOperand Int LType -- ^ load a non-owning word such as a code pointer
   | LGetTag LOperand                 -- ^ extract tag (i16) from heap object header
+  | LTagEquals Int LOperand          -- ^ compare a semantic constructor tag
+  | LLayoutEquals [Int] LOperand     -- ^ compare provider layout IDs
   | LFree LOperand                   -- ^ free heap object (return to free list)
+  | LRetain LOperand                 -- ^ retain a provider-managed pointer
+  | LRelease LOperand                -- ^ release through the bounded queue
+  | LRetainChecked LOperand          -- ^ retain an opaque word if managed
+  | LReleaseChecked LOperand         -- ^ release an opaque word if managed
+  | LPromoteShared LOperand          -- ^ publish local ownership as shared
   | LAlloca LType                    -- ^ stack allocation (alloca) → ptr
   | LStoreRaw LOperand LOperand LType -- ^ store value to raw pointer (no header offset): store ty val, ptr
   | LLoadRaw LOperand LType          -- ^ load from raw pointer (no header offset): load ty, ptr
@@ -250,11 +261,22 @@ instrResultType (LAShr a _)     = operandType a
 instrResultType (LLShr a _)     = operandType a
 instrResultType (LAlloc _ _)    = LTPtr
 instrResultType (LAllocInline _ _) = LTPtr
+instrResultType (LReuseOrAlloc _ _ _) = LTPtr
 instrResultType (LAllocTupleInline _) = LTPtr
 instrResultType (LStore _ _ _)  = LTVoid
+instrResultType (LReplaceField _ _ _) = LTVoid
 instrResultType (LLoad _ _ ty)  = ty
+instrResultType (LLoadOwned _ _) = LTInt64
+instrResultType (LLoadUnmanaged _ _ ty) = ty
 instrResultType (LGetTag _)     = LTInt16
+instrResultType (LTagEquals _ _) = LTBool
+instrResultType (LLayoutEquals _ _) = LTBool
 instrResultType (LFree _)       = LTVoid
+instrResultType (LRetain _)     = LTVoid
+instrResultType (LRelease _)    = LTVoid
+instrResultType (LRetainChecked _) = LTVoid
+instrResultType (LReleaseChecked _) = LTVoid
+instrResultType (LPromoteShared _) = LTVoid
 instrResultType (LAlloca _)     = LTPtr
 instrResultType (LStoreRaw _ _ _) = LTVoid
 instrResultType (LLoadRaw _ ty)   = ty

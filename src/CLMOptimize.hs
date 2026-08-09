@@ -23,6 +23,7 @@ import Logs (SourceInfo(..))
 import State (OptFlags(..))
 import Intrinsics (lookupIntrinsic, boolToCLM)
 
+import qualified Control.Monad.State.Strict as MState
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
 
@@ -143,9 +144,15 @@ freeVarsCLM (CLMVECTOR exs) = Set.unions (Prelude.map freeVarsCLM exs)
 freeVarsCLM (CLMAPP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
 freeVarsCLM (CLMIAP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
 freeVarsCLM (CLMPAP f exs)  = Set.union (freeVarsCLM f) (Set.unions (Prelude.map freeVarsCLM exs))
-freeVarsCLM (CLMBIND nm ex) = Set.delete nm (freeVarsCLM ex)
+freeVarsCLM (CLMBIND _ ex) = freeVarsCLM ex
 freeVarsCLM (CLMFieldAccess _ ex) = freeVarsCLM ex
-freeVarsCLM (CLMPROG exs)   = Set.unions (Prelude.map freeVarsCLM exs)
+freeVarsCLM (CLMPROG exs)   = freeVarsProgram exs
+  where
+    freeVarsProgram [] = Set.empty
+    freeVarsProgram (CLMBIND name value:rest) = Set.union
+      (freeVarsCLM value) (Set.delete name (freeVarsProgram rest))
+    freeVarsProgram (value:rest) = Set.union
+      (freeVarsCLM value) (freeVarsProgram rest)
 freeVarsCLM (CLMTYPED e1 _) = freeVarsCLM e1
 freeVarsCLM (CLMCASE checks body) =
     Set.union (Set.unions (Prelude.map freeVarsCheck checks)) (freeVarsCLM body)
@@ -514,60 +521,253 @@ inlineSmallPass = CLMOptPass
 
 -- | Inline small non-recursive CLMLam functions at CLMAPP call sites.
 -- Only inlines direct calls (CLMAPP), never implicit-param dispatch (CLMIAP).
--- Size threshold: 15 AST nodes. Skips recursive functions.
+-- The cost model ignores checked type wrappers because they erase before
+-- execution. Local binders are freshened before beta reduction, so inlining
+-- remains capture-safe even when the caller and callee use the same names.
 inlineSmall :: Map.HashMap Name CLMLam -> CLMExpr -> CLMExpr
-inlineSmall lamMap = go
+inlineSmall lamMap = go Set.empty
   where
-    go expr = case expr of
+    recursiveFunctions = Set.fromList
+      [ name
+      | name <- Map.keys lamMap
+      , reaches name Set.empty (Set.toList (directCallees name))
+      ]
+    directCallees name = maybe Set.empty callsInLambda (Map.lookup name lamMap)
+    reaches sought visited pending = case pending of
+      [] -> False
+      current:rest
+        | current == sought -> True
+        | Set.member current visited -> reaches sought visited rest
+        | otherwise -> reaches sought (Set.insert current visited)
+            (Set.toList (directCallees current) ++ rest)
+
+    go active expr = case expr of
         CLMAPP (CLMID f) args ->
-            case Map.lookup f lamMap of
+            let optimizedArgs = Prelude.map (go active) args
+            in case Map.lookup f lamMap of
                 Just lam@(CLMLam vars body)
-                    | clmSize body < 15
-                    , not (Set.member f (freeVarsCLM body))  -- non-recursive
-                    , let optimizedArgs = Prelude.map go args
+                    | Prelude.length vars == Prelude.length optimizedArgs
+                    , runtimeInlineCost body <= 32
+                    , not (Set.member f recursiveFunctions)
+                    , not (Set.member f active)
                     , Prelude.all isSafeInlineArgument optimizedArgs
-                    , not (containsNestedLambda body)
-                    -> go (applyCLMLam lam optimizedArgs)
-                _ -> descendCLM go expr
-        _ -> descendCLM go expr
+                    -> go (Set.insert f active)
+                        (applyCLMLam (freshenNestedBinders lam) optimizedArgs)
+                _ -> CLMAPP (CLMID f) optimizedArgs
+        _ -> descendCLM (go active) expr
 
     -- Native CLM is strict.  Substituting an arbitrary expression could
     -- duplicate or erase effects that a call would evaluate exactly once.
-    -- Variables and scalar constants are already evaluated, so substitution
-    -- preserves call-by-value ordering and failure behavior.
+    -- Variables and scalar constants, including their checked wrappers, are
+    -- already evaluated, so substitution preserves call-by-value ordering.
     isSafeInlineArgument argument = case argument of
       CLMID _ -> True
       CLMLIT _ -> True
       CLMEMPTY -> True
       CLMU _ -> True
+      CLMTYPED value _ -> isSafeInlineArgument value
       _ -> False
 
-    -- The legacy CLM substitution uses textual binder names.  Until binders
-    -- are encoded by stable IDs at this layer, do not inline through a nested
-    -- binder where capture would be possible.
-    containsNestedLambda expression = case expression of
-      CLMLAM _ -> True
-      CLMBIND _ value -> containsNestedLambda value
-      CLMAPP callee arguments -> anyNested (callee : arguments)
-      CLMIAP callee arguments -> anyNested (callee : arguments)
-      CLMPAP callee arguments -> anyNested (callee : arguments)
-      CLMCON _ fields -> anyNested fields
-      CLMTUPLE fields -> anyNested (Prelude.map snd fields)
-      CLMFieldAccess _ value -> containsNestedLambda value
-      CLMCASE checks value -> Prelude.any checkNested checks || containsNestedLambda value
-      CLMPROG values -> anyNested values
-      CLMTYPED value valueType -> anyNested [value, valueType]
-      CLMARRAY values -> anyNested values
-      CLMVECTOR values -> anyNested values
-      CLMMCALL receiver _ arguments -> anyNested (receiver : arguments)
-      CLMSCALL receiver _ arguments -> anyNested (receiver : arguments)
-      CLMNEW _ arguments -> anyNested arguments
-      CLMEFFECT _ arguments -> anyNested arguments
-      CLMREQUEST _ _ _ -> True
-      CLMRESUME value -> containsNestedLambda value
-      CLMHANDLE _ _ -> True
-      CLMENSURE value finalizer -> anyNested [value, finalizer]
-      _ -> False
-    anyNested = Prelude.any containsNestedLambda
-    checkNested (CLMCheckTag _ value) = containsNestedLambda value
-    checkNested (CLMCheckLit _ value) = containsNestedLambda value
+-- | Estimate emitted runtime work. Checked types are compile-time metadata;
+-- counting their often-large trees made tiny helpers look too expensive to
+-- inline and hid ownership opportunities from the native provider.
+runtimeInlineCost :: CLMExpr -> Int
+runtimeInlineCost expression = case expression of
+  CLMTYPED value _ -> runtimeInlineCost value
+  CLMLAM (CLMLam _ body) -> runtimeInlineCost body
+  CLMLAM (CLMLamCases _ bodies) -> sum (Prelude.map runtimeInlineCost bodies)
+  CLMBIND _ value -> 1 + runtimeInlineCost value
+  CLMAPP callee arguments -> children (callee:arguments)
+  CLMIAP callee arguments -> children (callee:arguments)
+  CLMPAP callee arguments -> children (callee:arguments)
+  CLMCON _ fields -> children fields
+  CLMTUPLE fields -> children (Prelude.map snd fields)
+  CLMFieldAccess _ value -> 1 + runtimeInlineCost value
+  CLMCASE checks body -> 1 + sum (Prelude.map checkCost checks)
+    + runtimeInlineCost body
+  CLMPROG values -> children values
+  CLMARRAY values -> children values
+  CLMVECTOR values -> children values
+  CLMMCALL receiver _ arguments -> children (receiver:arguments)
+  CLMSCALL receiver _ arguments -> children (receiver:arguments)
+  CLMNEW _ arguments -> children arguments
+  CLMEFFECT _ arguments -> children arguments
+  CLMREQUEST _ arguments continuation -> children arguments
+    + lambdaCost continuation
+  CLMRESUME value -> 1 + runtimeInlineCost value
+  CLMHANDLE body handler -> 1 + runtimeInlineCost body
+    + sum (Prelude.map (runtimeInlineCost . snd) (clmHandlerLets handler))
+    + sum (Prelude.map (runtimeInlineCost . snd)
+        (clmHandlerOperations handler))
+    + maybe 0 (runtimeInlineCost . snd) (clmHandlerReturn handler)
+    + maybe 0 runtimeInlineCost (clmHandlerFinally handler)
+  CLMENSURE body finalizer -> children [body, finalizer]
+  _ -> 1
+  where
+    children values = 1 + sum (Prelude.map runtimeInlineCost values)
+    checkCost (CLMCheckTag _ value) = 1 + runtimeInlineCost value
+    checkCost (CLMCheckLit _ value) = 1 + runtimeInlineCost value
+    lambdaCost (CLMLam _ body) = runtimeInlineCost body
+    lambdaCost (CLMLamCases _ bodies) =
+      sum (Prelude.map runtimeInlineCost bodies)
+
+callsInLambda :: CLMLam -> Set.Set Name
+callsInLambda (CLMLam _ body) = callsInExpr body
+callsInLambda (CLMLamCases _ bodies) =
+  Set.unions (Prelude.map callsInExpr bodies)
+
+callsInExpr :: CLMExpr -> Set.Set Name
+callsInExpr expression = case expression of
+  CLMAPP (CLMID name) arguments -> Set.insert name
+    (Set.unions (Prelude.map callsInExpr arguments))
+  CLMAPP callee arguments -> descend (callee:arguments)
+  CLMIAP callee arguments -> descend (callee:arguments)
+  CLMPAP callee arguments -> descend (callee:arguments)
+  CLMLAM lambda -> callsInLambda lambda
+  CLMBIND _ value -> callsInExpr value
+  CLMCON _ fields -> descend fields
+  CLMTUPLE fields -> descend (Prelude.map snd fields)
+  CLMFieldAccess _ value -> callsInExpr value
+  CLMCASE checks body -> Set.unions
+    (callsInExpr body : Prelude.map callsInCheck checks)
+  CLMPROG values -> descend values
+  CLMTYPED value _ -> callsInExpr value
+  CLMARRAY values -> descend values
+  CLMVECTOR values -> descend values
+  CLMMCALL receiver _ arguments -> descend (receiver:arguments)
+  CLMSCALL receiver _ arguments -> descend (receiver:arguments)
+  CLMNEW _ arguments -> descend arguments
+  CLMEFFECT _ arguments -> descend arguments
+  CLMREQUEST _ arguments continuation -> Set.union
+    (descend arguments) (callsInLambda continuation)
+  CLMRESUME value -> callsInExpr value
+  CLMHANDLE body handler -> Set.unions
+    [ callsInExpr body
+    , descend (Prelude.map snd (clmHandlerLets handler))
+    , descend (Prelude.map snd (clmHandlerOperations handler))
+    , maybe Set.empty (callsInExpr . snd) (clmHandlerReturn handler)
+    , maybe Set.empty callsInExpr (clmHandlerFinally handler)
+    ]
+  CLMENSURE body finalizer -> descend [body, finalizer]
+  _ -> Set.empty
+  where
+    descend = Set.unions . Prelude.map callsInExpr
+    callsInCheck (CLMCheckTag _ value) = callsInExpr value
+    callsInCheck (CLMCheckLit _ value) = callsInExpr value
+
+-- | Give every binder inside an inlined body a compiler-private identity.
+-- Top-level parameters are substituted immediately and therefore stay put.
+freshenNestedBinders :: CLMLam -> CLMLam
+freshenNestedBinders (CLMLam variables body) = CLMLam variables
+  (MState.evalState (freshenExpr Map.empty body) (0 :: Int))
+freshenNestedBinders (CLMLamCases variables bodies) = CLMLamCases variables
+  (MState.evalState (mapM (freshenExpr Map.empty) bodies) (0 :: Int))
+
+freshenExpr :: Map.HashMap Name Name -> CLMExpr
+            -> MState.State Int CLMExpr
+freshenExpr environment expression = case expression of
+  CLMID name -> pure (CLMID (Map.lookupDefault name name environment))
+  CLMLAM lambda -> CLMLAM <$> freshenLambda environment lambda
+  CLMBIND name value -> CLMBIND name <$> freshenExpr environment value
+  CLMAPP callee arguments -> CLMAPP <$> freshenExpr environment callee
+    <*> mapM (freshenExpr environment) arguments
+  CLMIAP callee arguments -> CLMIAP <$> freshenExpr environment callee
+    <*> mapM (freshenExpr environment) arguments
+  CLMPAP callee arguments -> CLMPAP <$> freshenExpr environment callee
+    <*> mapM (freshenExpr environment) arguments
+  CLMCON tag fields -> CLMCON tag <$> mapM (freshenExpr environment) fields
+  CLMTUPLE fields -> CLMTUPLE <$> mapM
+    (\(name, value) -> (,) name <$> freshenExpr environment value) fields
+  CLMFieldAccess field value ->
+    CLMFieldAccess field <$> freshenExpr environment value
+  CLMCASE checks body -> CLMCASE <$> mapM freshenCheck checks
+    <*> freshenExpr environment body
+  CLMPROG values -> CLMPROG <$> freshenProgram environment values
+  CLMTYPED value valueType -> CLMTYPED <$> freshenExpr environment value
+    <*> freshenExpr environment valueType
+  CLMARRAY values -> CLMARRAY <$> mapM (freshenExpr environment) values
+  CLMVECTOR values -> CLMVECTOR <$> mapM (freshenExpr environment) values
+  CLMMCALL receiver method arguments ->
+    CLMMCALL <$> freshenExpr environment receiver <*> pure method
+      <*> mapM (freshenExpr environment) arguments
+  CLMSCALL receiver method arguments ->
+    CLMSCALL <$> freshenExpr environment receiver <*> pure method
+      <*> mapM (freshenExpr environment) arguments
+  CLMNEW name arguments ->
+    CLMNEW name <$> mapM (freshenExpr environment) arguments
+  CLMEFFECT request arguments ->
+    CLMEFFECT request <$> mapM (freshenExpr environment) arguments
+  CLMREQUEST request arguments continuation ->
+    CLMREQUEST request <$> mapM (freshenExpr environment) arguments
+      <*> freshenLambda environment continuation
+  CLMRESUME value -> CLMRESUME <$> freshenExpr environment value
+  CLMHANDLE body handler -> CLMHANDLE <$> freshenExpr environment body
+    <*> freshenHandler environment handler
+  CLMENSURE body finalizer -> CLMENSURE <$> freshenExpr environment body
+    <*> freshenExpr environment finalizer
+  other -> pure other
+  where
+    freshenCheck (CLMCheckTag tag value) =
+      CLMCheckTag tag <$> freshenExpr environment value
+    freshenCheck (CLMCheckLit literal value) =
+      CLMCheckLit literal <$> freshenExpr environment value
+
+freshenLambda :: Map.HashMap Name Name -> CLMLam
+              -> MState.State Int CLMLam
+freshenLambda environment (CLMLam variables body) = do
+  (variables', environment') <- freshenVariables environment variables
+  CLMLam variables' <$> freshenExpr environment' body
+freshenLambda environment (CLMLamCases variables bodies) = do
+  (variables', environment') <- freshenVariables environment variables
+  CLMLamCases variables' <$> mapM (freshenExpr environment') bodies
+
+freshenVariables
+  :: Map.HashMap Name Name
+  -> [CLMVar]
+  -> MState.State Int ([CLMVar], Map.HashMap Name Name)
+freshenVariables environment [] = pure ([], environment)
+freshenVariables environment ((name, valueType):rest) = do
+  valueType' <- freshenExpr environment valueType
+  name' <- freshBinder name
+  (rest', environment') <- freshenVariables
+    (Map.insert name name' environment) rest
+  pure ((name', valueType'):rest', environment')
+
+freshenProgram :: Map.HashMap Name Name -> [CLMExpr]
+               -> MState.State Int [CLMExpr]
+freshenProgram _ [] = pure []
+freshenProgram environment (CLMBIND name value:rest) = do
+  value' <- freshenExpr environment value
+  name' <- freshBinder name
+  rest' <- freshenProgram (Map.insert name name' environment) rest
+  pure (CLMBIND name' value':rest')
+freshenProgram environment (value:rest) = (:) <$> freshenExpr environment value
+  <*> freshenProgram environment rest
+
+freshenHandler :: Map.HashMap Name Name -> CLMHandler
+               -> MState.State Int CLMHandler
+freshenHandler environment handler = do
+  lets' <- mapM (\(name, value) ->
+    (,) name <$> freshenExpr environment value) (clmHandlerLets handler)
+  operations' <- mapM (\(operation, value) ->
+    (,) operation <$> freshenExpr environment value)
+    (clmHandlerOperations handler)
+  return' <- case clmHandlerReturn handler of
+    Nothing -> pure Nothing
+    Just (name, value) -> do
+      name' <- freshBinder name
+      value' <- freshenExpr (Map.insert name name' environment) value
+      pure (Just (name', value'))
+  finally' <- mapM (freshenExpr environment) (clmHandlerFinally handler)
+  pure handler
+    { clmHandlerLets = lets'
+    , clmHandlerOperations = operations'
+    , clmHandlerReturn = return'
+    , clmHandlerFinally = finally'
+    }
+
+freshBinder :: Name -> MState.State Int Name
+freshBinder name = do
+  unique <- MState.get
+  MState.put (unique + 1)
+  pure ("#$inline$" ++ show unique ++ "$" ++ name)

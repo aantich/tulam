@@ -4,6 +4,12 @@ This document defines LLVM backend mechanics only. Surface syntax and language
 semantics are owned by `../LanguageReference.md` and `../LanguageDesign.md`;
 cross-project phase ordering is owned by `../ImplementationPlan.md`.
 
+This document combines the implemented native contract with explicitly marked
+end-state optimizations. `CodegenDesign.md` owns stage order,
+`MemoryManagementDesign.md` owns lifetime/reclamation, and
+`ImplementationPlan.md` alone owns status. A section labelled planned,
+candidate, target, or historical is not an implemented claim.
+
 ## Table of Contents
 
 1. [Executive Summary](#1-executive-summary)
@@ -12,8 +18,8 @@ cross-project phase ordering is owned by `../ImplementationPlan.md`.
 4. [Evaluation Strategy: Strict with Clairvoyant Laziness](#4-evaluation-strategy-strict-with-clairvoyant-laziness)
 5. [Compilation Pipeline: RuntimeCore to LLVM](#5-compilation-pipeline-runtimecore-to-llvm)
 6. [Memory Representation](#6-memory-representation)
-7. [Closure Representation & Defunctionalization](#7-closure-representation--defunctionalization)
-8. [Memory Management: Perceus Reference Counting](#8-memory-management-perceus-reference-counting)
+7. [Closure Representation & Planned Defunctionalization](#7-closure-representation--planned-defunctionalization)
+8. [Memory Management](#8-memory-management)
 9. [Monomorphization](#9-monomorphization)
 10. [Unboxing & Worker/Wrapper](#10-unboxing--workerwrapper)
 11. [Pattern Matching Compilation](#11-pattern-matching-compilation)
@@ -23,25 +29,29 @@ cross-project phase ordering is owned by `../ImplementationPlan.md`.
 15. [SIMD & Numeric Fast Paths](#15-simd--numeric-fast-paths)
 16. [CLM IR Reference for Codegen](#16-clm-ir-reference-for-codegen)
 17. [LLVM IR Mapping](#17-llvm-ir-mapping)
-18. [Backend Milestones](#18-backend-milestones)
+18. [Historical Backend Milestones](#18-historical-backend-milestones)
 19. [Research References](#19-research-references)
 
 ---
 
 ## 1. Executive Summary
 
-This document describes the design for tulam's LLVM native code backend, targeting high-performance numeric/math computation with full unboxing, zero-overhead algebraic abstractions, and smart memory management.
+This document describes tulam's LLVM native provider and its path toward
+high-performance numeric and algebraic computation. The implemented baseline
+has direct primitive operations, typed specialization, flat closures, verified
+ownership, exact reuse, and descriptor-managed memory. Full compound unboxing,
+selective defunctionalization, SIMD, and explicit laziness remain later work.
 
 ### Key Design Decisions
 
 | Decision | Choice | Rationale |
 |----------|--------|-----------|
 | **Default evaluation** | Strict (CBV) | Zero thunk overhead for math; predictable performance |
-| **Memory management** | Perceus RC with reuse | No GC pauses; constructor recycling; simple runtime |
+| **Memory management** | Verified RC, exact reuse, selective cycles | Bounded reclamation slices; no whole-heap stop-the-world collection |
 | **Polymorphism compilation** | Monomorphization + explicit witness tables | Direct calls for known types; typed evidence for retained generics |
-| **Closure strategy** | Defunctionalization + flat closures | No indirect calls; cache-friendly; LLVM-optimizable |
-| **Value representation** | Three-tier (unboxed / tagged-pointer / heap) | Zero allocation for primitives; compact polymorphic repr |
-| **Laziness** | Explicit `Lazy(a)` / `~expr`, optimized by demand analysis | No hidden thunk overhead in strict code |
+| **Closure strategy** | Flat closures now; selective defunctionalization planned | Direct calls when known; explicit fallback ABI otherwise |
+| **Value representation** | Provider-selected scalars + descriptor heap; tagged immediates planned | Zero allocation for primitive registers; checked managed values |
+| **Laziness** | Approved explicit `Lazy(a)` / `~expr` design for Phase 8 | No hidden thunk overhead in current strict code |
 | **Calling convention** | Standard C (cdecl/aapcs) | Avoids GHC's LLVM pain points; interop-friendly |
 
 ### Performance Targets
@@ -92,7 +102,8 @@ artifact error. This means:
 
 3. **Bottom-up optimization**: Start with the tightest possible representation (unboxed registers), widen only when forced (polymorphism, escaping values, unknown types).
 
-4. **Incremental compilation with LTO**: Per-module compilation for fast iteration; LLVM Link-Time Optimization for release builds to recover whole-program optimization.
+4. **Closed artifacts with LTO**: The current project graph builds one closed
+artifact with LLVM LTO. Typed separate-compilation artifacts remain planned.
 
 ---
 
@@ -120,7 +131,7 @@ artifact error. This means:
 | **Koka** | Perceus RC + reuse | Zero (deterministic) | Some | Very low (reuse) |
 | **MLton** | Copying GC | Stop-the-world | Full (after mono) | Low (after mono) |
 | **Rust** | Ownership (no GC) | Zero | Full | Minimal |
-| **tulam (proposed)** | **Perceus RC + reuse** | **Zero (deterministic)** | **Full (after mono)** | **Minimal (reuse + unboxing)** |
+| **tulam (Phase 7C baseline)** | **Verified RC + exact reuse + selective cycles** | **Bounded release/cycle slices; no whole-heap STW** | **Partial; provider-selected scalar storage** | **Reduced by borrowing/reuse; further unboxing planned** |
 
 ### 3.3 Polymorphism Compilation Comparison
 
@@ -132,7 +143,7 @@ artifact error. This means:
 | **MLton** | Full monomorphization | 0 (direct call) | O(types x fns) | No (whole-program) |
 | **Rust** | Monomorphization | 0 (direct call) | O(types x fns) | Per-crate mono |
 | **Swift** | Witness tables + specialization | 0 (specialized) or 1 indirect (generic) | Moderate | Yes |
-| **tulam (proposed)** | **Mono + witness table fallback** | **0 (known types) or 1 indirect** | **Moderate (dedup)** | **Yes (module-level)** |
+| **tulam (current + planned)** | **Typed specialization + explicit witness fallback** | **0 (known direct calls) or explicit closure/evidence dispatch** | **Artifact-dependent** | **Project graph now; typed artifacts planned** |
 
 ### 3.4 Closure Representation Comparison
 
@@ -143,7 +154,7 @@ artifact error. This means:
 | **MLton** | Defunctionalized + flat | Tag + free vars | Direct (switch dispatch) | Good (data locality) |
 | **Lean 4** | Flat with RC header | RC header + free vars | Through function ptr | Moderate |
 | **Rust** | Stack or heap (compiler decides) | Free vars only (no header) | Direct (monomorphized) | Excellent |
-| **tulam (proposed)** | **Defunctionalized + flat** | **Tag + free vars (no header if known)** | **Direct (defunc) or ptr (generic)** | **Excellent** |
+| **tulam (current + planned)** | **Flat closures + selective defunctionalization** | **Descriptor header + code/free vars when escaping** | **Direct when known; pointer fallback** | **Good, with further specialization planned** |
 
 ### 3.5 Pattern Matching Compilation Comparison
 
@@ -152,17 +163,17 @@ artifact error. This means:
 | **GHC** | Decision trees via STG `case` | Tag inspect + jump | Via demand analysis |
 | **OCaml** | Optimized decision trees (Maranget) | Tag inspect + jump table | Static analysis |
 | **Rust** | Exhaustive match → MIR switch | Direct switch | Compile-time (exhaustive) |
-| **tulam (proposed)** | **CLMCASE → LLVM switch + GRIN points-to** | **Single switch instruction** | **Points-to + known-constructor pass** |
+| **tulam (current + planned)** | **CLMCASE → tag/layout branches; fuller decision trees planned** | **Direct comparisons/switches where selected** | **Known-constructor optimization now; points-to planned** |
 
 ### 3.6 Overall Compiler Pipeline Comparison
 
-| Stage | GHC | OCaml | MLton | Lean 4 | tulam (proposed) |
+| Stage | GHC | OCaml | MLton | Lean 4 | tulam (current + planned) |
 |-------|-----|-------|-------|--------|-----------------|
 | **Source → Core** | Desugar + typecheck → Core | Parse + typecheck → Lambda | Parse + typecheck → AST | Elaboration → IR | Parse → Surface → Stage-R → runtime core |
-| **Core → Core** | Simplifier (20+ passes) | Flambda/Closure | SSA opts | LCNF opts | 5 CLM opts + 7 new passes |
-| **Core → Low-level** | STG → Cmm → NCG/LLVM | Closure convert → C-- | Defunc → SSA → RSSA | Compiler IR → C | Defunc + mono → LLVM IR |
+| **Core → Core** | Simplifier (20+ passes) | Flambda/Closure | SSA opts | LCNF opts | Shared RuntimeCore verify/optimize/verify |
+| **Core → Low-level** | STG → Cmm → NCG/LLVM | Closure convert → C-- | Defunc → SSA → RSSA | Compiler IR → C | Provider freeze → NativeCore ownership → LIR |
 | **Low-level → Native** | NCG or LLVM backend | Emit x86/ARM | Emit x86 | cc (gcc/clang) | LLVM optimizer + codegen |
-| **Key optimization** | Demand analysis | Flambda inlining | Whole-program mono | RC reuse | Mono + Perceus + unboxing |
+| **Key optimization** | Demand analysis | Flambda inlining | Whole-program mono | RC reuse | Typed specialization + verified reuse; unboxing planned |
 
 ---
 
@@ -280,7 +291,11 @@ Source (.tl)
   → Shared runtime-core optimization
   │   └── eta, safe small-inline, constant fold, known-constructor, DCE
   → Runtime-core verification
-  → Native provider: runtime core → LIR
+  → Freeze provider layouts, lifetimes, operations, and memory profile
+  → Native provider: runtime core → typed NativeCore
+  → Escape/borrow/ownership/reuse planning and verification
+  → NativeCore → LIR
+  → Ownership materialization and independent LIR verification
   → LLVM IR emission
   → clang++ -O3 -flto -march=native + runtime link
   → Native executable
@@ -322,20 +337,13 @@ they are not part of the current acceptance claim:
   │   ├── Unbox primitive fields in multi-field constructors
   │   └── Inline wrappers at known call sites
   │
-  → Pass 10: Perceus RC Insertion
-  │   ├── Compute liveness for each binding
-  │   ├── Insert dup(x) where x gains a new reference
-  │   ├── Insert drop(x) at last use
-  │   ├── Reuse analysis: reset/reuse for consumed-then-rebuilt constructors
-  │   └── Borrowing: skip dup/drop for observed-only parameters
-  │
-  → Pass 11: Decision Tree Compilation
+  → Pass 10: Decision Tree Compilation
   │   ├── Convert CLMCASE chains to decision trees
   │   ├── Points-to analysis for dead branch elimination
   │   ├── Compute jump tables for dense tag ranges
   │   └── Flatten nested cases to multi-level switches
   │
-  → Pass 12: LLVM IR Emission
+  → Pass 11: LLVM IR Emission
       ├── Function definitions → LLVM function decls
       ├── Constructor allocation → LLVM struct init
       ├── Pattern match → LLVM switch/br
@@ -359,89 +367,55 @@ from the shape of an LLVM object.
 
 ### 5.3 LIR (Low-level IR)
 
-LIR is the implemented native low-level boundary between runtime core and LLVM
-IR. It already carries explicit value types, control flow, calls, allocation,
-field access, and target operations. The planned passes above progressively make
-all closure conversion, representation choice, decision trees, and ownership
-operations explicit in LIR; those stronger properties must not be assumed of
-every current LIR program yet.
+LIR is the implemented native low-level boundary between typed NativeCore and
+LLVM IR. It carries explicit value types, control flow, calls, allocation,
+field access, checked/direct ownership operations, replacement barriers,
+publication, and exact reuse-or-allocation. NativeCore has already selected the
+semantic ownership plan; `LIROwnership` materializes physical operations and
+independently verifies CFG token balance before LLVM emission.
 
 ```haskell
--- Proposed LIR types (src/LIR.hs)
-data LIRExpr
-    = LIRLit LIRLiteral                    -- immediate value
-    | LIRVar Name LIRType                  -- typed variable reference
-    | LIRCall Name [LIRExpr] LIRType       -- direct function call
-    | LIRIndirectCall LIRExpr [LIRExpr] LIRType  -- call through function pointer
-    | LIRAlloc LIRType [LIRExpr]           -- heap allocation
-    | LIRLoad LIRExpr Int LIRType          -- field access (base, offset, type)
-    | LIRStore LIRExpr Int LIRExpr         -- field store (base, offset, value)
-    | LIRSwitch LIRExpr [(Int, LIRBlock)] LIRBlock  -- switch on tag
-    | LIRBranch LIRExpr LIRBlock LIRBlock  -- conditional branch
-    | LIRSeq [LIRExpr]                     -- sequential evaluation
-    | LIRLet Name LIRExpr LIRExpr          -- let binding
-    | LIRDup LIRExpr                       -- RC increment
-    | LIRDrop LIRExpr                      -- RC decrement
-    | LIRReuse LIRExpr Int [LIRExpr]       -- reuse allocation (old, new_tag, new_fields)
-    | LIRError String                      -- runtime error
-    deriving (Show, Eq)
+data LInstr
+    = LAlloc Int Int
+    | LReuseOrAlloc LOperand Int Int
+    | LLoad LOperand Int LType
+    | LLoadOwned LOperand Int
+    | LReplaceField LOperand LOperand Int
+    | LRetain LOperand | LRelease LOperand
+    | LRetainChecked LOperand | LReleaseChecked LOperand
+    | LPromoteShared LOperand
+    | LCall Name [LOperand] LType
+    | ...
 
-data LIRType
-    = LIRInt64 | LIRFloat64 | LIRFloat32
-    | LIRInt8 | LIRInt16 | LIRInt32
-    | LIRWord8 | LIRWord16 | LIRWord32 | LIRWord64
-    | LIRChar | LIRBool
-    | LIRPtr LIRType                       -- heap pointer to type
-    | LIRTagged                            -- tagged pointer (polymorphic)
-    | LIRStruct [LIRType]                  -- known-layout struct
-    | LIRFuncPtr [LIRType] LIRType         -- function pointer type
-    | LIRVoid
-    | LIRVec Int LIRType                   -- SIMD vector (count, element type)
-    deriving (Show, Eq)
+data LBlock = LBlock
+    { lblockName :: Name
+    , lblockInstrs :: [(Name, LInstr)]
+    , lblockTerm :: LTerminator
+    }
 
-data LIRLiteral
-    = LIRLitInt Int64
-    | LIRLitFloat Double
-    | LIRLitFloat32 Float
-    | LIRLitChar Char
-    | LIRLitBool Bool
-    | LIRLitString String
-    deriving (Show, Eq)
-
-type LIRBlock = [LIRExpr]
-
-data LIRFunc = LIRFunc
-    { lirFuncName   :: Name
-    , lirFuncParams :: [(Name, LIRType)]
-    , lirFuncReturn :: LIRType
-    , lirFuncBody   :: LIRBlock
-    , lirFuncAttrs  :: [LIRFuncAttr]
-    } deriving (Show, Eq)
-
-data LIRFuncAttr
-    = LIRInline         -- always inline
-    | LIRNoInline       -- never inline
-    | LIRPure           -- no side effects
-    | LIRBorrowed Int   -- parameter at index is borrowed (no RC)
-    deriving (Show, Eq)
+data LFunction = LFunction
+    { lfuncName :: Name
+    , lfuncParams :: [(Name, LType)]
+    , lfuncRetType :: LType
+    , lfuncBlocks :: [LBlock]
+    , lfuncExtern :: Bool
+    , lfuncAttrs :: [String]
+    }
 ```
 
 ### 5.4 Module Structure
 
-```haskell
--- New source files for the LLVM backend:
-src/
-  DemandAnalysis.hs    -- Pass 6: demand/absence analysis
-  Monomorphize.hs      -- Pass 7: type specialization
-  Defunctionalize.hs   -- Pass 8: closure elimination
-  WorkerWrapper.hs     -- Pass 9: unboxing transformation
-  PerceusRC.hs         -- Pass 10: reference counting insertion
-  DecisionTree.hs      -- Pass 11: pattern match compilation
-  LIR.hs               -- Low-level IR types
-  CLMToLIR.hs          -- CLM → LIR lowering (orchestrates passes 6-11)
-  LIRToLLVM.hs         -- LIR → LLVM IR emission
-  LLVMRuntime.hs       -- Runtime library generation (RC, alloc, error handling)
-  CodegenDriver.hs     -- Top-level codegen orchestration
+```text
+src/Backends/LLVM/
+  ProviderPlan.hs      frozen declarative layout/lifetime/operation plan
+  NativeArtifact.hs    checked-environment to immutable artifact adapter
+  NativeCore.hs        typed ownership, placement, borrow, and reuse plan
+  CLMToLIR.hs          RuntimeCore/NativeCore-guided physical lowering
+  LIROwnership.hs      ownership materialization and CFG token verification
+  LIR.hs               A-normal native low-level IR
+  LIRToLLVM.hs         LLVM IR emission
+  NativeCompile.hs     toolchain invocation, runtime/link assembly
+  NativeProvider.hs    environment-free provider orchestration
 ```
 
 ---
@@ -450,7 +424,10 @@ src/
 
 ### 6.1 Three-Tier Value Representation
 
-Values exist in one of three tiers, chosen at compile time based on type information after monomorphization:
+Provider freezing chooses storage from checked representation evidence. The
+current native provider uses unboxed primitive/register values and descriptor-
+managed heap objects; broader compound unboxing and tagged generic immediates
+remain optimizations rather than accepted ABI facts.
 
 #### Tier 1: Unboxed (Registers / Stack)
 
@@ -473,7 +450,7 @@ For primitive types and small known-shape values. **Zero heap allocation.**
 | `Bool` | `i1` | 1b | Single bit |
 | `Unit` | `void` | 0B | Erased entirely |
 
-**Compound unboxing** (after monomorphization + worker/wrapper):
+**Planned compound unboxing** (after specialization + worker/wrapper):
 
 ```
 -- tulam: {x:Int, y:Float64}
@@ -485,9 +462,11 @@ For primitive types and small known-shape values. **Zero heap allocation.**
 -- 'Nothing' = {0, undef}, 'Just(n)' = {1, n}
 ```
 
-#### Tier 2: Tagged Pointer
+#### Tier 2: Tagged Pointer (planned)
 
-For polymorphic boundaries where values must have a uniform representation. Lean 4-style pointer tagging:
+This is a candidate uniform representation for remaining polymorphic
+boundaries. The current native closure ABI transports explicit machine words
+and restores values from frozen signatures; it does not claim this tagging ABI.
 
 ```
 63                              2  1  0
@@ -507,7 +486,7 @@ Tag bits (tt) for immediates:
   11 = reserved (future: Float32, small constructors)
 ```
 
-This means:
+If adopted, this would mean:
 - `Int` values in range [-2^60, 2^60) → **zero heap allocation** even in polymorphic code
 - `Char` → always immediate (21-bit code point fits easily)
 - `Bool` → always immediate
@@ -521,28 +500,25 @@ For large constructors, arrays, strings, and closures:
 ┌──────────────────────────────────────────────────────┐
 │ Header (8 bytes)                                     │
 │  ┌─────────────────┬────────┬────────┬──────────────┐│
-│  │ constructor_tag  │ arity  │ flags  │ refcount     ││
-│  │ u32              │ u8     │ u8     │ u16          ││
+│  │ layout_id : u32           │ rc_state : u32        ││
 │  └─────────────────┴────────┴────────┴──────────────┘│
 ├──────────────────────────────────────────────────────┤
-│ Field 0 : 8 bytes (tagged pointer OR unboxed value)  │
+│ Field 0 : 8-byte provider-selected scalar/pointer    │
 │ Field 1 : 8 bytes                                    │
 │ ...                                                  │
 │ Field (arity-1) : 8 bytes                            │
 └──────────────────────────────────────────────────────┘
 ```
 
-**Header flags byte:**
+`layout_id` selects the registered descriptor containing constructor identity,
+size/alignment, flat field ownership, cycle policy, reuse class, and hooks.
+`rc_state` contains the count plus local/shared/persistent and cycle-tracking
+state. Lazy state belongs to a lazy-cell payload/descriptor in Phase 8 rather
+than consuming generic header bits.
 
-| Bit | Meaning |
-|-----|---------|
-| 0 | `is_forwarding` — used during RC cycle breaking |
-| 1 | `is_lazy_thunk` — lazy value, may need forcing |
-| 2 | `is_evaluated` — thunk has been forced (value cached) |
-| 3 | `is_array` — payload is a contiguous array, not fields |
-| 4-7 | Reserved |
-
-**After monomorphization**, the field types are known, enabling unboxed field storage:
+Specialization makes field types available to provider layout. The current
+generic object uses eight-byte slots; future worker/wrapper and scalar
+replacement may eliminate the object or split fields into registers.
 
 Every object projection entering native lowering already carries its checked
 zero-based semantic field index. Heap-object load/store offset is
@@ -552,14 +528,14 @@ and ordinary method dispatch share the same checked method body, so neither can
 retain an unresolved duplicate of a field projection.
 
 ```
--- Polymorphic (Tier 2 fields): Pair(a, b)
+-- Candidate generic Pair(a, b) layout
 ┌────────┬──────────────────┬──────────────────┐
-│ header │ field0: tagged   │ field1: tagged   │
+│ header │ field0: word     │ field1: word     │
 │ 8B     │ 8B               │ 8B               │
 └────────┴──────────────────┴──────────────────┘
-Total: 24 bytes, fields are tagged pointers
+Total: 24 bytes, fields follow their frozen lifetime/layout plan
 
--- Monomorphized (Tier 1 fields): Pair(Int, Float64) = Pair_Int_Float64
+-- Specialized Pair(Int, Float64), before broader scalar replacement
 ┌────────┬──────────────────┬──────────────────┐
 │ header │ field0: i64      │ field1: double   │
 │ 8B     │ 8B (raw int)     │ 8B (raw double)  │
@@ -574,7 +550,11 @@ Total: 24 bytes, fields are raw machine values (no tag overhead)
 
 ```
 ┌──────────────────────────────────────────────┐
-│ Length : i64 (8-byte header)                 │
+│ layout_id : u32 │ rc_state : u32             │
+├──────────────────────────────────────────────┤
+│ length : i64                                 │
+├──────────────────────────────────────────────┤
+│ element_size : i64                           │
 ├──────────────────────────────────────────────┤
 │ Element 0 : element_size bytes               │
 │ Element 1 : element_size bytes               │
@@ -583,10 +563,10 @@ Total: 24 bytes, fields are raw machine values (no tag overhead)
 └──────────────────────────────────────────────┘
 ```
 
-The current native contiguous-array allocator uses exactly this one-word length
-header; capacity and ownership metadata are not part of the implemented ABI.
-Phase 7C may extend provider-owned metadata, but it must do so through a
-versioned frozen layout contract rather than by silently changing this shape.
+The current native contiguous-array ABI has a 24-byte prefix: the common compact
+header, length, and selected element width. The registered layout descriptor
+states whether elements are strong, checked, or immediate and drives drop,
+owned-load, replacement, and cycle behavior. Capacity is not part of this ABI.
 
 After specialization, `element_size` is selected from the frozen provider
 representation:
@@ -611,15 +591,20 @@ The built-in `String` type compiles to a UTF-8 byte array:
 └──────────┴──────────┴──────────┴────────────────────┘
 ```
 
-Small string optimization (SSO): strings ≤ 22 bytes stored inline in the tagged pointer (no heap allocation). This covers most identifiers, keywords, and short messages.
+Small-string tagging is not implemented. Any future SSO must be selected by the
+provider representation contract and preserve checked ownership at generic
+boundaries; it cannot be inferred ad hoc by LLVM lowering.
 
 ---
 
-## 7. Closure Representation & Defunctionalization
+## 7. Closure Representation & Planned Defunctionalization
 
 ### 7.1 Defunctionalization Strategy
 
-Based on Reynolds (1972) and MLton's lightweight defunctionalization (Cejtin et al., 2000).
+The current provider uses the flat closure fallback described in section 7.2
+and direct calls after specialization where possible. The following Reynolds/
+MLton-style defunctionalization is a planned optimization, not a second semantic
+pipeline.
 
 **Phase 1: Identify all lambda creation sites**
 
@@ -672,17 +657,11 @@ These retain the flat closure representation:
 
 ```
 ┌──────────────────────────────┐
-│ Header (8 bytes)             │
-│  tag = CLOSURE_TAG           │
-│  flags.is_closure = 1        │
-│  refcount                    │
+│ layout_id:u32 │ rc_state:u32 │
 ├──────────────────────────────┤
 │ Function pointer : ptr       │
-│ Arity : u16                  │
-│ Num captured : u16           │
-├──────────────────────────────┤
-│ Captured var 0 : tagged      │
-│ Captured var 1 : tagged      │
+│ Captured var 0 : word        │
+│ Captured var 1 : word        │
 │ ...                          │
 └──────────────────────────────┘
 ```
@@ -714,118 +693,37 @@ For monomorphized call sites, partial application is often eliminated entirely b
 
 ---
 
-## 8. Memory Management: Perceus Reference Counting
+## 8. Memory Management
 
-### 8.1 Why Perceus over Tracing GC
+The authoritative contract is
+[MemoryManagementDesign.md](MemoryManagementDesign.md). This chapter only
+summarizes LLVM-specific consequences; older occurrence-counting algorithms,
+recursive-drop schemes, tag-indexed field bitmaps, strict-only assumptions, and
+claims of universally zero pauses are not part of the design.
 
-Based on Reinking, Xie, de Moura, Leijen — *"Perceus: Garbage-Free Reference Counting with Reuse"* (ICFP 2021).
+The native provider freezes `LayoutRep` and `LifetimeRep`, then lowers verified
+optimized RuntimeCore to typed `NativeCore`. Escape, borrow, linear ownership,
+safe n-ary open, drop, uniqueness reuse, sharing, and cycle-candidate passes run
+and verify there before lowering to storage-level LIR.
 
-| Property | Tracing GC | Perceus RC |
-|----------|-----------|------------|
-| **Pause times** | Unpredictable (ms to 100ms) | Zero (deterministic deallocation) |
-| **Memory overhead** | ~2x live data (copying GC) | Near-optimal (immediate reclaim) |
-| **Cache behavior** | Poor (copying scatters data) | Good (allocate/free in sequence) |
-| **Cycle handling** | Automatic (trace finds cycles) | Requires cycle-breaking (rare for FP) |
-| **Unboxing compatibility** | Complex (GC must know layouts) | Simple (RC only on heap objects) |
-| **Implementation complexity** | High (write barriers, card tables, generations) | Moderate (dup/drop insertion) |
+Counted objects use a compact eight-byte header containing a layout ID and an
+RC/state word. The registered layout descriptor supplies constructor identity,
+field ownership, finalization, cycle, reuse, and ABI facts. Reclamation is
+iterative and budgeted through release queues; it never recursively destroys an
+unbounded graph on the mutator stack. Mutable owned fields use replacement
+barriers, and cycle-capable layouts participate in a budgeted selective cycle
+collector.
 
-**Why cycles are rare in tulam:**
-- tulam is strict → no thunk chains → no lazy-induced cycles
-- Algebraic data types are acyclic by construction (constructors are values)
-- Mutable references (`Ref`, `MutArray`) are the only cycle source → handled by weak references or explicit cycle breaking
+Uniqueness and borrowing can eliminate much of the reference-count traffic and
+permit shape-compatible constructor reuse. These are verified optimizations,
+not assumptions derived from raw occurrence counts. Reuse never releases a
+parent before demanded owned fields have been moved or retained.
 
-### 8.2 Perceus Operations
-
-```
-dup(x)    — increment refcount of x (compile-time inserted)
-drop(x)   — decrement refcount; if 0, recursively drop fields and free
-reset(x)  — if refcount == 1, mark x for in-place reuse; else drop(x)
-reuse(x, tag, fields...) — if x was reset (reusable), write new tag+fields in place;
-                           else allocate fresh
-```
-
-### 8.3 RC Insertion Algorithm
-
-For each function body, compute liveness and insert RC operations:
-
-```
-1. For each variable binding:
-   a. If variable is used N times in the body:
-      - If N > 1: insert dup(x) at binding site, producing N references
-      - If N == 1: no dup needed (ownership transfers)
-      - If N == 0: insert drop(x) immediately (absent — or erase entirely)
-
-2. For function parameters:
-   a. If parameter is BORROWED (only read, never stored):
-      - No dup at entry, no drop at exit
-      - Caller retains ownership
-   b. If parameter is OWNED:
-      - Caller transfers ownership
-      - Callee responsible for drop at last use
-
-3. At each branch point (match/if):
-   a. Variables used in only one branch: drop in the other branches
-   b. Variables used in all branches: no extra ops needed
-```
-
-### 8.4 Reuse Analysis
-
-The key optimization for functional data structure code. When a constructor is consumed (pattern-matched) and a same-shaped constructor is immediately built:
-
-```
-// tulam:
-function map(f, xs:List(a)) : List(a) = match
-    | f, Nil -> Nil
-    | f, Cons(h, t) -> Cons(f(h), map(f, t));
-
-// After Perceus RC insertion:
-function map(f, xs) =
-    dup(f);                          // f used in both f(h) and recursive map(f, t)
-    match xs
-    | Nil ->
-        drop(f);                     // f unused on Nil path
-        Nil                          // allocate Nil (or reuse xs — same shape!)
-    | Cons(h, t) ->
-        let w = reset(xs);           // xs consumed here; if unshared, mark for reuse
-        let h' = f(h);
-        let t' = map(f, t);
-        drop(f);                     // last use of f
-        reuse(w, Cons, h', t');      // reuse xs's memory if it was unshared
-```
-
-**Reuse eligibility**: two constructors are same-shaped if they have the same number of fields and all fields are the same size (8 bytes for tagged pointers, or matching unboxed sizes after monomorphization).
-
-### 8.5 Borrowing Optimization
-
-Many function parameters are only *observed* (read), not *stored* (captured in a closure or data structure). For these, skip RC entirely:
-
-```
-// tulam:
-function length(xs:List(a)) : Int = match
-    | Nil -> 0
-    | Cons(h, t) -> 1 + length(t);
-
-// xs is only pattern-matched, never stored → BORROWED
-// h is only ignored → BORROWED (or ABSENT)
-// t is passed to recursive call → BORROWED (ownership stays with caller)
-
-// After Perceus with borrowing:
-function length(xs) =      // xs: borrowed (no dup/drop)
-    match xs
-    | Nil -> 0
-    | Cons(h, t) -> 1 + length(t)    // t: borrowed pass-through
-    // No RC operations at all! Zero overhead.
-```
-
-### 8.6 Performance Impact
-
-| Operation | Cost with Tracing GC | Cost with Perceus |
-|-----------|---------------------|-------------------|
-| Allocate small object | Fast (bump allocator) | Fast (free-list or reuse) |
-| Free small object | Deferred (next GC) | Immediate (on drop) |
-| `map f xs` (1M elements) | 1M allocs + 1M GC reclaims | 0 allocs (in-place reuse) |
-| `length xs` | 0 allocs (but GC still scans) | 0 allocs, 0 RC ops (borrowed) |
-| Numeric loop (no allocs) | Zero cost | Zero cost |
+The memory profile selects balanced, throughput, low-latency, or memory-tight
+budgets. It affects when reclamation work runs, not observable Tulam semantics.
+Local/shared/persistent states establish the object protocol required by future
+explicit laziness and concurrency without imposing atomic costs on proven-local
+objects.
 
 ---
 
@@ -1023,7 +921,7 @@ Compiles to an optimized decision tree:
 
 ```
 // Step 1: Extract tag from scrutinee
-%tag = load i32, ptr %scrutinee  // read constructor_tag from header
+%tag = call i16 @tlm_get_tag(ptr %scrutinee)  // descriptor semantic tag
 
 // Step 2: Switch on tag
 switch i32 %tag, label %unreachable [
@@ -1507,57 +1405,34 @@ data Literal
 ### 17.1 Runtime Types
 
 ```llvm
-; Tagged pointer (polymorphic values)
-%tagged = type i64    ; bit 0: 0=pointer, 1=immediate
+; Common compact managed header
+%tlm_header = type { i32, i32 } ; layout_id, rc_state
 
-; Heap object header
-%obj_header = type {
-    i32,    ; constructor_tag
-    i8,     ; arity
-    i8,     ; flags
-    i16     ; refcount
-}
+; Fixed-field object; the descriptor owns field actions and semantic tag
+%tlm_object = type { %tlm_header, [0 x i64] }
 
-; Generic heap object (fields are tagged pointers)
-%heap_obj = type {
-    %obj_header,
-    [0 x %tagged]    ; variable-length field array
-}
-
-; Array object
-%array_obj = type {
-    %obj_header,
+; Variable-width homogeneous array
+%tlm_array = type {
+    %tlm_header,
     i64,             ; length
-    i64,             ; capacity
-    [0 x %tagged]    ; elements (or unboxed after mono)
-}
-
-; Closure (for non-defunctionalized functions)
-%closure = type {
-    ptr,     ; function pointer
-    i16,     ; arity
-    i16,     ; num_captured
-    [0 x %tagged]  ; captured variables
+    i64,             ; element width
+    [0 x i8]         ; contiguous payload
 }
 ```
 
 ### 17.2 Runtime Functions
 
 ```llvm
-; Memory management (Perceus)
-declare ptr @tlm_alloc(i64 %size)           ; allocate heap object
-declare void @tlm_dup(ptr %obj)             ; increment RC
-declare void @tlm_drop(ptr %obj)            ; decrement RC, free if 0
-declare ptr @tlm_reset(ptr %obj)            ; mark for reuse if RC==1
-declare ptr @tlm_reuse(ptr %old, i32 %tag, i64 %size)  ; reuse or alloc
-
-; Tagged pointer operations
-declare %tagged @tlm_box_int(i64 %val)      ; int → tagged (may be immediate)
-declare i64 @tlm_unbox_int(%tagged %val)    ; tagged → int
-declare %tagged @tlm_box_float(double %val) ; float → tagged (always heap)
-declare double @tlm_unbox_float(%tagged %val)
-declare i1 @tlm_is_immediate(%tagged %val)  ; check tag bit
-declare i32 @tlm_get_tag(ptr %obj)          ; extract constructor tag
+; Representative current memory ABI
+declare ptr @tlm_alloc(i32 %layout_id, i32 %num_fields)
+declare ptr @tlm_reuse_or_alloc_known(ptr %candidate,
+                                      i32 %layout_id, i32 %num_fields)
+declare void @tlm_rc_inc_known(ptr %obj)
+declare void @tlm_rc_dec_known(ptr %obj)
+declare void @tlm_rc_promote_shared(ptr %obj)
+declare i64 @tlm_get_owned_field(ptr %obj, i32 %index)
+declare void @tlm_replace_field(ptr %obj, i32 %index, i64 %value)
+declare i16 @tlm_get_tag(ptr %obj)
 
 ; String operations
 declare ptr @tlm_string_concat(ptr %a, ptr %b)
@@ -1565,8 +1440,10 @@ declare i64 @tlm_string_length(ptr %s)
 ; ... etc (compiled from StringOps/StringExt intrinsics)
 
 ; Array operations
-declare ptr @tlm_array_alloc(i64 %len)
-declare %tagged @tlm_array_index(ptr %arr, i64 %idx)
+declare ptr @tlm_mutarray_alloc(i32 %layout_id, i64 %len,
+                                i64 %initial, i64 %element_width)
+declare ptr @tlm_array_get_owned_known(ptr %arr, i64 %idx)
+declare void @tlm_array_replace_take_known(ptr %arr, i64 %idx, i64 %value)
 declare ptr @tlm_array_slice(ptr %arr, i64 %start, i64 %end)
 ; ... etc
 
@@ -1611,7 +1488,7 @@ default:
 ; This is identical to what a C compiler would produce!
 ```
 
-### 17.4 Example: Data Structure with Perceus
+### 17.4 Target Example: Data Structure with Physical `OpenOwned`
 
 ```
 // tulam:
@@ -1622,60 +1499,34 @@ function map(f: a -> b, xs:List(a)) : List(b) = match
 // Call: map(fn(x) = x + 1, myList)  -- monomorphized to Int
 ```
 
-```llvm
-; After mono + defunc + Perceus:
-define ptr @map$Int$AddOne(ptr %xs) {
-entry:
-    %tag = call i32 @tlm_get_tag(ptr %xs)
-    switch i32 %tag, label %unreachable [
-        i32 0, label %case_nil    ; Nil
-        i32 1, label %case_cons   ; Cons
-    ]
-
-case_nil:
-    ; xs is Nil — return Nil (can reuse xs if unshared)
-    %w0 = call ptr @tlm_reset(ptr %xs)
-    %nil = call ptr @tlm_reuse(ptr %w0, i32 0, i64 8)  ; Nil = just header
-    ret ptr %nil
-
-case_cons:
-    ; Extract fields
-    %h_ptr = getelementptr %heap_obj, ptr %xs, i32 0, i32 1, i64 0
-    %h = load i64, ptr %h_ptr          ; h : Int (unboxed)
-    %t_ptr = getelementptr %heap_obj, ptr %xs, i32 0, i32 1, i64 1
-    %t = load ptr, ptr %t_ptr          ; t : List(Int)
-
-    ; Reset xs for reuse (consumed here)
-    call void @tlm_dup(ptr %t)         ; t needs to survive into recursive call
-    %w = call ptr @tlm_reset(ptr %xs)  ; mark xs for reuse
-
-    ; Apply function (inlined: x + 1)
-    %h_new = add i64 %h, 1
-
-    ; Recursive call
-    %t_new = call ptr @map$Int$AddOne(ptr %t)
-
-    ; Reuse xs's memory for new Cons cell
-    %cons = call ptr @tlm_reuse(ptr %w, i32 1, i64 24)  ; Cons = header + 2 fields
-    %f0 = getelementptr %heap_obj, ptr %cons, i32 0, i32 1, i64 0
-    store i64 %h_new, ptr %f0
-    %f1 = getelementptr %heap_obj, ptr %cons, i32 0, i32 1, i64 1
-    store ptr %t_new, ptr %f1
-    ret ptr %cons
-
-unreachable:
-    call void @tlm_unreachable()
-    unreachable
-}
-; When myList is unshared: ZERO allocations — all Cons cells reused in-place!
+```text
+case Cons(h, t):
+    (h, t, reuseToken) = OpenOwned(xs)
+    hNew = h + 1
+    tNew = map$Int$AddOne(t)
+    result = reuse_or_alloc(reuseToken, ConsLayout, 2)
+    initialize(result, 0, hNew)
+    initialize(result, 1, tNew)
+    return result
 ```
+
+Phase 7D realizes this shape for proved local, nonescaping aggregates whose
+strong field has one opening: the LIR ownership planner selects a consuming
+field operation, the runtime moves the edge when the object is unique, and the
+conservative shared fallback retains it. Same-block scalar replacement removes
+the allocation entirely where the aggregate does not escape. Broader
+inter-block opening and general lifetime-region placement remain tracked in
+`ImplementationPlan.md`; zero-allocation traversal is claimed only where the
+verified transformation actually fires.
 
 ---
 
-## 18. Backend Milestones
+## 18. Historical Backend Milestones
 
-These labels describe LLVM-backend work packages only. Completion status and
-cross-project order are defined in `../ImplementationPlan.md`.
+These tables preserve the original LLVM work-package decomposition. They are
+not current status or architecture: completion and cross-project order are
+defined in `../ImplementationPlan.md`, and the canonical pipeline plus memory
+design supersede old module names and interim runtime choices below.
 
 ### Phase A: Basic LLVM IR Emission (Foundation)
 
@@ -1695,7 +1546,9 @@ cross-project order are defined in `../ImplementationPlan.md`.
 **Not supported in Phase A**: residual `CLMIAP` or `CLMHANDLE` (rejected at
 RuntimeCore verification), `CLMTYPED`, classes.
 
-**Memory management in Phase A**: Boehm GC (conservative, drop-in) as stopgap.
+**Historical Phase A proposal**: use Boehm GC as a stopgap. The current native
+provider does not use that design; it uses the verified Phase 7C runtime in
+`MemoryManagementDesign.md`.
 
 ### Phase B: Decision Trees + Intrinsics
 
@@ -1737,9 +1590,12 @@ RuntimeCore without residual dispatch.
 | D.5 | Absent field elimination | Medium |
 | D.6 | Benchmark: `dot({x,y}, {x,y})` should be identical to C | — |
 
-### Phase E: Perceus Reference Counting
+### Phase E: Perceus Reference Counting (superseded decomposition)
 
-**Goal**: Replace Boehm GC with precise, reuse-enabled RC.
+**Historical goal**: replace the proposed stopgap with precise, reuse-enabled
+RC. The implemented architecture uses `NativeCore`, `LIROwnership`, frozen
+lifetime/layout descriptors, bounded queues, and `runtime/LLVM`; the task names
+in this table are retained only for design history.
 
 | Task | Description | Complexity |
 |------|-------------|-----------|
@@ -1842,13 +1698,13 @@ RuntimeCore without residual dispatch.
 | Feature | GHC | OCaml | MLton | Lean 4 | Koka | Rust | **tulam** |
 |---------|-----|-------|-------|--------|------|------|-----------|
 | Evaluation | Lazy | Strict | Strict | Strict | Strict | Strict | **Strict + selective lazy** |
-| GC | Gen. copying | Gen. semi-space | Copying | RC + reuse | Perceus RC | None (ownership) | **Perceus RC + reuse** |
+| GC | Gen. copying | Gen. semi-space | Copying | RC + reuse | Perceus RC | None (ownership) | **Verified RC + exact reuse + selective cycles** |
 | Polymorphism | Dictionaries | Uniform repr | Monomorphize | Tagged ptrs | Tagged ptrs | Monomorphize | **Mono + witness tables** |
-| Closures | Heap + info table | Heap flat | Defunctionalized | Flat + RC | Flat + RC | Stack/heap (borrow) | **Defunc + flat** |
-| Unboxing | Worker/wrapper | Limited | Full | Tagged ptrs | Limited | Full (ownership) | **Full (mono + W/W)** |
+| Closures | Heap + info table | Heap flat | Defunctionalized | Flat + RC | Flat + RC | Stack/heap (borrow) | **Flat runtime closures; selected direct calls** |
+| Unboxing | Worker/wrapper | Limited | Full | Tagged ptrs | Limited | Full (ownership) | **Primitives/typed arrays; broader W/W planned** |
 | Pattern match | STG case | Decision trees | Decision trees | Switch | Switch | MIR switch | **Decision trees + points-to** |
-| Separate comp | Yes | Yes | No (whole-prog) | Yes | Yes | Per-crate | **Yes (module + LTO)** |
+| Separate comp | Yes | Yes | No (whole-prog) | Yes | Yes | Per-crate | **Project graph now; typed artifacts planned** |
 | Effect system | IO monad | None (algebraic effects planned) | None | do notation | Algebraic effects | None | **Algebraic effects (CPS)** |
-| SIMD | Limited | None | None | None | None | Excellent | **Vec2/4/8/16 → LLVM vectors** |
+| SIMD | Limited | None | None | None | None | Excellent | **Designed; full provider lowering planned** |
 | Target | NCG / LLVM | x86/ARM | x86 | C | C | LLVM | **LLVM** |
-| Math performance | Good (after strictness) | Good | Excellent | Good | Good | Excellent | **Target: Excellent** |
+| Math performance | Good (after strictness) | Good | Excellent | Good | Good | Excellent | **Current AWFY geometric mean: 1.17x C++** |

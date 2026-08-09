@@ -107,8 +107,11 @@ must use the normative surface language and terminology above:
   worker protocol, failure boundaries, and relocatable release toolchain.
 - [StandardLibrary.md](StandardLibrary.md): generated library API reference; it
   describes current library declarations, not additional language syntax.
-- [backends/LLVMBackendDesign.md](backends/LLVMBackendDesign.md) and
-  [backends/PerceusDesign.md](backends/PerceusDesign.md): native-provider implementation.
+- [backends/LLVMBackendDesign.md](backends/LLVMBackendDesign.md): native-provider
+  lowering, ABI, and optimization implementation.
+- [backends/MemoryManagementDesign.md](backends/MemoryManagementDesign.md):
+  authoritative provider-owned lifetime, ownership, reclamation, sharing, and
+  future direct-memory architecture.
 - [backends/LazinessAndThreadingDesign.md](backends/LazinessAndThreadingDesign.md):
   runtime mechanics for explicit laziness and shared-memory execution.
 

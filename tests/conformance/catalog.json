@@ -170,7 +170,15 @@
         "phase7-derivation-capability",
         "derivation-capability-composition",
         "phase7-runtime-reflection",
-        "phase7-parameterized-data-code"
+        "phase7-parameterized-data-code",
+        "phase7c-ownership-aliasing",
+        "phase7c-reconstruction-reuse",
+        "phase7c-closure-effects",
+        "phase7c-mutable-ownership",
+        "phase7c-allocation-soak",
+        "phase7c-class-string-ownership",
+        "phase7d-ownership-transfers",
+        "phase7d-aggregate-ownership"
       ],
       "negativeCases": [
         "reject-abstract-construction",
@@ -194,10 +202,14 @@
         {"id": "nullary-layout-aware-derivation", "cases": ["phase7-nullary-equality", "nullary-structural-equality"]},
         {"id": "typed-procedural-derivation", "cases": ["computed-data-code", "data-code-composition", "parameterized-data-code", "phase7-computed-data-code", "phase7-derivation-evidence", "phase7-derivation-capability", "derivation-capability-composition", "phase7-parameterized-data-code", "reject-opaque-data-code", "reject-data-code-name-mismatch", "reject-removed-untyped-reflection", "reject-derivation-recipe", "reject-derivation-missing-evidence"]},
         {"id": "semantic-runtime-reflection", "cases": ["runtime-reflection", "runtime-reflection-composition", "phase7-runtime-reflection"]},
-        {"id": "explicit-class-derivation-mode", "cases": ["class-owned-algebra", "class-structural-derive", "reject-implicit-class-derive", "reject-open-class-structural-derive"]}
+        {"id": "explicit-class-derivation-mode", "cases": ["class-owned-algebra", "class-structural-derive", "reject-implicit-class-derive", "reject-open-class-structural-derive"]},
+        {"id": "ownership-aliasing-and-open", "cases": ["phase7c-ownership-aliasing", "phase7c-reconstruction-reuse", "phase7d-aggregate-ownership"]},
+        {"id": "ownership-closures-and-effects", "cases": ["phase7c-closure-effects", "phase7-recursive-handlers"]},
+        {"id": "ownership-mutation-and-cycles", "cases": ["phase7c-mutable-ownership", "phase7-immutable-arrays", "phase7d-ownership-transfers"]},
+        {"id": "ownership-bounded-reclamation", "cases": ["phase7c-allocation-soak", "phase7c-reconstruction-reuse", "phase7d-ownership-transfers"]},
+        {"id": "ownership-classes-and-strings", "cases": ["phase7c-class-string-ownership", "phase7-class-dispatch", "phase7c-closure-effects"]}
       ],
       "deferredInteractions": [
-        {"id": "ownership-lifetimes", "ownerPhases": [7], "status": "owned-by-phase-7c", "cases": [], "reason": "Reference counting, constructor reuse, foreign lifetimes, sanitizers, and allocation soak tests are the separately gated Phase 7C slice."},
         {"id": "closures-laziness-concurrency", "ownerPhases": [8, 13], "status": "deferred-to-owning-phases", "cases": ["explicit-laziness", "concurrency-lazy-sharing"], "reason": "Suspended and cross-thread closure ownership depends on the approved laziness and concurrency contracts."}
       ]
     }
@@ -2034,6 +2046,94 @@
       "targets": ["llvm"],
       "assertions": {"llvm": 2},
       "features": ["reflection.scoped-code", "reflection.data-code", "reflection.computed-data", "derivation.inferred-evidence", "types.application", "static.strict"]
+    },
+    {
+      "id": "phase7c-ownership-aliasing",
+      "focusedPhase": 7,
+      "file": "tests/programs/P71_Phase7C_OwnershipAliasing.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "data.tuples-records", "data.construction", "functions.application", "control.if", "control.match", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7c-reconstruction-reuse",
+      "focusedPhase": 7,
+      "file": "tests/programs/P72_Phase7C_ReconstructionReuse.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "data.construction", "functions.lambda", "functions.application", "control.if", "control.match", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7c-closure-effects",
+      "focusedPhase": 7,
+      "file": "tests/programs/P73_Phase7C_ClosureEffects.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "functions.lambda", "functions.application", "types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.return", "effects.finalization", "effects.recursion", "actions.expression", "static.strict"]
+    },
+    {
+      "id": "phase7c-mutable-ownership",
+      "focusedPhase": 7,
+      "file": "tests/programs/P74_Phase7C_MutableOwnership.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 6},
+      "features": ["data.sum-fields", "data.implicit-constructor", "functions.application", "types.effects", "effects.rows", "effects.default", "actions.expression", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7c-allocation-soak",
+      "focusedPhase": 7,
+      "file": "tests/programs/P75_Phase7C_AllocationSoak.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["data.sum-fields", "data.construction", "functions.application", "control.let", "control.if", "control.match", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7c-class-string-ownership",
+      "focusedPhase": 7,
+      "file": "tests/programs/P76_Phase7C_ClassStringOwnership.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["classes.declaration", "classes.objects", "classes.inheritance", "classes.subtyping-casts", "functions.lambda", "functions.application", "lexical.literals", "types.effects", "effects.rows", "actions.expression", "static.strict"]
+    },
+    {
+      "id": "phase7d-ownership-transfers",
+      "focusedPhase": 7,
+      "file": "tests/programs/P77_Phase7D_OwnershipTransfers.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "data.construction", "functions.application", "control.if", "control.match", "types.effects", "effects.rows", "effects.default", "actions.expression", "static.bidirectional", "static.strict"]
+    },
+    {
+      "id": "phase7d-aggregate-ownership",
+      "focusedPhase": 7,
+      "file": "tests/programs/P78_Phase7D_AggregateOwnership.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 5},
+      "features": ["data.sum-fields", "data.implicit-constructor", "data.construction", "functions.application", "control.let", "control.match", "lexical.literals", "types.effects", "effects.rows", "actions.expression", "static.bidirectional", "static.strict"]
     },
     {
       "id": "reject-opaque-data-code",

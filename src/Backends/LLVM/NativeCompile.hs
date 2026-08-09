@@ -17,6 +17,7 @@ module Backends.LLVM.NativeCompile
   ) where
 
 import qualified Data.HashMap.Strict as Map
+import qualified Data.Map.Strict as OrderedMap
 import Control.Exception (evaluate)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict (get)
@@ -29,6 +30,7 @@ import System.Process (readProcessWithExitCode)
 import Backends.LLVM.CLMToLIR (LowerError(..), externDeclarations)
 import Backends.LLVM.LIR
 import Backends.LLVM.LIRNamespace
+import Backends.LLVM.LIROwnership
 import Backends.LLVM.LIRToLLVM
   ( EmitOptions(..)
   , addRuntimeExterns
@@ -36,11 +38,13 @@ import Backends.LLVM.LIRToLLVM
   , emitModuleWithOptions
   )
 import Backends.LLVM.NativeArtifact
+import Backends.LLVM.NativeCore
 import Backends.LLVM.NativeProvider
 import Backends.LLVM.ProviderPlan (llvmExternMap)
 import CLM (CLMExpr(..), CLMLam, pprSummary)
 import CLMOptimize (CLMOptResult(..))
 import Compiler.RuntimeCore
+import Compiler.TargetProvider
 import Compiler.Toolchain
 import ElabMetadata (ElabOrigin(..), SemanticId(..), rootOrigin)
 import Logs
@@ -85,6 +89,7 @@ data NativeConfig = NativeConfig
   , ncOutputPath :: FilePath
   , ncToolchainBundle :: Maybe ToolchainBundle
   , ncFPContract :: FPContractMode
+  , ncMemoryProfile :: NativeMemoryProfile
   , ncDebugInfo :: NativeDebugInfo
   } deriving (Show)
 
@@ -102,6 +107,7 @@ defaultNativeConfig = NativeConfig
   , ncOutputPath = "/tmp/tulam_native"
   , ncToolchainBundle = Nothing
   , ncFPContract = FPContractOff
+  , ncMemoryProfile = defaultNativeMemoryProfile
   , ncDebugInfo = NativeDebugNone
   }
 
@@ -146,7 +152,7 @@ compileNativeJITModule env state config generation entryName =
   case artifactResult of
     Left diagnostic -> pure (Left diagnostic)
     Right artifact -> do
-      preparedResult <- prepareNativeArtifact state artifact
+      preparedResult <- prepareNativeArtifact state config artifact
       case preparedResult of
         Left diagnostic -> pure (Left diagnostic)
         Right prepared -> case buildJITModule generation entryName prepared of
@@ -186,7 +192,7 @@ compileArtifact
   -> NativeArtifact
   -> IntState CompileResult
 compileArtifact compilerState config artifact = do
-  preparedResult <- prepareNativeArtifact compilerState artifact
+  preparedResult <- prepareNativeArtifact compilerState config artifact
   case preparedResult of
     Left diagnostic -> pure (CompileDiagnostic diagnostic)
     Right prepared ->
@@ -211,9 +217,10 @@ data PreparedNativeArtifact = PreparedNativeArtifact
 
 prepareNativeArtifact
   :: InterpreterState
+  -> NativeConfig
   -> NativeArtifact
   -> IntState (Either Diagnostic PreparedNativeArtifact)
-prepareNativeArtifact compilerState artifact = do
+prepareNativeArtifact compilerState config artifact = do
   let flags = currentFlags compilerState
       core = nativeArtifactCore artifact
       providerPlan = nativeArtifactProviderPlan artifact
@@ -226,42 +233,139 @@ prepareNativeArtifact compilerState artifact = do
     nativeArtifactOptimizationResults artifact
   liftIO $ mapM_ (debugCore flags "verified optimized runtime core") $
     Map.toList (runtimeFunctions core)
-  liftIO $ debugLogPure flags "native provider lowering started"
-  lowered <- runRegisteredPass (PassId "lir.lower") $ liftIO $
-    lowerRuntimeCoreToLIR NativeLoweringContext
-      { nativeProviderPlan = providerPlan
-      , nativeNullaryConstructors = nativeArtifactNullaryConstructors artifact
-      , nativeClassLayouts = nativeArtifactClassLayouts artifact
-      } core
-  pure $ case lowered of
-    Left (functionName, LowerError problem) ->
-      let origin = Map.lookupDefault (rootOrigin SourceInteractive) functionName
-            (runtimeOrigins core)
-          originNotes = case originChain origin of
-            [] -> []
-            chain -> ["Stage-R origin chain: " ++ unwords
-              (map semanticIdText chain)]
-      in Left $
-        (mkDiagnostic "TLC-LLVM-0001" stageLIR SeverityError
-          TargetDiagnostic (originSource origin) "LIR lowering failed"
-          ("in function '" ++ functionName ++ "': " ++ problem))
-          { diagnosticTarget = Just "native"
-          , diagnosticNotes = originNotes
-          }
-    Right loweredProgram ->
-      let lirFunctions = nubBy
-            (\left right -> lfuncName left == lfuncName right)
-            (nativeFunctions loweredProgram)
-          globals = nubBy
-            (\left right -> globalName left == globalName right)
-            (nativeGlobals loweredProgram)
-          llvmModule = addRuntimeExterns $ LModule "tulam_native"
-            globals lirFunctions (externDeclarations (llvmExternMap providerPlan))
-      in Right PreparedNativeArtifact
-          { preparedCore = core
-          , preparedFunctionTypes = functionTypes
-          , preparedModule = llvmModule
-          }
+  nativeResult <- runRegisteredPass (PassId "native.core.lower") $ pure $
+    lowerRuntimeCoreToNativeCore providerPlan
+      (nativeArtifactTypeStorage artifact)
+      (nativeArtifactNullaryConstructors artifact)
+      (nativeArtifactClassLayouts artifact)
+      (ncMemoryProfile config) core
+  case nativeResult of
+    Left problems -> pure $ Left $ nativeCoreDiagnostic stageNativeCore
+      "typed native-core lowering failed" problems
+    Right native0 -> do
+      native1 <- runRegisteredPass (PassId "ownership.escape") $
+        pure (analyzeNativeEscape native0)
+      native2 <- runRegisteredPass (PassId "ownership.borrow") $
+        pure (inferNativeBorrows native1)
+      liftIO $ mapM_ (debugBorrowSummary flags) $
+        Map.toList (nativeCoreFunctions native2)
+      native3 <- runRegisteredPass (PassId "ownership.insert") $
+        pure (insertNativeOwnership native2)
+      verified <- runRegisteredPass (PassId "ownership.verify") $
+        pure (verifyNativeCore native3)
+      if not (null verified)
+        then pure $ Left $ nativeCoreDiagnostic stageOwnership
+          "ownership verification failed" verified
+        else do
+          native4 <- runRegisteredPass (PassId "ownership.reuse") $
+            pure (planNativeReuse native3)
+          reverified <- runRegisteredPass (PassId "ownership.verify") $
+            pure (verifyNativeCore native4)
+          if not (null reverified)
+            then pure $ Left $ nativeCoreDiagnostic stageOwnership
+              "ownership verification after reuse failed" reverified
+            else lowerPrepared flags providerPlan functionTypes core native4
+  where
+    lowerPrepared flags providerPlan functionTypes core nativeProgram = do
+      liftIO $ debugLogPure flags "native provider lowering started"
+      lowered <- runRegisteredPass (PassId "lir.lower") $ liftIO $
+        lowerNativeCoreToLIR NativeLoweringContext
+          { nativeProviderPlan = providerPlan
+          , nativeAcyclicNames = nativeArtifactAcyclicNames artifact
+          , nativeNullaryConstructors = nativeArtifactNullaryConstructors artifact
+          , nativeClassLayouts = nativeArtifactClassLayouts artifact
+          } nativeProgram
+      case lowered of
+        Left (functionName, LowerError problem) ->
+          let origin = Map.lookupDefault (rootOrigin SourceInteractive) functionName
+                (runtimeOrigins core)
+              originNotes = case originChain origin of
+                [] -> []
+                chain -> ["Stage-R origin chain: " ++ unwords
+                  (map semanticIdText chain)]
+          in pure $ Left $
+            (mkDiagnostic "TLC-LLVM-0001" stageLIR SeverityError
+              TargetDiagnostic (originSource origin) "LIR lowering failed"
+              ("in function '" ++ functionName ++ "': " ++ problem))
+              { diagnosticTarget = Just "native"
+              , diagnosticNotes = originNotes
+              }
+        Right loweredProgram -> do
+          liftIO $ debugLogPure flags $
+            "native LIR before ownership materialization:\n"
+              ++ unlines (map show (nativeFunctions loweredProgram))
+          let ownershipABI = nativeOwnershipABI functionTypes nativeProgram
+              checkedPointerABI = nativeCheckedPointerABI
+                providerPlan functionTypes nativeProgram
+          optimizedFunctions <- runRegisteredPass
+            (PassId "ownership.optimize-lir") $ pure $
+              optimizeLIROwnership ownershipABI
+                (nativeFunctions loweredProgram)
+          ownedFunctions <- runRegisteredPass (PassId "ownership.materialize") $
+            pure $ materializePlannedOwnershipWithChecked
+              ownershipABI checkedPointerABI optimizedFunctions
+          pure $ case ownedFunctions of
+            Left problems -> Left (lirOwnershipDiagnostic problems)
+            Right materialized ->
+              let lirFunctions = nubBy
+                    (\left right -> lfuncName left == lfuncName right)
+                    materialized
+                  globals = nubBy
+                    (\left right -> globalName left == globalName right)
+                    (nativeGlobals loweredProgram)
+                  (layoutGlobals, layoutFunctions) =
+                    layoutRegistrationArtifacts
+                      (nativeCoreMemoryProfile nativeProgram)
+                      (nativeLayoutDescriptors loweredProgram)
+                  llvmModule = addRuntimeExterns $ LModule "tulam_native"
+                    (globals ++ layoutGlobals)
+                    (layoutFunctions ++ lirFunctions)
+                    (externDeclarations (llvmExternMap providerPlan))
+              in Right PreparedNativeArtifact
+                  { preparedCore = core
+                  , preparedFunctionTypes = functionTypes
+                  , preparedModule = llvmModule
+                  }
+
+    nativeCoreDiagnostic stage title problems =
+      (mkDiagnostic "TLC-OWN-0001" stage SeverityError InternalDiagnostic
+        SourceInteractive title
+        (unlines
+          [ "  - " ++ nativeCoreProblemOwner problem ++ ": "
+              ++ nativeCoreProblemSummary problem ++ ": "
+              ++ nativeCoreProblemDetail problem
+          | problem <- problems
+          ]))
+        { diagnosticTarget = Just "native" }
+
+    debugBorrowSummary flags (name, function) = debugLogPure flags $
+      "native borrow ABI " ++ name ++ ": " ++ show
+        [ (nativeParameterName parameter, nativeParameterMode parameter)
+        | parameter <- nativeFunctionParameters function
+        ]
+
+    lirOwnershipDiagnostic problems =
+      (mkDiagnostic "TLC-OWN-0002" stageOwnership SeverityError
+        InternalDiagnostic SourceInteractive
+        "native ownership materialization failed"
+        (unlines
+          [ "  - " ++ lirOwnershipFunction problem ++ ": "
+              ++ lirOwnershipSummary problem ++ ": "
+              ++ lirOwnershipDetail problem
+          | problem <- problems
+          ]))
+        { diagnosticTarget = Just "native" }
+
+nativeOwnershipABI
+  :: Map.HashMap Name (Name, [LType], LType)
+  -> NativeCoreProgram
+  -> OwnershipABI
+nativeOwnershipABI functionTypes nativeProgram = OrderedMap.fromList
+  [ (llvmName, map ((== NativeOwned) . nativeParameterMode)
+      (nativeFunctionParameters function))
+  | (sourceName, function) <- Map.toList (nativeCoreFunctions nativeProgram)
+  , Just (llvmName, _, _) <- [Map.lookup sourceName functionTypes]
+  ]
 
 emitLLVMModule :: NativeConfig -> LModule -> IntState String
 emitLLVMModule config llvmModule = do
@@ -340,12 +444,24 @@ generateJITEntry entryName targetName resultType display =
 
 entryInstructions :: Name -> LType -> NativeJITDisplay -> [(Name, LInstr)]
 entryInstructions targetName LTVoid _ =
-  [("_call", LCall targetName [] LTVoid)]
+  [ ("_layouts", LCall "tulam_register_layouts" [] LTVoid)
+  , ("_call", LCall targetName [] LTVoid)
+  , ("_drain", LCall "tlm_memory_drain" [] LTVoid)
+  ]
 entryInstructions targetName resultType display =
-  ("result", LCall targetName [] resultType) : case display of
-    JITOpaqueResult -> []
-    JITUnitResult -> []
-    JITPrintedResult -> printJITResult resultType
+  ("_layouts", LCall "tulam_register_layouts" [] LTVoid)
+  : ("result", LCall targetName [] resultType)
+  : case display of
+      JITOpaqueResult -> cleanup
+      JITUnitResult -> cleanup
+      JITPrintedResult -> printJITResult resultType ++ cleanup
+  where
+    cleanup = releaseResult resultType ++
+      [("_drain", LCall "tlm_memory_drain" [] LTVoid)]
+
+releaseResult :: LType -> [(Name, LInstr)]
+releaseResult LTPtr = [("_release_result", LRelease (LVar "result" LTPtr))]
+releaseResult _ = []
 
 printJITResult :: LType -> [(Name, LInstr)]
 printJITResult resultType = case resultType of
@@ -511,19 +627,26 @@ generateNativeMain (Just entryName) functionTypes = do
       False []
 
     instructions llvmName LTVoid =
-      [("_call", LCall llvmName [] LTVoid)]
+      [ ("_layouts", LCall "tulam_register_layouts" [] LTVoid)
+      , ("_call", LCall llvmName [] LTVoid)
+      , ("_drain", LCall "tlm_memory_drain" [] LTVoid)
+      ]
     instructions llvmName LTBool =
-      [ ("result", LCall llvmName [] LTBool)
+      [ ("_layouts", LCall "tulam_register_layouts" [] LTVoid)
+      , ("result", LCall llvmName [] LTBool)
       , ("result_i32", LZext (LVar "result" LTBool) LTInt32)
       , ("_p", LCall "tlm_print_bool"
           [LVar "result_i32" LTInt32] LTVoid)
       , ("_n", LCall "tlm_print_newline" [] LTVoid)
+      , ("_drain", LCall "tlm_memory_drain" [] LTVoid)
       ]
     instructions llvmName resultType =
-      [ ("result", LCall llvmName [] resultType)
+      [ ("_layouts", LCall "tulam_register_layouts" [] LTVoid)
+      , ("result", LCall llvmName [] resultType)
       , printResult resultType
       , ("_n", LCall "tlm_print_newline" [] LTVoid)
-      ]
+      ] ++ releaseResult resultType
+        ++ [("_drain", LCall "tlm_memory_drain" [] LTVoid)]
 
     printResult LTInt64 =
       ("_p", LCall "tlm_print_int" [LVar "result" LTInt64] LTVoid)
@@ -532,3 +655,90 @@ generateNativeMain (Just entryName) functionTypes = do
     printResult LTPtr =
       ("_p", LCall "tlm_print_string" [LVar "result" LTPtr] LTVoid)
     printResult _ = error "generateNativeMain: result type checked above"
+
+layoutRegistrationArtifacts
+  :: NativeMemoryProfile
+  -> [NativeLayoutDescriptor]
+  -> ([LGlobal], [LFunction])
+layoutRegistrationArtifacts memoryProfile descriptors =
+  (concatMap descriptorGlobals indexed, [registrationFunction])
+  where
+    indexed = zip [0 :: Int ..] descriptors
+    descriptorGlobals (index, descriptor) =
+      [ LGlobalString (identityName index) (nativeLayoutIdentity descriptor)
+      , LGlobalString (fieldPlanName index)
+          (map fieldOwnershipCode
+            (providerFieldOwnership (nativeLayoutLifetime descriptor)))
+      ]
+    registrationFunction = LFunction "tulam_register_layouts" [] LTVoid
+      [LBlock "entry"
+        (("_memory_profile", LCall "tlm_memory_set_profile"
+            [LLitInt (fromIntegral (memoryProfileCode
+              memoryProfile)) LTInt32] LTVoid)
+          : concatMap descriptorCall indexed)
+        LRetVoid]
+      False ["nounwind"]
+    descriptorCall (index, descriptor) =
+      [("_layout_" ++ show index, LCall "tlm_register_layout"
+        [ LLitInt (fromIntegral
+            (unNativeLayoutId (nativeLayoutId descriptor))) LTInt32
+        , LLitInt (fromIntegral (nativeLayoutSemanticTag descriptor)) LTInt32
+        , LLitInt (fromIntegral
+            (maybe (-1) id (nativeLayoutFieldCount descriptor))) LTInt32
+        , LLitInt (fromIntegral (layoutFlags descriptor)) LTInt32
+        , LLitString (identityName index) (nativeLayoutIdentity descriptor)
+        , LLitString (fieldPlanName index)
+            (map fieldOwnershipCode
+              (providerFieldOwnership (nativeLayoutLifetime descriptor)))
+        ] LTVoid)]
+    identityName index = "tulam_layout_identity_" ++ show index
+    fieldPlanName index = "tulam_layout_fields_" ++ show index
+
+fieldOwnershipCode :: FieldOwnership -> Char
+fieldOwnershipCode IgnoreField = 'I'
+fieldOwnershipCode StrongField = 'S'
+fieldOwnershipCode CheckedField = 'C'
+fieldOwnershipCode WeakField = 'W'
+fieldOwnershipCode ForeignField{} = 'F'
+
+layoutFlags :: NativeLayoutDescriptor -> Int
+layoutFlags descriptor = cycleFlag + sharingFlag + finalizerFlag
+    + variableArrayFlag + strongElementsFlag + checkedElementsFlag
+    + variableStringFlag
+  where
+    lifetime = nativeLayoutLifetime descriptor
+    cycleFlag = case providerCyclePolicy lifetime of
+      CycleCandidate -> 1
+      _ -> 0
+    sharingFlag = case providerSharingPolicy lifetime of
+      Shareable -> 2
+      Persistent -> 4
+      Local -> 0
+    finalizerFlag = case providerFinalization lifetime of
+      ProviderFinalizer{} -> 8
+      NoFinalizer -> 0
+    variableArrayFlag = case nativeLayoutKind descriptor of
+      MutableArrayLayout -> 16
+      ImmutableArrayLayout -> 16
+      _ -> 0
+    strongElementsFlag = case nativeLayoutKind descriptor of
+      MutableArrayLayout
+        | providerFieldOwnership lifetime == [StrongField] -> 32
+      ImmutableArrayLayout
+        | providerFieldOwnership lifetime == [StrongField] -> 32
+      _ -> 0
+    checkedElementsFlag = case nativeLayoutKind descriptor of
+      MutableArrayLayout
+        | providerFieldOwnership lifetime == [CheckedField] -> 128
+      ImmutableArrayLayout
+        | providerFieldOwnership lifetime == [CheckedField] -> 128
+      _ -> 0
+    variableStringFlag = case nativeLayoutKind descriptor of
+      StringLayout -> 64
+      _ -> 0
+
+memoryProfileCode :: NativeMemoryProfile -> Int
+memoryProfileCode MemoryBalanced = 0
+memoryProfileCode MemoryThroughput = 1
+memoryProfileCode MemoryLowLatency = 2
+memoryProfileCode MemoryTight = 3

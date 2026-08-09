@@ -280,6 +280,12 @@ Biased reference counting is the preferred mature direction: one owner performs
 cheap local updates, cross-thread deltas reconcile through atomic/queued state.
 Correctness must be established before enabling the optimization.
 
+Phase 7C establishes the required local/shared/persistent states, bounded
+release queues, cycle-candidate barriers, and provider lifetime descriptors
+before concurrency is enabled. Laziness and publication must use those states;
+they may not introduce a separate heap protocol. See
+[MemoryManagementDesign.md](MemoryManagementDesign.md).
+
 ## 13. Publication and Memory Ordering
 
 Required happens-before edges:

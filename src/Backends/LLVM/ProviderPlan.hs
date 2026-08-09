@@ -9,6 +9,7 @@ module Backends.LLVM.ProviderPlan
   , buildLLVMProviderPlan
   , llvmValueType
   , llvmReturnType
+  , llvmLifetimeRep
   , llvmExternMap
   , llvmCLMValueTypes
   , restrictLLVMProviderPlan
@@ -17,7 +18,7 @@ module Backends.LLVM.ProviderPlan
 import Backends.LLVM.CLMToLIR
   ( ExternInfo
   , ExternMap
-  , buildExternMapWith
+  , buildExternMapWithOwnership
   )
 import Backends.LLVM.LIR (LType(..))
 import Compiler.TargetProvider
@@ -52,13 +53,15 @@ buildLLVMProviderPlan targetName canonicalRequirements targetImplementations
         , providerTypeRepresentations = representations
         -- Canonical aggregates use the native tagged heap-object ABI unless a
         -- checked target representation overrides it.
-        , providerDefaultRepresentation = LayoutRep LTPtr LTPtr
+        , providerDefaultRepresentation = LayoutRep LTPtr LTPtr countedLifetime
         , providerOperations = Map.empty
         }
       valueResolver = Right . llvmValueType partialPlan
       returnResolver = Right . llvmReturnType partialPlan
-  externs <- case buildExternMapWith valueResolver returnResolver
-      externDeclarations of
+      checkedResolver = Right . lifetimeNeedsCheck
+        . llvmLifetimeRep partialPlan
+  externs <- case buildExternMapWithOwnership valueResolver returnResolver
+      checkedResolver checkedResolver externDeclarations of
     Left problems -> Left
       [ LLVMProviderProblem "invalid LLVM extern mapping" problem
       | problem <- problems
@@ -70,6 +73,10 @@ buildLLVMProviderPlan targetName canonicalRequirements targetImplementations
         | (name, info) <- Map.toList externs
         ]
     }
+
+lifetimeNeedsCheck :: LifetimeRep -> Bool
+lifetimeNeedsCheck lifetime = providerLifetimeClass lifetime `elem`
+  [Dynamic, HostManaged, Foreign]
 
 llvmValueType :: LLVMProviderPlan -> Expr -> LType
 llvmValueType plan expression = providerValueStorage
@@ -84,6 +91,10 @@ llvmReturnType plan expression = case stripType expression of
   EffType _ resultType -> llvmReturnType plan resultType
   resultType -> providerReturnStorage
     (lookupLayoutRep (semanticTypeId resultType) plan)
+
+llvmLifetimeRep :: LLVMProviderPlan -> Expr -> LifetimeRep
+llvmLifetimeRep plan expression = providerLifetime
+  (lookupLayoutRep (semanticTypeId (stripType expression)) plan)
 
 llvmExternMap :: LLVMProviderPlan -> ExternMap
 llvmExternMap = Map.fromList . map unwrap . Map.toList . providerOperations
@@ -124,8 +135,10 @@ buildRepresentationMap targetName canonicalRequirements targetMap
   | otherwise =
       let requiredTypes = memberTypes valueMember canonicalRequirements
             ++ memberTypes returnMember canonicalRequirements
+            ++ memberTypes lifetimeMember canonicalRequirements
           implementedTypes = memberTypes valueMember targetMap
             ++ memberTypes returnMember targetMap
+            ++ memberTypes lifetimeMember targetMap
           declaredTypes = sort (nub (requiredTypes ++ implementedTypes))
           results = map (representationFor targetName targetMap) declaredTypes
           problems = concat [issues | Left issues <- results]
@@ -153,13 +166,16 @@ representationFor
   -> Name
   -> Either [LLVMProviderProblem]
        (SemanticTypeId, LayoutRep LType)
-representationFor targetName targetMap typeName = case (valueResult, returnResult) of
-  (Right valueStorage, Right returnStorage) -> Right
-    (SemanticTypeId typeName, LayoutRep valueStorage returnStorage)
-  _ -> Left (leftProblems valueResult ++ leftProblems returnResult)
+representationFor targetName targetMap typeName =
+  case (valueResult, returnResult, lifetimeResult) of
+    (Right valueStorage, Right returnStorage, Right lifetime) -> Right
+      (SemanticTypeId typeName, LayoutRep valueStorage returnStorage lifetime)
+    _ -> Left (leftProblems valueResult ++ leftProblems returnResult
+      ++ leftProblems lifetimeResult)
   where
     valueResult = memberStorage valueMember
     returnResult = memberStorage returnMember
+    lifetimeResult = memberLifetime lifetimeMember
     memberStorage member = case Map.lookup
         (providerMemberKey member typeName) targetMap of
       Nothing -> Left [LLVMProviderProblem "incomplete LLVM representation"
@@ -173,12 +189,23 @@ representationFor targetName targetMap typeName = case (valueResult, returnResul
           Nothing -> Left [LLVMProviderProblem "unknown LLVM storage descriptor"
             ("LLVMRepresentation(" ++ typeName ++ ") uses " ++ descriptor ++ ".")]
           Just storage -> Right storage
+    memberLifetime member = case Map.lookup
+        (providerMemberKey member typeName) targetMap of
+      Nothing -> Left [LLVMProviderProblem "incomplete LLVM representation"
+        ("LLVMRepresentation(" ++ typeName ++ ") does not define "
+          ++ member ++ " for target '" ++ targetName ++ "'.")]
+      Just implementation -> case storageFromExpr (body implementation) >>= lifetimeType of
+        Nothing -> Left [LLVMProviderProblem "unknown LLVM lifetime descriptor"
+          ("LLVMRepresentation(" ++ typeName ++ ") has an invalid "
+            ++ member ++ " value.")]
+        Just lifetime -> Right lifetime
     leftProblems (Left problems) = problems
     leftProblems (Right _) = []
 
-valueMember, returnMember :: Name
+valueMember, returnMember, lifetimeMember :: Name
 valueMember = "llvmValueStorage"
 returnMember = "llvmReturnStorage"
+lifetimeMember = "llvmLifetime"
 
 providerMemberKey :: Name -> Name -> Name
 providerMemberKey member typeName = member ++ "\0" ++ typeName
@@ -210,6 +237,22 @@ storageType descriptor = lookup descriptor
   , ("LLVMU64", LTWord64)
   , ("LLVMF32", LTFloat32)
   , ("LLVMF64", LTFloat64)
+  ]
+
+lifetimeType :: Name -> Maybe LifetimeRep
+lifetimeType descriptor = lookup descriptor
+  [ ("LLVMImmediateLifetime", immediateLifetime)
+  , ("LLVMImmortalLifetime", immortalLifetime)
+  , ("LLVMCountedLifetime", countedLifetime)
+  , ("LLVMDynamicLifetime", dynamicLifetime)
+  , ("LLVMRegionLifetime", immediateLifetime { providerLifetimeClass = Region })
+  , ("LLVMHostManagedLifetime", countedLifetime
+      { providerLifetimeClass = HostManaged })
+  , ("LLVMForeignLifetime", countedLifetime
+      { providerLifetimeClass = Foreign
+      , providerCyclePolicy = ExternalCyclePolicy
+      , providerReuseClass = Nothing
+      })
   ]
 
 stripType :: Expr -> Expr

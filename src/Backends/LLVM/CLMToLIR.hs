@@ -1,3 +1,4 @@
+{-# LANGUAGE DeriveGeneric #-}
 {-# LANGUAGE OverloadedStrings #-}
 -- | Lower CLM (Core List Machine) to LIR (Low-Level IR).
 --
@@ -7,10 +8,16 @@ module Backends.LLVM.CLMToLIR
   ( lowerFunction
   , lowerFunctionWithEscapes
   , lowerFunctionWithStorage
+  , lowerFunctionWithLayouts
+  , lowerFunctionWithOwnershipLayouts
   , NonEscapingParams
   , analyzeNonEscapingParameters
   , MutableStorage(..)
+  , ElementOwnership(..)
+  , ElementCycleCapability(..)
   , MutableFunctionStorage
+  , ObjectLayoutIds(..)
+  , emptyObjectLayoutIds
   , TypeStorageMap
   , LowerError(..)
   , sanitizeName
@@ -20,6 +27,7 @@ module Backends.LLVM.CLMToLIR
   , ContiguousOperation(..)
   , ExternMap
   , buildExternMapWith
+  , buildExternMapWithOwnership
   , resolveExtern
   , llvmInstrBuilder
   , externDeclarations
@@ -28,9 +36,11 @@ module Backends.LLVM.CLMToLIR
 
 import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
+import Data.Hashable (Hashable)
 import qualified Data.HashSet as HSet
 import Control.Monad (forM, forM_, void, when, zipWithM)
 import Data.List (find, foldl', nub, partition)
+import Data.Char (isLower)
 import Control.Monad.Trans.State.Strict
 import Control.Monad.Trans.Except
 import Control.Monad.IO.Class (liftIO)
@@ -39,6 +49,7 @@ import Surface (Name, Var(..), Expr(..), ConsTag(..), Literal(..))
 import Logs (SourceInfo(..))
 import CLM
 import Backends.LLVM.LIR
+import GHC.Generics (Generic)
 
 -- ============================================================================
 -- Lowering Errors
@@ -56,6 +67,8 @@ data ExternInfo = ExternInfo
   { eiParamTypes :: [LType]     -- ^ Parameter types (for function signatures)
   , eiRetType    :: LType       -- ^ Return type
   , eiKind       :: ExternKind  -- ^ How to lower calls to this extern
+  , eiParamChecked :: [Bool]    -- ^ Parameters with dynamic pointer provenance
+  , eiRetChecked :: Bool        -- ^ Result requires checked ownership operations
   } deriving (Show, Eq)
 
 -- | The target-declared kinds of extern functions.
@@ -87,18 +100,57 @@ type NonEscapingParams = HashMap Name (HSet.HashSet Int)
 -- | Provider-selected element storage for the two mutable container families.
 -- The semantic container remains opaque; only its already-selected element
 -- representation crosses into native lowering.
+data ElementOwnership
+  = ImmediateElement
+  | StrongElement
+  | CheckedElement
+  deriving (Show, Eq, Ord, Generic)
+
+instance Hashable ElementOwnership
+
+data ElementCycleCapability
+  = AcyclicElement
+  | CycleCapableElement
+  deriving (Show, Eq, Ord, Generic)
+
+instance Hashable ElementCycleCapability
+
+defaultElementOwnership :: LType -> ElementOwnership
+defaultElementOwnership LTPtr = StrongElement
+defaultElementOwnership _ = ImmediateElement
+
 data MutableStorage
-  = RefStorage LType
-  | ArrayStorage LType
+  = RefStorage LType ElementOwnership ElementCycleCapability
+  | ArrayStorage LType ElementOwnership ElementCycleCapability
   deriving (Show, Eq)
 
 -- | Mutable storage carried by checked runtime signatures. Parameter entries
 -- line up with runtime parameters and the final entry describes the result.
 type MutableFunctionStorage = HashMap Name ([Maybe MutableStorage], Maybe MutableStorage)
 
+data ObjectLayoutIds = ObjectLayoutIds
+  { constructorLayoutIds :: HashMap (Name, Int) Int
+  , tupleLayoutIds :: HashMap Int Int
+  , classLayoutIds :: HashMap (Name, Int) Int
+  , closureLayoutIds :: HashMap Int Int
+  , referenceLayoutIds :: HashMap
+      (ElementOwnership, ElementCycleCapability) Int
+  , mutableArrayLayoutIds :: HashMap
+      (ElementOwnership, ElementCycleCapability) Int
+  , immutableArrayLayoutIds :: HashMap ElementOwnership Int
+  } deriving (Show, Eq)
+
+emptyObjectLayoutIds :: ObjectLayoutIds
+emptyObjectLayoutIds = ObjectLayoutIds
+  Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty Map.empty
+
 -- | Atomic provider-selected storage used by nested binders and checked
 -- RuntimeCore type annotations.
 type TypeStorageMap = HashMap Name LType
+
+type TypeOwnershipMap = HashMap Name ElementOwnership
+
+type AcyclicTypeNames = HSet.HashSet Name
 
 -- | Freeze checked target extern declarations using representation decisions
 -- supplied by the provider plan.  This module understands LLVM operations, but
@@ -108,7 +160,19 @@ buildExternMapWith
   -> (Expr -> Either String LType)
   -> HashMap Name ([Var], Expr, Maybe (Name, String))
   -> Either [String] ExternMap
-buildExternMapWith valueType returnType declarations =
+buildExternMapWith valueType returnType =
+  buildExternMapWithOwnership valueType returnType
+    (const (Right False)) (const (Right False))
+
+buildExternMapWithOwnership
+  :: (Expr -> Either String LType)
+  -> (Expr -> Either String LType)
+  -> (Expr -> Either String Bool)
+  -> (Expr -> Either String Bool)
+  -> HashMap Name ([Var], Expr, Maybe (Name, String))
+  -> Either [String] ExternMap
+buildExternMapWithOwnership valueType returnType parameterChecked resultChecked
+    declarations =
   let results = map buildOne (Map.toList declarations)
       problems = [problem | Left problem <- results]
       entries = [entry | Right entry <- results]
@@ -124,9 +188,15 @@ buildExternMapWith valueType returnType declarations =
       parameterTypes <- traverse
         (withContext funcName "parameter" . valueType . typ) parameters
       result <- withContext funcName "result" (returnType resultType)
+      parameterChecks <- traverse
+        (withContext funcName "parameter lifetime" . parameterChecked . typ)
+        parameters
+      resultCheck <- withContext funcName "result lifetime"
+        (resultChecked resultType)
       kind <- externKind funcName (map typ parameters) resultType
         parameterTypes result specification
-      pure (funcName, ExternInfo parameterTypes result kind)
+      pure (funcName, ExternInfo parameterTypes result kind
+        parameterChecks resultCheck)
 
     externKind _ _ _ _ _ Nothing = Right EKRuntimeCall
     externKind funcName sourceParameters sourceResult parameterTypes
@@ -358,12 +428,16 @@ data LowerState = LowerState
   , lsSingletonMap  :: HashMap Int Name      -- Zero-field constructor tag → global name
   , lsNullaryAsNull :: HSet.HashSet Name   -- Constructor names represented as null pointers
   , lsAllocaRefs   :: HSet.HashSet Name    -- Ref variables eligible for alloca (Phase N1)
+  , lsHeapRefs     :: HSet.HashSet Name    -- pointer-valued refs forced to managed heap cells
   , lsBodyUseCounts :: HashMap Name Int    -- Whole-body variable use counts (Phase N5)
   , lsFuncParams   :: HSet.HashSet Name   -- Function parameter names (Phase N5: don't free params)
   , lsClassMeta    :: HashMap Name (Int, Int)  -- Phase N8: className -> (classTag, fieldCount)
   , lsMutableEnv   :: HashMap Name MutableStorage
   , lsMutableFunctions :: MutableFunctionStorage
   , lsTypeStorage :: TypeStorageMap
+  , lsTypeOwnership :: TypeOwnershipMap
+  , lsAcyclicTypes :: AcyclicTypeNames
+  , lsObjectLayouts :: ObjectLayoutIds
   }
 
 type LowerM = ExceptT LowerError (StateT LowerState IO)
@@ -495,7 +569,7 @@ checkedCLMStorage :: TypeStorageMap -> CLMExpr -> Maybe LType
 checkedCLMStorage typeStorage valueType = case valueType of
   CLMID typeName -> Map.lookup typeName typeStorage
   CLMTYPED _ nestedType -> checkedCLMStorage typeStorage nestedType
-  CLMAPP (CLMID typeName) [] -> Map.lookup typeName typeStorage
+  CLMAPP (CLMID typeName) _ -> Map.lookup typeName typeStorage
   CLMEMPTY -> Nothing
   _ -> Nothing
 
@@ -561,28 +635,17 @@ lowerExpr expression
 lowerExpr (CLMAPP (CLMID fn_) [refExpr])
   | isReadRefName fn_ = do
   refOp <- lowerExpr refExpr
-  elementType <- mutableElementType RefStorage refExpr LTInt64
-  emitFresh "refval_" elementType (LLoadRaw refOp elementType)
+  storage <- mutableElementStorage RefStorage refExpr LTInt64
+  lowerRefRead refExpr refOp storage
 
 -- writeRef/__writeref(ref, val) -> direct typed store.
 lowerExpr (CLMAPP (CLMID fn_) [refExpr, valExpr])
   | isWriteRefName fn_ = do
   refOp <- lowerExpr refExpr
   valOp <- lowerExpr valExpr
-  elementType <- mutableElementType RefStorage refExpr (operandType valOp)
-  coercedVal <- coerceArg valOp elementType
-  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp elementType)
-
--- modifyRef(ref, fn(x) = body) → inline as load + apply + store
-lowerExpr (CLMAPP (CLMID fn_) [refExpr, CLMLAM (CLMLam [(varName, _)] body)])
-  | isModifyRefName fn_ = do
-  refOp <- lowerExpr refExpr
-  elementType <- mutableElementType RefStorage refExpr LTInt64
-  curVal <- emitFresh "refval_" elementType (LLoadRaw refOp elementType)
-  bindVar varName curVal
-  newVal <- lowerExpr body
-  coercedVal <- coerceArg newVal elementType
-  emitFresh "_wref_" LTVoid (LStoreRaw coercedVal refOp elementType)
+  storage <- mutableElementStorage RefStorage refExpr (operandType valOp)
+  coercedVal <- coerceArg valOp (mutableStorageType storage)
+  lowerRefWrite refExpr refOp storage coercedVal
 
 -- A non-literal updater uses the ordinary closure calling convention. Keeping
 -- this in LIR avoids a target-runtime operation whose ABI would have to encode
@@ -590,12 +653,27 @@ lowerExpr (CLMAPP (CLMID fn_) [refExpr, CLMLAM (CLMLam [(varName, _)] body)])
 lowerExpr (CLMAPP (CLMID fn_) [refExpr, updateExpr])
   | isModifyRefName fn_ = do
   refOp <- lowerExpr refExpr
-  elementType <- mutableElementType RefStorage refExpr LTInt64
-  curVal <- emitFresh "refval_" elementType (LLoadRaw refOp elementType)
-  updateOp <- lowerExpr updateExpr
-  packedNewVal <- dispatchClosure updateOp [curVal]
-  newVal <- unpackClosureWord packedNewVal elementType
-  emitFresh "_wref_" LTVoid (LStoreRaw newVal refOp elementType)
+  storage <- mutableElementStorage RefStorage refExpr LTInt64
+  let elementType = mutableStorageType storage
+  curVal <- lowerRefRead refExpr refOp storage
+  functionMap <- getsS lsFuncMap
+  newVal <- case inlineUnaryLambda updateExpr of
+    Just (varName, body) -> do
+      bindVar varName curVal
+      lowerExpr body >>= (`coerceArg` elementType)
+    Nothing -> case stripCheckedCLM updateExpr of
+      CLMID updateName
+        | Just (llvmName, [parameterType], resultType) <-
+            Map.lookup updateName functionMap -> do
+            argument <- coerceArg curVal parameterType
+            directResult <- emitFresh "modify_direct_" resultType
+              (LCall llvmName [argument] resultType)
+            coerceArg directResult elementType
+      _ -> do
+        updateOp <- lowerExpr updateExpr
+        packedNewVal <- dispatchClosure updateOp [curVal]
+        unpackClosureWord packedNewVal elementType
+  lowerRefWrite refExpr refOp storage newVal
 
 -- Inline MutArray operations as a byte header plus a typed contiguous payload.
 lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr])
@@ -603,8 +681,8 @@ lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr])
   arrOp <- lowerExpr arrExpr
   idxOp <- lowerExpr idxExpr
   coercedIdx <- coerceArg idxOp LTInt64
-  elementType <- mutableElementType ArrayStorage arrExpr LTInt64
-  emitFresh "mrd_" elementType (LGepLoad arrOp coercedIdx elementType)
+  storage <- mutableElementStorage ArrayStorage arrExpr LTInt64
+  lowerArrayRead "mrd_" arrOp coercedIdx storage
 
 -- __mutwrite(arr, index, value) -> typed payload store.
 lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr, valExpr])
@@ -613,9 +691,10 @@ lowerExpr (CLMAPP (CLMID fn_) [arrExpr, idxExpr, valExpr])
   idxOp <- lowerExpr idxExpr
   valOp <- lowerExpr valExpr
   coercedIdx <- coerceArg idxOp LTInt64
-  elementType <- mutableElementType ArrayStorage arrExpr (operandType valOp)
+  storage <- mutableElementStorage ArrayStorage arrExpr (operandType valOp)
+  let elementType = mutableStorageType storage
   coercedVal <- coerceArg valOp elementType
-  emitFresh "_mwr_" LTVoid (LGepStore coercedVal arrOp coercedIdx elementType)
+  lowerArrayWrite "_mwr_" arrOp coercedIdx storage coercedVal
 
 -- Direct function application: CLMAPP (CLMID funcName) args
 -- Resolution order: (1) declarative ExternMap, (2) lexical value,
@@ -699,12 +778,14 @@ lowerExpr (CLMCON (ConsTag cname tag) []) = do
       -- Allocate every time. Singleton optimization is unsound in SSA because
       -- a value defined in one branch can't be used in a sibling branch (LLVM
       -- dominance rules). Zero-field allocs are cheap (~one function call).
-      emitFresh "obj_" LTPtr (LAlloc tag 0)
+      layoutId <- constructorLayoutId cname tag 0
+      emitFresh "obj_" LTPtr (LAlloc layoutId 0)
 
 -- Constructor with fields: inline bump allocation (Phase 1)
-lowerExpr (CLMCON (ConsTag _cname tag) fields) = do
+lowerExpr (CLMCON (ConsTag cname tag) fields) = do
   ops <- mapM lowerExpr fields
-  obj <- emitFresh "obj_" LTPtr (LAllocInline tag (length ops))
+  layoutId <- constructorLayoutId cname tag (length ops)
+  obj <- emitFresh "obj_" LTPtr (LAllocInline layoutId (length ops))
   forM_ (zip [0..] ops) $ \(i, op) -> do
     val64 <- coerceToI64ForStore op
     emitFresh "_s_" LTVoid (LStore val64 obj i)
@@ -717,7 +798,8 @@ lowerExpr (CLMTUPLE fields) = do
     throwL ("tuple arity " ++ show (length fields)
       ++ " exceeds the current LLVM object-layout limit of 255 fields")
   ops <- mapM (lowerExpr . snd) fields
-  obj <- emitFresh "tuple_" LTPtr (LAllocTupleInline (length ops))
+  layoutId <- tupleLayoutId (length ops)
+  obj <- emitFresh "tuple_" LTPtr (LAllocInline layoutId (length ops))
   forM_ (zip [0..] ops) $ \(i, op) -> do
     val64 <- coerceToI64ForStore op
     emitFresh "_s_" LTVoid (LStore val64 obj i)
@@ -739,9 +821,7 @@ lowerExpr (CLMPROG (e:es)) = lowerExpr e >> lowerExpr (CLMPROG es)
 lowerExpr (CLMBIND name (CLMAPP (CLMID fn_) [initExpr]))
   | isNewRefName fn_ = do
   allocaSet <- getsS lsAllocaRefs
-  (op, storage) <- if HSet.member name allocaSet
-    then lowerStackRef initExpr
-    else lowerHeapRef initExpr
+  (op, storage) <- lowerBoundRef name (HSet.member name allocaSet) initExpr
   bindVar name op
   bindMutableStorage name (Just storage)
   return op
@@ -849,7 +929,8 @@ lowerExpr (CLMNEW className args) = do
       -- In practice, args include all fields (including super's) after parser/
       -- case-opt; use the declared fieldCount as the canonical size.
       let n = max nActual fieldCount
-      obj <- emitFresh "obj_" LTPtr (LAllocInline tag n)
+      layoutId <- classLayoutId className tag n
+      obj <- emitFresh "obj_" LTPtr (LAllocInline layoutId n)
       forM_ (zip [0..] ops) $ \(i, op) -> do
         val64 <- coerceToI64ForStore op
         emitFresh "_s_" LTVoid (LStore val64 obj i)
@@ -895,24 +976,33 @@ lowerExpr CLMPRIMCALL = throwL "bare primitive marker reached native LIR lowerin
 lowerContiguousValues :: [CLMExpr] -> LowerM LOperand
 lowerContiguousValues elems = do
   ops <- mapM lowerExpr elems
+  ownerships <- zipWithM expressionElementOwnership elems ops
+  cycleCapabilities <- zipWithM expressionCycleCapability elems ops
   let n = length ops
       elementType = case ops of
         first:_ -> operandType first
         [] -> LTInt64
+      elementOwnership = foldl' combineElementOwnership ImmediateElement ownerships
+      cycleCapability = foldl' combineCycleCapability
+        AcyclicElement cycleCapabilities
+      storage = ArrayStorage elementType elementOwnership cycleCapability
       initialValue = case ops of
         first:_ -> first
         [] -> LLitInt 0 LTInt64
   initialWord <- packStorageWord initialValue
+  let allocationWord = if elementOwnership /= ImmediateElement
+        then LLitInt 0 LTInt64 else initialWord
+  layoutId <- immutableArrayLayoutId elementOwnership
   arr <- emitFresh "arr_" LTPtr (LCall "tlm_mutarray_alloc"
-    [ LLitInt (fromIntegral n) LTInt64
-    , initialWord
+    [ LLitInt (fromIntegral layoutId) LTInt32
+    , LLitInt (fromIntegral n) LTInt64
+    , allocationWord
     , LLitInt (fromIntegral (typeSize elementType)) LTInt64
     ] LTPtr)
   forM_ (zip [0..] ops) $ \(i, op) -> do
     coercedVal <- coerceArg op elementType
     let idx = LLitInt (fromIntegral (i :: Int)) LTInt64
-    void $ emitFresh "_as_" LTVoid
-      (LGepStore coercedVal arr idx elementType)
+    void $ lowerArrayInitialize "_as_" arr idx storage coercedVal
   return arr
 
 -- | Realize a checked relational contiguous-operation schema at one reachable
@@ -928,24 +1018,25 @@ lowerContiguousOperation expectedType operation containerName arguments =
   case (operation, arguments) of
     (ContiguousLength, [arrayExpression]) -> do
       arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
-      emitFresh "array_len_" LTInt64 (LLoadRaw arrayOperand LTInt64)
+      emitFresh "array_len_" LTInt64
+        (LCall "tlm_array_length_known" [arrayOperand] LTInt64)
 
     (ContiguousIndex, [arrayExpression, indexExpression]) -> do
       arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
       indexOperand <- lowerExpr indexExpression >>= (`coerceArg` LTInt64)
-      fallback <- mutableElementType ArrayStorage arrayExpression LTPtr
-      elementType <- case expectedType of
-        Just resultType -> clmValueStorage resultType
+      fallback <- mutableElementStorage ArrayStorage arrayExpression LTPtr
+      storage <- case expectedType of
+        Just resultType -> storageForCLMType ArrayStorage resultType
         Nothing -> return fallback
-      emitFresh "array_index_" elementType
-        (LGepLoad arrayOperand indexOperand elementType)
+      lowerArrayRead "array_index_" arrayOperand indexOperand storage
 
     (ContiguousSlice, [arrayExpression, startExpression, endExpression]) -> do
       arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
       startOperand <- lowerExpr startExpression >>= (`coerceArg` LTInt64)
       endOperand <- lowerExpr endExpression >>= (`coerceArg` LTInt64)
-      fallback <- mutableElementType ArrayStorage arrayExpression LTPtr
-      elementType <- expectedElementStorage containerName expectedType fallback
+      fallback <- mutableElementStorage ArrayStorage arrayExpression LTPtr
+      storage <- expectedElementStorage containerName expectedType fallback
+      let elementType = mutableStorageType storage
       emitFresh "array_slice_" LTPtr (LCall "tlm_array_slice"
         [ arrayOperand
         , startOperand
@@ -957,8 +1048,9 @@ lowerContiguousOperation expectedType operation containerName arguments =
       arrayOperand <- lowerExpr arrayExpression >>= (`coerceArg` LTPtr)
       indexOperand <- lowerExpr indexExpression >>= (`coerceArg` LTInt64)
       valueOperand <- lowerExpr valueExpression
-      elementType <- expectedElementStorage containerName expectedType
-        (operandType valueOperand)
+      fallback <- expressionArrayStorage valueExpression valueOperand
+      storage <- expectedElementStorage containerName expectedType fallback
+      let elementType = mutableStorageType storage
       storedValue <- coerceArg valueOperand elementType >>= packStorageWord
       emitFresh "array_update_" LTPtr (LCall "tlm_array_update"
         [ arrayOperand
@@ -970,14 +1062,18 @@ lowerContiguousOperation expectedType operation containerName arguments =
     (ContiguousGenerate, [countExpression, functionExpression]) -> do
       countOperand <- lowerExpr countExpression >>= (`coerceArg` LTInt64)
       functionOperand <- lowerExpr functionExpression >>= (`coerceArg` LTPtr)
-      elementType <- expectedElementStorage containerName expectedType LTPtr
+      storage <- expectedElementStorage containerName expectedType
+        (ArrayStorage LTPtr CheckedElement CycleCapableElement)
+      let elementType = mutableStorageType storage
+      layoutId <- immutableArrayLayoutId (mutableStorageOwnership storage)
       arrayOperand <- emitFresh "array_generate_" LTPtr
         (LCall "tlm_mutarray_alloc"
-          [ countOperand
+          [ LLitInt (fromIntegral layoutId) LTInt32
+          , countOperand
           , LLitInt 0 LTInt64
           , LLitInt (fromIntegral (typeSize elementType)) LTInt64
           ] LTPtr)
-      lowerGenerateLoop arrayOperand countOperand functionOperand elementType
+      lowerGenerateLoop arrayOperand countOperand functionOperand storage
       return arrayOperand
 
     _ -> throwL $ "validated " ++ show operation ++ " operation received "
@@ -986,14 +1082,13 @@ lowerContiguousOperation expectedType operation containerName arguments =
 expectedElementStorage
   :: Name
   -> Maybe CLMExpr
-  -> LType
-  -> LowerM LType
+  -> MutableStorage
+  -> LowerM MutableStorage
 expectedElementStorage _ Nothing fallback = return fallback
 expectedElementStorage containerName (Just resultType) fallback = do
-  typeStorage <- getsS lsTypeStorage
-  return $ case containerElementType containerName resultType of
-    Just elementType -> clmBinderTypeToLType typeStorage elementType
-    Nothing -> fallback
+  case containerElementType containerName resultType of
+    Just elementType -> storageForCLMType ArrayStorage elementType
+    Nothing -> return fallback
 
 clmValueStorage :: CLMExpr -> LowerM LType
 clmValueStorage valueType = do
@@ -1007,8 +1102,9 @@ containerElementType containerName expression = case expression of
   CLMTYPED _ valueType -> containerElementType containerName valueType
   _ -> Nothing
 
-lowerGenerateLoop :: LOperand -> LOperand -> LOperand -> LType -> LowerM ()
-lowerGenerateLoop arrayOperand countOperand functionOperand elementType = do
+lowerGenerateLoop :: LOperand -> LOperand -> LOperand -> MutableStorage -> LowerM ()
+lowerGenerateLoop arrayOperand countOperand functionOperand storage = do
+  let elementType = mutableStorageType storage
   conditionLabel <- freshBlock "array_generate_cond_"
   bodyLabel <- freshBlock "array_generate_body_"
   doneLabel <- freshBlock "array_generate_done_"
@@ -1023,8 +1119,8 @@ lowerGenerateLoop arrayOperand countOperand functionOperand elementType = do
   sealBlock (LCondBr inBounds bodyLabel doneLabel) bodyLabel
   packedValue <- dispatchClosure functionOperand [indexOperand]
   valueOperand <- unpackClosureWord packedValue elementType
-  _ <- emitFresh "_array_generate_store_" LTVoid
-    (LGepStore valueOperand arrayOperand indexOperand elementType)
+  void $ lowerArrayInitialize "_array_generate_store_" arrayOperand
+    indexOperand storage valueOperand
   nextOperand <- emitFresh "array_generate_next_" LTInt64
     (LAdd indexOperand (LLitInt 1 LTInt64))
   _ <- emitFresh "_array_generate_index_step_" LTVoid
@@ -1038,9 +1134,8 @@ lowerImmediateArgument (binder, _) argument = do
   allocaSet <- getsS lsAllocaRefs
   case newRefInitializer argument of
     Just initializer -> do
-      (op, storage) <- if HSet.member binder allocaSet
-        then lowerStackRef initializer
-        else lowerHeapRef initializer
+      (op, storage) <- lowerBoundRef binder
+        (HSet.member binder allocaSet) initializer
       bindMutableStorage binder (Just storage)
       return op
     Nothing -> case newMutArrayInitializer argument of
@@ -1069,20 +1164,75 @@ newMutArrayInitializer _ = Nothing
 lowerStackRef :: CLMExpr -> LowerM (LOperand, MutableStorage)
 lowerStackRef initializer = do
   initOp <- lowerExpr initializer
+  lowerStackRefValue initOp
+
+lowerStackRefValue :: LOperand -> LowerM (LOperand, MutableStorage)
+lowerStackRefValue initOp = do
   let elementType = operandType initOp
   coercedInit <- coerceArg initOp elementType
   refOp <- emitFresh "sref_" LTPtr (LAlloca elementType)
   _ <- emitFresh "_sinit_" LTVoid
     (LStoreRaw coercedInit refOp elementType)
-  return (refOp, RefStorage elementType)
+  return (refOp, RefStorage elementType ImmediateElement AcyclicElement)
 
 lowerHeapRef :: CLMExpr -> LowerM (LOperand, MutableStorage)
 lowerHeapRef initializer = do
   initOp <- lowerExpr initializer
+  ownership <- expressionElementOwnership initializer initOp
+  cycleCapability <- expressionCycleCapability initializer initOp
+  lowerHeapRefValue ownership cycleCapability initOp
+
+lowerHeapRefValue :: ElementOwnership -> ElementCycleCapability -> LOperand
+                  -> LowerM (LOperand, MutableStorage)
+lowerHeapRefValue ownership cycleCapability initOp = do
   initialWord <- packStorageWord initOp
-  refOp <- emitFresh "href_" LTPtr
-    (LCall "__newref" [initialWord] LTPtr)
-  return (refOp, RefStorage (operandType initOp))
+  layoutId <- referenceLayoutId ownership cycleCapability
+  refOp <- emitFresh "href_" LTPtr (LAllocInline layoutId 1)
+  _ <- emitFresh "_href_init_" LTVoid (LStore initialWord refOp 0)
+  return (refOp, RefStorage (operandType initOp) ownership cycleCapability)
+
+lowerBoundRef :: Name -> Bool -> CLMExpr -> LowerM (LOperand, MutableStorage)
+lowerBoundRef binder preferStack initializer = do
+  initOp <- lowerExpr initializer
+  ownership <- expressionElementOwnership initializer initOp
+  if preferStack && operandType initOp /= LTPtr
+    then lowerStackRefValue initOp
+    else do
+      when preferStack $ modifyS $ \state -> state
+        { lsHeapRefs = HSet.insert binder (lsHeapRefs state) }
+      cycleCapability <- expressionCycleCapability initializer initOp
+      lowerHeapRefValue ownership cycleCapability initOp
+
+lowerRefRead :: CLMExpr -> LOperand -> MutableStorage -> LowerM LOperand
+lowerRefRead refExpression refOperand storage = do
+  let elementType = mutableStorageType storage
+  stackAllocated <- isStackRefExpression refExpression
+  if stackAllocated
+    then emitFresh "refval_" elementType
+      (LLoadRaw refOperand elementType)
+    else case mutableStorageOwnership storage of
+      ImmediateElement -> do
+        raw <- emitFresh "refword_" LTInt64
+          (LLoad refOperand 0 LTInt64)
+        unpackStorageWord raw elementType
+      _ -> do
+        raw <- emitFresh "refowned_word_" LTInt64
+          (LLoadOwned refOperand 0)
+        unpackStorageWord raw elementType
+
+lowerRefWrite :: CLMExpr -> LOperand -> MutableStorage -> LOperand
+              -> LowerM LOperand
+lowerRefWrite refExpression refOperand storage value = do
+  stackAllocated <- isStackRefExpression refExpression
+  if stackAllocated
+    then emitFresh "_wref_" LTVoid
+      (LStoreRaw value refOperand (operandType value))
+    else do
+      storedValue <- packStorageWord value
+      emitFresh "_wref_" LTVoid $ if
+          mutableStorageOwnership storage /= ImmediateElement
+        then LReplaceField storedValue refOperand 0
+        else LStore storedValue refOperand 0
 
 lowerMutableArray :: CLMExpr -> CLMExpr
                   -> LowerM (LOperand, MutableStorage)
@@ -1093,17 +1243,28 @@ lowerMutableArray sizeExpression initializer = do
   when (elementType == LTVoid) $
     throwL "cannot allocate mutable storage for a void element"
   initialWord <- packStorageWord initOp
+  ownership <- expressionElementOwnership initializer initOp
+  cycleCapability <- expressionCycleCapability initializer initOp
+  layoutId <- mutableArrayLayoutId ownership cycleCapability
   arrayOp <- emitFresh "marr_" LTPtr (LCall "tlm_mutarray_alloc"
-    [ sizeOp
+    [ LLitInt (fromIntegral layoutId) LTInt32
+    , sizeOp
     , initialWord
     , LLitInt (fromIntegral (typeSize elementType)) LTInt64
     ] LTPtr)
-  return (arrayOp, ArrayStorage elementType)
+  return (arrayOp, ArrayStorage elementType ownership cycleCapability)
 
 bindMutableStorage :: Name -> Maybe MutableStorage -> LowerM ()
 bindMutableStorage _ Nothing = return ()
 bindMutableStorage name (Just storage) = modifyS $ \state -> state
   { lsMutableEnv = Map.insert name storage (lsMutableEnv state) }
+
+isStackRefExpression :: CLMExpr -> LowerM Bool
+isStackRefExpression expression = case simpleVariable expression of
+  Nothing -> return False
+  Just name -> getsS $ \state ->
+    HSet.member name (lsAllocaRefs state)
+      && not (HSet.member name (lsHeapRefs state))
 
 mutableStorageForExpression :: CLMExpr -> LowerM (Maybe MutableStorage)
 mutableStorageForExpression expression = case expression of
@@ -1121,26 +1282,32 @@ mutableStorageForExpression expression = case expression of
       Nothing -> mutableStorageForExpression value
   CLMARRAY (firstValue:_) -> do
     elementType <- expressionValueStorage firstValue
-    return (ArrayStorage <$> elementType)
+    case elementType of
+      Nothing -> return Nothing
+      Just valueType -> do
+        ownership <- expressionElementOwnership firstValue
+          (LVar "_element_probe" valueType)
+        cycleCapability <- expressionCycleCapability firstValue
+          (LVar "_element_probe" valueType)
+        return (Just (ArrayStorage valueType ownership cycleCapability))
   _ -> return Nothing
 
 contiguousStorageForType :: CLMExpr -> LowerM (Maybe MutableStorage)
 contiguousStorageForType valueType = do
   externMap <- getsS lsExternMap
-  typeStorage <- getsS lsTypeStorage
   let containerNames =
         [ containerName
         | info <- Map.elems externMap
         , EKContiguous _ containerName <- [eiKind info]
         ]
       elementTypes =
-        [ clmBinderTypeToLType typeStorage elementType
+        [ elementType
         | containerName <- containerNames
         , Just elementType <- [containerElementType containerName valueType]
         ]
-  return $ case elementTypes of
-    elementType:_ -> Just (ArrayStorage elementType)
-    [] -> Nothing
+  case elementTypes of
+    elementType:_ -> Just <$> storageForCLMType ArrayStorage elementType
+    [] -> return Nothing
 
 expressionValueStorage :: CLMExpr -> LowerM (Maybe LType)
 expressionValueStorage expression = case expression of
@@ -1166,21 +1333,188 @@ expressionValueStorage expression = case expression of
   CLMVECTOR _ -> return (Just LTPtr)
   _ -> return Nothing
 
-mutableElementType
-  :: (LType -> MutableStorage)
+mutableElementStorage
+  :: (LType -> ElementOwnership -> ElementCycleCapability -> MutableStorage)
   -> CLMExpr
   -> LType
-  -> LowerM LType
-mutableElementType expectedFamily expression fallback = do
+  -> LowerM MutableStorage
+mutableElementStorage expectedFamily expression fallback = do
   storage <- mutableStorageForExpression expression
-  case (expectedFamily fallback, storage) of
-    (RefStorage _, Just (RefStorage elementType)) -> return elementType
-    (ArrayStorage _, Just (ArrayStorage elementType)) -> return elementType
-    (RefStorage _, Just (ArrayStorage _)) ->
+  let fallbackStorage = expectedFamily fallback (fallbackElementOwnership fallback)
+        (fallbackCycleCapability fallback)
+  case (fallbackStorage, storage) of
+    (RefStorage _ _ _, Just found@RefStorage{}) -> return found
+    (ArrayStorage _ _ _, Just found@ArrayStorage{}) -> return found
+    (RefStorage _ _ _, Just ArrayStorage{}) ->
       throwL "mutable-array storage used as a mutable reference"
-    (ArrayStorage _, Just (RefStorage _)) ->
+    (ArrayStorage _ _ _, Just RefStorage{}) ->
       throwL "mutable-reference storage used as a mutable array"
-    (_, Nothing) -> return fallback
+    (_, Nothing) -> return fallbackStorage
+
+mutableStorageType :: MutableStorage -> LType
+mutableStorageType (RefStorage elementType _ _) = elementType
+mutableStorageType (ArrayStorage elementType _ _) = elementType
+
+mutableStorageOwnership :: MutableStorage -> ElementOwnership
+mutableStorageOwnership (RefStorage _ ownership _) = ownership
+mutableStorageOwnership (ArrayStorage _ ownership _) = ownership
+
+mutableStorageCycleCapability :: MutableStorage -> ElementCycleCapability
+mutableStorageCycleCapability (RefStorage _ _ capability) = capability
+mutableStorageCycleCapability (ArrayStorage _ _ capability) = capability
+
+fallbackElementOwnership :: LType -> ElementOwnership
+fallbackElementOwnership LTPtr = CheckedElement
+fallbackElementOwnership _ = ImmediateElement
+
+fallbackCycleCapability :: LType -> ElementCycleCapability
+fallbackCycleCapability LTPtr = CycleCapableElement
+fallbackCycleCapability _ = AcyclicElement
+
+combineElementOwnership :: ElementOwnership -> ElementOwnership
+                        -> ElementOwnership
+combineElementOwnership CheckedElement _ = CheckedElement
+combineElementOwnership _ CheckedElement = CheckedElement
+combineElementOwnership StrongElement _ = StrongElement
+combineElementOwnership _ StrongElement = StrongElement
+combineElementOwnership _ _ = ImmediateElement
+
+combineCycleCapability
+  :: ElementCycleCapability
+  -> ElementCycleCapability
+  -> ElementCycleCapability
+combineCycleCapability CycleCapableElement _ = CycleCapableElement
+combineCycleCapability _ CycleCapableElement = CycleCapableElement
+combineCycleCapability _ _ = AcyclicElement
+
+storageForCLMType
+  :: (LType -> ElementOwnership -> ElementCycleCapability -> MutableStorage)
+  -> CLMExpr
+  -> LowerM MutableStorage
+storageForCLMType family valueType = do
+  typeStorage <- getsS lsTypeStorage
+  typeOwnership <- getsS lsTypeOwnership
+  let elementType = clmBinderTypeToLType typeStorage valueType
+      ownership
+        | elementType /= LTPtr = ImmediateElement
+        | otherwise = clmTypeElementOwnership typeOwnership valueType
+  acyclicNames <- getsS lsAcyclicTypes
+  let capability
+        | elementType /= LTPtr = AcyclicElement
+        | acyclicCLMType acyclicNames valueType = AcyclicElement
+        | otherwise = CycleCapableElement
+  return (family elementType ownership capability)
+  where
+    acyclicCLMType names expression = case expression of
+      CLMID typeName -> HSet.member typeName names
+      CLMTYPED _ nestedType -> acyclicCLMType names nestedType
+      CLMAPP (CLMID typeName) arguments -> HSet.member typeName names
+        && all (acyclicCLMType names) arguments
+      _ -> False
+
+clmTypeElementOwnership :: TypeOwnershipMap -> CLMExpr -> ElementOwnership
+clmTypeElementOwnership ownerships valueType = case valueType of
+  CLMID typeName -> Map.lookupDefault unknown typeName ownerships
+    where
+      unknown = case typeName of
+        first:_ | isLower first || take 2 typeName == "#$" -> CheckedElement
+        _ -> StrongElement
+  CLMTYPED _ nestedType -> clmTypeElementOwnership ownerships nestedType
+  CLMAPP (CLMID typeName) _ -> Map.lookupDefault unknown typeName ownerships
+    where
+      unknown = case typeName of
+        first:_ | isLower first || take 2 typeName == "#$" -> CheckedElement
+        _ -> StrongElement
+  _ -> CheckedElement
+
+expressionElementOwnership :: CLMExpr -> LOperand -> LowerM ElementOwnership
+expressionElementOwnership expression operand
+  | operandType operand /= LTPtr = return ImmediateElement
+expressionElementOwnership expression _ = case expression of
+  CLMTYPED _ valueType -> mutableStorageOwnership <$>
+    storageForCLMType ArrayStorage valueType
+  CLMLIT (LString _) -> do
+    ownerships <- getsS lsTypeOwnership
+    return (Map.lookupDefault CheckedElement "String" ownerships)
+  CLMCON{} -> return StrongElement
+  CLMTUPLE{} -> return StrongElement
+  CLMLAM{} -> return StrongElement
+  CLMARRAY{} -> return StrongElement
+  CLMVECTOR{} -> return StrongElement
+  _ -> return CheckedElement
+
+expressionCycleCapability
+  :: CLMExpr -> LOperand -> LowerM ElementCycleCapability
+expressionCycleCapability _ operand
+  | operandType operand /= LTPtr = return AcyclicElement
+expressionCycleCapability expression _ = do
+  acyclicNames <- getsS lsAcyclicTypes
+  return $ if provenAcyclic acyclicNames expression
+    then AcyclicElement else CycleCapableElement
+  where
+    provenAcyclic names value = case value of
+      CLMTYPED _ valueType -> acyclicType names valueType
+      CLMLIT (LString _) -> True
+      CLMCON (ConsTag constructorName _) _ -> HSet.member constructorName names
+      CLMTUPLE fields -> all (provenAcyclic names . snd) fields
+      CLMARRAY values -> all (provenAcyclic names) values
+      CLMVECTOR values -> all (provenAcyclic names) values
+      _ -> False
+
+    acyclicType names valueType = case valueType of
+      CLMID typeName -> HSet.member typeName names
+      CLMTYPED _ nestedType -> acyclicType names nestedType
+      CLMAPP (CLMID typeName) arguments -> HSet.member typeName names
+        && all (acyclicType names) arguments
+      _ -> False
+
+expressionArrayStorage :: CLMExpr -> LOperand -> LowerM MutableStorage
+expressionArrayStorage expression operand = do
+  ownership <- expressionElementOwnership expression operand
+  capability <- expressionCycleCapability expression operand
+  return (ArrayStorage (operandType operand) ownership capability)
+
+lowerArrayRead :: Name -> LOperand -> LOperand -> MutableStorage
+               -> LowerM LOperand
+lowerArrayRead prefix array index storage = case mutableStorageOwnership storage of
+  StrongElement -> emitFresh prefix LTPtr
+    (LCall "tlm_array_get_owned_known" [array, index] LTPtr)
+  CheckedElement -> emitFresh prefix LTPtr
+    (LCall "tlm_array_get_owned" [array, index] LTPtr)
+  ImmediateElement -> emitFresh prefix elementType
+    (LGepLoad array index elementType)
+  where
+    elementType = mutableStorageType storage
+
+lowerArrayWrite :: Name -> LOperand -> LOperand -> MutableStorage -> LOperand
+                -> LowerM LOperand
+lowerArrayWrite prefix array index storage value =
+  case mutableStorageOwnership storage of
+    StrongElement -> owned $ case mutableStorageCycleCapability storage of
+      AcyclicElement -> "tlm_array_replace_acyclic_known"
+      CycleCapableElement -> "tlm_array_replace_known"
+    CheckedElement -> owned "tlm_array_replace"
+    ImmediateElement -> emitFresh prefix LTVoid
+      (LGepStore value array index (mutableStorageType storage))
+  where
+    owned functionName = do
+      storedValue <- packStorageWord value
+      emitFresh prefix LTVoid
+        (LCall functionName [array, index, storedValue] LTVoid)
+
+lowerArrayInitialize :: Name -> LOperand -> LOperand -> MutableStorage
+                     -> LOperand -> LowerM LOperand
+lowerArrayInitialize prefix array index storage value =
+  case mutableStorageOwnership storage of
+    StrongElement -> owned "tlm_array_initialize_known"
+    CheckedElement -> owned "tlm_array_replace"
+    ImmediateElement -> emitFresh prefix LTVoid
+      (LGepStore value array index (mutableStorageType storage))
+  where
+    owned functionName = do
+      storedValue <- packStorageWord value
+      emitFresh prefix LTVoid
+        (LCall functionName [array, index, storedValue] LTVoid)
 
 -- | Pack one provider-selected scalar storage value into the runtime's
 -- transport word without changing its bits. The element width is carried
@@ -1233,6 +1567,13 @@ unpackClosureWord word targetType = case targetType of
   LTWord8 -> emitFresh "closure_u8_" LTWord8 (LTrunc word LTWord8)
   LTVoid -> return LLitNull
 
+unpackStorageWord :: LOperand -> LType -> LowerM LOperand
+unpackStorageWord word targetType = case targetType of
+  LTFloat32 -> do
+    bits <- emitFresh "storage_f32_bits_" LTInt32 (LTrunc word LTInt32)
+    emitFresh "storage_f32_value_" LTFloat32 (LBitcast bits LTFloat32)
+  _ -> unpackClosureWord word targetType
+
 -- ============================================================================
 -- Pattern check lowering
 -- ============================================================================
@@ -1265,23 +1606,23 @@ lowerOneCheck (CLMCheckTag (ConsTag consName tagVal) scrutExpr) = do
         else do
           -- Non-null tag: need null guard if ANY nullary tag exists in the set
           -- to prevent LGetTag on null values that could reach here
-          tagOp <- if HSet.null nullSet
-            then emitFresh "tag_" LTInt16 (LGetTag scrutPtr)
+          if HSet.null nullSet
+            then emitFresh "tag_eq_" LTBool (LTagEquals tagVal scrutPtr)
             else do
-              -- Emit safe tag extraction: if null → impossible tag (-1), else getTag
-              -- This is safe because this branch is only reached for non-null-tag checks,
-              -- but the scrutinee *could* be null (will fail the eq check harmlessly).
+              -- A semantic tag predicate needs a non-null object header. Keep
+              -- the guard explicit so the provider can lower the safe branch
+              -- to one or more direct physical-layout comparisons.
               isNotNull <- emitFresh "nn_" LTBool (LIsNotNull scrutPtr)
               safeLabel <- freshBlock "safe_tag_"
               nullTagLabel <- freshBlock "null_tag_"
               mergeLabel <- freshBlock "tag_merge_"
               sealBlock (LCondBr isNotNull safeLabel nullTagLabel) safeLabel
-              realTag <- emitFresh "tag_" LTInt16 (LGetTag scrutPtr)
+              matches <- emitFresh "tag_eq_" LTBool
+                (LTagEquals tagVal scrutPtr)
               sealBlock (LBr mergeLabel) nullTagLabel
               sealBlock (LBr mergeLabel) mergeLabel
-              emitFresh "tag_phi_" LTInt16
-                (LPhi [(realTag, safeLabel), (LLitInt (-1) LTInt16, nullTagLabel)] LTInt16)
-          emitFresh "eq_" LTBool (LICmpEq tagOp (LLitInt (fromIntegral tagVal) LTInt16))
+              emitFresh "tag_phi_" LTBool
+                (LPhi [(matches, safeLabel), (LLitBool False, nullTagLabel)] LTBool)
 
 lowerOneCheck (CLMCheckLit lit scrutExpr) = do
   scrut <- lowerExpr scrutExpr
@@ -1331,7 +1672,46 @@ lowerFunctionWithStorage
               -> HashMap Name (Int, Int)
               -> IO (Either LowerError ([LFunction], [LGlobal]))
 lowerFunctionWithStorage typeStorage nonEscapingParams mutableFunctions name clmLam funcMap extMap
-    nullaryTags classMeta = do
+    nullaryTags classMeta = lowerFunctionWithLayouts typeStorage nonEscapingParams
+      mutableFunctions emptyObjectLayoutIds name clmLam funcMap extMap
+      nullaryTags classMeta
+
+lowerFunctionWithLayouts
+              :: TypeStorageMap
+              -> NonEscapingParams
+              -> MutableFunctionStorage
+              -> ObjectLayoutIds
+              -> Name
+              -> CLMLam
+              -> HashMap Name (Name, [LType], LType)
+              -> ExternMap
+              -> HSet.HashSet Name
+              -> HashMap Name (Int, Int)
+              -> IO (Either LowerError ([LFunction], [LGlobal]))
+lowerFunctionWithLayouts typeStorage nonEscapingParams mutableFunctions objectLayouts
+    = lowerFunctionWithOwnershipLayouts typeStorage
+        (Map.map defaultElementOwnership typeStorage)
+        HSet.empty
+        nonEscapingParams mutableFunctions objectLayouts
+
+lowerFunctionWithOwnershipLayouts
+              :: TypeStorageMap
+              -> TypeOwnershipMap
+              -> AcyclicTypeNames
+              -> NonEscapingParams
+              -> MutableFunctionStorage
+              -> ObjectLayoutIds
+              -> Name
+              -> CLMLam
+              -> HashMap Name (Name, [LType], LType)
+              -> ExternMap
+              -> HSet.HashSet Name
+              -> HashMap Name (Int, Int)
+              -> IO (Either LowerError ([LFunction], [LGlobal]))
+lowerFunctionWithOwnershipLayouts typeStorage typeOwnership acyclicTypes
+    nonEscapingParams
+    mutableFunctions objectLayouts
+    name clmLam funcMap extMap nullaryTags classMeta = do
   case Map.lookup name funcMap of
     Nothing -> return $ Left $ LowerError
       ("missing checked runtime signature for function '" ++ name ++ "'")
@@ -1371,12 +1751,16 @@ lowerFunctionWithStorage typeStorage nonEscapingParams mutableFunctions name clm
             , lsGlobalPrefix = sanitizeName name ++ "_"
             , lsNullaryAsNull = nullaryTags
             , lsAllocaRefs = allocaRefs
+            , lsHeapRefs = HSet.empty
             , lsBodyUseCounts = bodyUseCounts
             , lsFuncParams = funcParamNames
             , lsClassMeta = classMeta
             , lsMutableEnv = initMutableEnv
             , lsMutableFunctions = mutableFunctions
             , lsTypeStorage = typeStorage
+            , lsTypeOwnership = typeOwnership
+            , lsAcyclicTypes = acyclicTypes
+            , lsObjectLayouts = objectLayouts
             }
       result <- runLowerM initState $ case clmLam of
         CLMLam _vars body -> do
@@ -1768,12 +2152,16 @@ emptyLowerState = LowerState
   , lsSingletonMap = Map.empty
   , lsNullaryAsNull = HSet.empty
   , lsAllocaRefs = HSet.empty
+  , lsHeapRefs = HSet.empty
   , lsBodyUseCounts = Map.empty
   , lsFuncParams = HSet.empty
   , lsClassMeta = Map.empty
   , lsMutableEnv = Map.empty
   , lsMutableFunctions = Map.empty
   , lsTypeStorage = Map.empty
+  , lsTypeOwnership = Map.empty
+  , lsAcyclicTypes = HSet.empty
+  , lsObjectLayouts = emptyObjectLayoutIds
   }
 
 clmLamParams :: CLMLam -> [CLMVar]
@@ -1955,7 +2343,8 @@ wrapExternAsClosure externName externInfo = do
 
 allocateFunctionClosure :: Name -> LowerM LOperand
 allocateFunctionClosure wrapperName = do
-  clsObj <- emitFresh "fncls_" LTPtr (LAllocInline closureTag 1)
+  layoutId <- closureLayoutId 1
+  clsObj <- emitFresh "fncls_" LTPtr (LAllocInline layoutId 1)
   fpAsI64 <- emitFresh "fnfp_" LTInt64
     (LPtrToInt (LFuncRef wrapperName) LTInt64)
   void $ emitFresh "_sfnfp_" LTVoid (LStore fpAsI64 clsObj 0)
@@ -2033,7 +2422,8 @@ dispatchClosure closureOp argOps = do
   -- Coerce closure to ptr first (may be i64 if loaded from a field)
   closurePtr <- coerceArg closureOp LTPtr
   -- Load function pointer from field 0
-  fpRaw <- emitFresh "fp_raw_" LTInt64 (LLoad closurePtr 0 LTInt64)
+  fpRaw <- emitFresh "fp_raw_" LTInt64
+    (LLoadUnmanaged closurePtr 0 LTInt64)
   -- Convert i64 → ptr (function pointer)
   fpPtr <- emitFresh "fp_" LTPtr (LIntToPtr fpRaw)
   -- Coerce all args to i64 for uniform calling convention
@@ -2255,12 +2645,12 @@ parameterIsNonEscaping summaries parameter lambda = case lambda of
 expressionKeepsLocal :: NonEscapingParams -> Name -> CLMExpr -> Bool
 expressionKeepsLocal summaries parameter expression = case expression of
   CLMID name -> name /= parameter
-  CLMAPP (CLMLAM (CLMLam _ body)) arguments ->
+  CLMAPP (CLMLAM local@(CLMLam variables body)) arguments ->
     expressionKeepsLocal summaries parameter body
-      && all (expressionKeepsLocal summaries parameter) arguments
-  CLMAPP (CLMLAM (CLMLamCases _ cases)) arguments ->
+      && localArgumentsKeepLocal local variables arguments
+  CLMAPP (CLMLAM local@(CLMLamCases variables cases)) arguments ->
     all (expressionKeepsLocal summaries parameter) cases
-      && all (expressionKeepsLocal summaries parameter) arguments
+      && localArgumentsKeepLocal local variables arguments
   CLMAPP (CLMID functionName) arguments ->
     all (argumentKeepsLocal functionName) (zip [0..] arguments)
   CLMAPP callee arguments ->
@@ -2312,14 +2702,23 @@ expressionKeepsLocal summaries parameter expression = case expression of
   where
     argumentKeepsLocal functionName (index, argument)
       | not (containsName parameter argument) = True
-      | otherwise = simpleVariable argument == Just parameter
-          && (localNonEscapingPosition functionName index
-              || HSet.member index
-                   (Map.lookupDefault HSet.empty functionName summaries))
+      | simpleVariable argument == Just parameter =
+          localNonEscapingPosition functionName index
+            || HSet.member index
+                 (Map.lookupDefault HSet.empty functionName summaries)
+      | otherwise = expressionKeepsLocal summaries parameter argument
 
     fieldBaseKeepsLocal value
       | containsName parameter value = simpleVariable value == Just parameter
       | otherwise = True
+
+    localArgumentsKeepLocal local variables arguments = and
+      [ if not (containsName parameter argument)
+          then expressionKeepsLocal summaries parameter argument
+          else simpleVariable argument == Just parameter
+            && parameterIsNonEscaping summaries binder local
+      | ((binder, _), argument) <- zip variables arguments
+      ]
 
 patternCheckKeepsLocal :: Name -> CLMPatternCheck -> Bool
 patternCheckKeepsLocal parameter check = case check of
@@ -2396,10 +2795,11 @@ lambdaContainsName sought lambda =
         CLMLamCases vars cases -> (map fst vars, cases)
   in sought `notElem` parameters && any (containsName sought) bodies
 
--- | Analyze a CLM expression to find Ref variables that don't escape.
--- A ref is "non-escaping" if it's created by __newref and only used in
--- __readref, __writeref, and __modifyref calls — never passed to other
--- functions, stored in constructors, or returned.
+-- | Analyze a CLM expression to find function-local Ref variables.
+-- A raw alloca has a different ABI from a managed Ref object, so merely
+-- proving that a helper borrows its parameter is not enough to pass the raw
+-- address through that helper. Interprocedural stack promotion requires a
+-- representation-specialized worker on both sides of the call.
 analyzeNonEscapingRefs :: NonEscapingParams -> CLMExpr -> HSet.HashSet Name
 analyzeNonEscapingRefs summaries expr =
   let refBinds = collectRefBinds expr           -- names bound to __newref results
@@ -2447,6 +2847,18 @@ isModifyRefName :: Name -> Bool
 isModifyRefName "__modifyref" = True
 isModifyRefName "modifyRef"   = True
 isModifyRefName _             = False
+
+-- Checked RuntimeCore retains type wrappers around higher-order arguments.
+-- They do not make a syntactic lambda escape, so the existing non-escaping
+-- modifyRef specialization must inspect the wrapped value.
+stripCheckedCLM :: CLMExpr -> CLMExpr
+stripCheckedCLM (CLMTYPED value _) = stripCheckedCLM value
+stripCheckedCLM value = value
+
+inlineUnaryLambda :: CLMExpr -> Maybe (Name, CLMExpr)
+inlineUnaryLambda expression = case stripCheckedCLM expression of
+  CLMLAM (CLMLam [(name, _)] body) -> Just (name, body)
+  _ -> Nothing
 
 -- | Collect names bound to newRef/_ _newref results.
 collectRefBinds :: CLMExpr -> HSet.HashSet Name
@@ -2506,14 +2918,7 @@ collectRefUses summaries (CLMAPP (CLMID fn_) args)
   | isSafeRefOp fn_ =
     -- ref arg is not a simple CLMID, so it might be computed — mark all refs in args
     concatMap collectRefUsesUnsafe args
-  | otherwise = concat
-      [ case simpleVariable argument of
-          Just name | HSet.member index safePositions -> [(name, True)]
-          _ -> collectRefUsesUnsafe argument
-      | (index, argument) <- zip [0..] args
-      ]
-  where
-    safePositions = Map.lookupDefault HSet.empty fn_ summaries
+  | otherwise = concatMap collectRefUsesUnsafe args
 collectRefUses _ (CLMAPP f args) =
   concatMap collectRefUsesUnsafe (f : args)
 collectRefUses summaries (CLMBIND _ e) = collectRefUses summaries e
@@ -2577,6 +2982,7 @@ computeFuncAttrs blocks =
     isAllocInstr (LCall "tlm_alloc_slow" _ _) = True
     isAllocInstr _ = False
     isStoreInstr (LStore _ _ _) = True
+    isStoreInstr (LReplaceField _ _ _) = True
     isStoreInstr (LStoreRaw _ _ _) = True
     isStoreInstr (LGepStore _ _ _ _) = True
     isStoreInstr _ = False
@@ -2663,6 +3069,45 @@ freeVarsHandler handler = HSet.unions
 closureTag :: Int
 closureTag = 65535
 
+constructorLayoutId :: Name -> Int -> Int -> LowerM Int
+constructorLayoutId name semanticTag fields = getsS $ \state ->
+  Map.lookupDefault semanticTag (name, fields)
+    (constructorLayoutIds (lsObjectLayouts state))
+
+tupleLayoutId :: Int -> LowerM Int
+tupleLayoutId fields = getsS $ \state ->
+  Map.lookupDefault 65534 fields (tupleLayoutIds (lsObjectLayouts state))
+
+classLayoutId :: Name -> Int -> Int -> LowerM Int
+classLayoutId name semanticTag fields = getsS $ \state ->
+  Map.lookupDefault semanticTag (name, fields)
+    (classLayoutIds (lsObjectLayouts state))
+
+closureLayoutId :: Int -> LowerM Int
+closureLayoutId fields = getsS $ \state ->
+  Map.lookupDefault closureTag fields (closureLayoutIds (lsObjectLayouts state))
+
+referenceLayoutId :: ElementOwnership -> ElementCycleCapability -> LowerM Int
+referenceLayoutId ownership cycleCapability = getsS $ \state ->
+  Map.lookupDefault 0 (ownership, effectiveCycleCapability ownership cycleCapability)
+    (referenceLayoutIds (lsObjectLayouts state))
+
+mutableArrayLayoutId
+  :: ElementOwnership -> ElementCycleCapability -> LowerM Int
+mutableArrayLayoutId ownership cycleCapability = getsS $ \state ->
+  Map.lookupDefault 0 (ownership, effectiveCycleCapability ownership cycleCapability)
+    (mutableArrayLayoutIds (lsObjectLayouts state))
+
+effectiveCycleCapability
+  :: ElementOwnership -> ElementCycleCapability -> ElementCycleCapability
+effectiveCycleCapability ImmediateElement _ = AcyclicElement
+effectiveCycleCapability CheckedElement _ = CycleCapableElement
+effectiveCycleCapability StrongElement capability = capability
+
+immutableArrayLayoutId :: ElementOwnership -> LowerM Int
+immutableArrayLayoutId ownership = getsS $ \state ->
+  Map.lookupDefault 0 ownership (immutableArrayLayoutIds (lsObjectLayouts state))
+
 -- | Lift a lambda to a top-level function and return a closure object.
 -- ALL lambda values use the closure convention:
 --   - Lifted function has _cls:ptr as first param (self-passing)
@@ -2733,6 +3178,7 @@ liftLambda vars body = do
         , lsClassMeta = lsClassMeta savedState
         , lsMutableFunctions = lsMutableFunctions savedState
         , lsTypeStorage = lsTypeStorage savedState
+        , lsObjectLayouts = lsObjectLayouts savedState
         }
 
   result <- liftIO $ runLowerM subState $ do
@@ -2782,7 +3228,8 @@ liftLambda vars body = do
       when (nFields > 255) $ throwL $
         "closure retains " ++ show (length captureOps)
           ++ " captures; native object layout supports at most 254 captures"
-      clsObj <- emitFresh "cls_" LTPtr (LAllocInline closureTag nFields)
+      layoutId <- closureLayoutId nFields
+      clsObj <- emitFresh "cls_" LTPtr (LAllocInline layoutId nFields)
 
       -- Store function pointer in field 0 (ptrtoint @liftedName to i64)
       fpAsI64 <- emitFresh "fp_" LTInt64 (LPtrToInt (LFuncRef liftedName) LTInt64)

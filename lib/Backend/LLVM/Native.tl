@@ -37,12 +37,24 @@ private type LLVMStorage =
     + LLVMF32
     + LLVMF64;
 
+/// Provider-only physical lifetime vocabulary. It is deliberately separate
+/// from storage: two values with LLVMPtr transport can have different owners.
+private type LLVMLifetime =
+      LLVMImmediateLifetime
+    + LLVMImmortalLifetime
+    + LLVMCountedLifetime
+    + LLVMDynamicLifetime
+    + LLVMRegionLifetime
+    + LLVMHostManagedLifetime
+    + LLVMForeignLifetime;
+
 /// Declarative association between a canonical Tulam type and its native ABI
 /// storage. The return member is separate because Unit is a value internally
 /// but maps to void at foreign/native return boundaries.
 private algebra LLVMRepresentation(a:Type) = {
     value llvmValueStorage : LLVMStorage;
-    value llvmReturnStorage : LLVMStorage
+    value llvmReturnStorage : LLVMStorage;
+    value llvmLifetime : LLVMLifetime
 };
 
 // Canonical requirements. The target block below is the implementation and
@@ -69,75 +81,93 @@ private instance LLVMRepresentation(Ordering) = intrinsic;
 target native {
     instance LLVMRepresentation(Int) = {
         value llvmValueStorage = LLVMI64;
-        value llvmReturnStorage = LLVMI64
+        value llvmReturnStorage = LLVMI64;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Int8) = {
         value llvmValueStorage = LLVMI8;
-        value llvmReturnStorage = LLVMI8
+        value llvmReturnStorage = LLVMI8;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Int16) = {
         value llvmValueStorage = LLVMI16;
-        value llvmReturnStorage = LLVMI16
+        value llvmReturnStorage = LLVMI16;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Int32) = {
         value llvmValueStorage = LLVMI32;
-        value llvmReturnStorage = LLVMI32
+        value llvmReturnStorage = LLVMI32;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Int64) = {
         value llvmValueStorage = LLVMI64;
-        value llvmReturnStorage = LLVMI64
+        value llvmReturnStorage = LLVMI64;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(UInt) = {
         value llvmValueStorage = LLVMU64;
-        value llvmReturnStorage = LLVMU64
+        value llvmReturnStorage = LLVMU64;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(UInt8) = {
         value llvmValueStorage = LLVMU8;
-        value llvmReturnStorage = LLVMU8
+        value llvmReturnStorage = LLVMU8;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(UInt16) = {
         value llvmValueStorage = LLVMU16;
-        value llvmReturnStorage = LLVMU16
+        value llvmReturnStorage = LLVMU16;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(UInt32) = {
         value llvmValueStorage = LLVMU32;
-        value llvmReturnStorage = LLVMU32
+        value llvmReturnStorage = LLVMU32;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(UInt64) = {
         value llvmValueStorage = LLVMU64;
-        value llvmReturnStorage = LLVMU64
+        value llvmReturnStorage = LLVMU64;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Byte) = {
         value llvmValueStorage = LLVMU8;
-        value llvmReturnStorage = LLVMU8
+        value llvmReturnStorage = LLVMU8;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Float32) = {
         value llvmValueStorage = LLVMF32;
-        value llvmReturnStorage = LLVMF32
+        value llvmReturnStorage = LLVMF32;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Float64) = {
         value llvmValueStorage = LLVMF64;
-        value llvmReturnStorage = LLVMF64
+        value llvmReturnStorage = LLVMF64;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Char) = {
         value llvmValueStorage = LLVMChar;
-        value llvmReturnStorage = LLVMChar
+        value llvmReturnStorage = LLVMChar;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(String) = {
         value llvmValueStorage = LLVMPtr;
-        value llvmReturnStorage = LLVMPtr
+        value llvmReturnStorage = LLVMPtr;
+        value llvmLifetime = LLVMDynamicLifetime
     };
     instance LLVMRepresentation(Bool) = {
         value llvmValueStorage = LLVMBool;
-        value llvmReturnStorage = LLVMBool
+        value llvmReturnStorage = LLVMBool;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Unit) = {
         value llvmValueStorage = LLVMPtr;
-        value llvmReturnStorage = LLVMVoid
+        value llvmReturnStorage = LLVMVoid;
+        value llvmLifetime = LLVMImmediateLifetime
     };
     instance LLVMRepresentation(Ordering) = {
         value llvmValueStorage = LLVMPtr;
-        value llvmReturnStorage = LLVMPtr
+        value llvmReturnStorage = LLVMPtr;
+        value llvmLifetime = LLVMImmortalLifetime
     };
 };
 
@@ -475,11 +505,14 @@ target native {
     };
 
     instance Ord(String) = {
-        function compare(x, y) = __string_compare(x, y);
-        function (<)(x, y) = match __string_compare(x, y) | LessThan -> True | _ -> False;
-        function (>)(x, y) = match __string_compare(x, y) | GreaterThan -> True | _ -> False;
-        function (<=)(x, y) = match __string_compare(x, y) | GreaterThan -> False | _ -> True;
-        function (>=)(x, y) = match __string_compare(x, y) | LessThan -> False | _ -> True
+        function (<)(x, y) = __string_lt(x, y);
+        function (>)(x, y) = __string_gt(x, y);
+        function (<=)(x, y) = __string_le(x, y);
+        function (>=)(x, y) = __string_ge(x, y);
+        function compare(x, y) =
+            if __string_lt(x, y) then LessThan
+            else if __string_gt(x, y) then GreaterThan
+            else Equal
     };
 
     instance Show(String) = {
@@ -765,7 +798,10 @@ target native {
     extern function __string_length(s:String) : Int;
     extern function __string_eq(x:String, y:String) : Bool;
     extern function __string_neq(x:String, y:String) : Bool;
-    extern function __string_compare(x:String, y:String) : Ordering;
+    extern function __string_lt(x:String, y:String) : Bool;
+    extern function __string_le(x:String, y:String) : Bool;
+    extern function __string_gt(x:String, y:String) : Bool;
+    extern function __string_ge(x:String, y:String) : Bool;
     extern function __string_show(s:String) : String;
     extern function __string_hash(s:String) : Int;
 

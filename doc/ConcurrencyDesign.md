@@ -371,6 +371,12 @@ The semantic design supports phased runtime strategies:
 
 Scheduler mechanics do not change task/STM/channel source types.
 
+The scheduler consumes the provider-owned memory contract rather than defining
+another object model. Phase 7C establishes local/shared/persistent ownership,
+publication transitions, bounded release queues, cycle candidates, and foreign
+lifetimes; later concurrency work adds synchronization to those states. See
+[backends/MemoryManagementDesign.md](backends/MemoryManagementDesign.md).
+
 ## 14. Effects and Handler Propagation
 
 Dynamic handlers are captured by task creation according to each handler's

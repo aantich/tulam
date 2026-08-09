@@ -49,6 +49,7 @@ run_with_timeout() {
 
 echo -e "${BOLD}=== AWFY Benchmark Suite: Native LLVM Reference ===${NC}"
 echo "Floating-point contraction: off"
+echo "Memory profile: balanced (default)"
 echo ""
 
 # --- Header ---
@@ -62,7 +63,7 @@ for bench in $BENCHMARKS; do
     set +e
     NAT_COMPILE=$(run_with_timeout "$RUN_TIMEOUT" "$TULAM_BIN" build "$file" \
         --backend native --entry main --output "$NATIVE_BIN" --color never \
-        --fp-contract=off 2>&1)
+        --fp-contract=off --memory-profile=balanced 2>&1)
     nat_compile_status=$?
     set -e
     nat_run_status=1

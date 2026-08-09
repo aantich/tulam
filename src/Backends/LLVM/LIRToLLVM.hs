@@ -42,6 +42,8 @@ emitModuleWithOptions options m = unlines $
   , "; --- Arena globals for inline bump allocation ---"
   , "@tlm_arena_ptr = external global ptr"
   , "@tlm_arena_end = external global ptr"
+  , "@tlm_arena_live = external global i64"
+  , "@tlm_free_class_mask = external global i64"
   , ""
   , "; --- Runtime declarations ---"
   ] ++ map emitExtern (lmodExterns m)
@@ -100,15 +102,50 @@ emitFunction options attributeGroups f =
   [ "define " ++ emitType (lfuncRetType f) ++ " @" ++ lfuncName f
     ++ "(" ++ intercalate ", " params ++ ")"
     ++ attrRef ++ " {"
-  ] ++ concatMap (emitBlock options) (lfuncBlocks f)
+  ] ++ concatMap (emitBlock options) rewrittenBlocks
     ++ ["}"]
   where
+    rewrittenBlocks = rewriteExpandedPhiPredecessors (lfuncBlocks f)
     params = [ emitType ty ++ " %" ++ nm | (nm, ty) <- lfuncParams f ]
     attrRef = case lfuncAttrs f of
       [] -> ""
       attrs -> case lookup attrs attributeGroups of
         Just groupId -> " #" ++ show groupId
         Nothing -> error "emitFunction: missing LLVM attribute group"
+
+-- Inline allocation and RC instructions expand one LIR instruction into a
+-- small LLVM CFG whose merge block becomes the physical predecessor of the
+-- original LIR successor. Keep successor phis aligned with that emitted CFG.
+rewriteExpandedPhiPredecessors :: [LBlock] -> [LBlock]
+rewriteExpandedPhiPredecessors blocks = map rewriteBlock blocks
+  where
+    exits =
+      [ (lblockName block, emittedExitLabel block)
+      | block <- blocks
+      ]
+    rewriteBlock block = block
+      { lblockInstrs = map rewriteInstruction (lblockInstrs block) }
+    rewriteInstruction (name, LPhi incoming resultType) =
+      (name, LPhi
+        [ (operand, maybe predecessor id (lookup predecessor exits))
+        | (operand, predecessor) <- incoming
+        ] resultType)
+    rewriteInstruction named = named
+    emittedExitLabel block = foldl nextLabel (lblockName block)
+      (lblockInstrs block)
+    nextLabel current named = maybe current id (expandedMergeLabel named)
+
+expandedMergeLabel :: (Name, LInstr) -> Maybe Name
+expandedMergeLabel (name, LRetain _) = Just (name ++ "_merge")
+expandedMergeLabel (name, LRelease _) = Just (name ++ "_merge")
+expandedMergeLabel (name, LAllocInline _ fields)
+  | inlineAllocationSize fields <= 512 = Just (name ++ "_merge")
+expandedMergeLabel (name, LAllocTupleInline fields)
+  | inlineAllocationSize fields <= 512 = Just (name ++ "_merge")
+expandedMergeLabel _ = Nothing
+
+inlineAllocationSize :: Int -> Int
+inlineAllocationSize fields = ((8 + fields * 8) + 7) `div` 8 * 8
 
 -- | Emit a basic block.
 emitBlock :: EmitOptions -> LBlock -> [String]
@@ -138,6 +175,22 @@ emitNamedInstrs _ (name, LLoad obj idx _ty) =
   in [ "  %" ++ ptrName ++ " = getelementptr i8, " ++ emitTypedOperand obj ++ ", i64 " ++ show offset
      , "  %" ++ name ++ " = load i64, ptr %" ++ ptrName ++ ", align 8"
      ]
+emitNamedInstrs _ (name, LLoadOwned obj idx) =
+  [ "  %" ++ name ++ " = call i64 @tlm_get_owned_field("
+      ++ emitTypedOperand obj ++ ", i32 " ++ show idx ++ ")" ]
+emitNamedInstrs _ (name, LLoadUnmanaged obj idx _ty) =
+  let offset = 8 + idx * 8
+      ptrName = name ++ "_ptr"
+  in [ "  %" ++ ptrName ++ " = getelementptr i8, "
+        ++ emitTypedOperand obj ++ ", i64 " ++ show offset
+     , "  %" ++ name ++ " = load i64, ptr %" ++ ptrName ++ ", align 8"
+     ]
+emitNamedInstrs _ (_name, LReplaceField value object index) =
+  [ "  call void @tlm_replace_field(" ++ emitTypedOperand object
+      ++ ", i32 " ++ show index ++ ", i64 "
+      ++ emitOperandBare value ++ ")" ]
+emitNamedInstrs _ (name, LRetain object) = emitInlineRetain name object
+emitNamedInstrs _ (name, LRelease object) = emitInlineRelease name object
 -- Inline field store: GEP + store (fields at offset 8 + idx*8)
 emitNamedInstrs _ (name, LStore val obj idx) =
   let offset = 8 + idx * 8
@@ -145,14 +198,26 @@ emitNamedInstrs _ (name, LStore val obj idx) =
   in [ "  %" ++ ptrName ++ " = getelementptr i8, " ++ emitTypedOperand obj ++ ", i64 " ++ show offset
      , "  store i64 " ++ emitOperandBare (coerceToI64 val) ++ ", ptr %" ++ ptrName ++ ", align 8"
      ]
--- Inline tag extraction: load i16 from offset 0 of object header
+-- Constructor tags live in registered layout descriptors, not object headers.
 emitNamedInstrs _ (name, LGetTag obj) =
-  [ "  %" ++ name ++ " = load i16, " ++ emitTypedOperand obj ++ ", align 2" ]
+  [ "  %" ++ name ++ " = call i16 @tlm_get_tag(" ++ emitTypedOperand obj ++ ")" ]
+emitNamedInstrs _ (name, LLayoutEquals layoutIds object) =
+  emitLayoutEquals name layoutIds object
+emitNamedInstrs _ (name, LTagEquals semanticTag object) =
+  [ "  %" ++ name ++ "_tag = call i16 @tlm_get_tag("
+      ++ emitTypedOperand object ++ ")"
+  , "  %" ++ name ++ " = icmp eq i16 %" ++ name ++ "_tag, "
+      ++ show semanticTag
+  ]
 
 -- Inline bump-pointer allocation (Phase 1)
 -- Fast path: bump arena pointer. Slow path: call tlm_alloc_slow.
 emitNamedInstrs _ (name, LAllocInline tag nf) =
   emitInlineAlloc name tag nf
+emitNamedInstrs _ (name, LReuseOrAlloc candidate tag nf) =
+  [ "  %" ++ name ++ " = call ptr @tlm_reuse_or_alloc_known(ptr "
+      ++ emitOperandBare candidate ++ ", i32 " ++ show tag
+      ++ ", i32 " ++ show nf ++ ")" ]
 emitNamedInstrs _ (name, LAllocTupleInline nf) =
   emitInlineAlloc name llvmTupleTag nf
 
@@ -175,14 +240,13 @@ emitNamedInstrs _ (name, LLoadRaw ptr ty) =
   [ "  %" ++ name ++ " = load " ++ emitType ty ++ ", "
       ++ emitTypedOperand ptr ++ ", align " ++ show (storageAlignment ty) ]
 
--- Indexed mutable-array access. The length is an i64 header and the payload
--- begins at byte offset 8; element stride and alignment come from its selected
--- provider storage type.
+-- Indexed array access. Managed arrays carry the compact object header,
+-- length, and element width before their contiguous payload.
 emitNamedInstrs _ (name, LGepLoad ptr idx ty) =
   let dataName = name ++ "_data"
       gepName = name ++ "_gep"
   in [ "  %" ++ dataName ++ " = getelementptr i8, " ++ emitTypedOperand ptr
-         ++ ", i64 8"
+         ++ ", i64 24"
      , "  %" ++ gepName ++ " = getelementptr " ++ emitType ty ++ ", ptr %"
          ++ dataName ++ ", " ++ emitTypedOperand idx
      , "  %" ++ name ++ " = load " ++ emitType ty ++ ", ptr %" ++ gepName
@@ -192,7 +256,7 @@ emitNamedInstrs _ (name, LGepStore val ptr idx ty) =
   let dataName = name ++ "_data"
       gepName = name ++ "_gep"
   in [ "  %" ++ dataName ++ " = getelementptr i8, " ++ emitTypedOperand ptr
-         ++ ", i64 8"
+         ++ ", i64 24"
      , "  %" ++ gepName ++ " = getelementptr " ++ emitType ty ++ ", ptr %"
          ++ dataName ++ ", " ++ emitTypedOperand idx
      , "  store " ++ emitType ty ++ " " ++ emitOperandBare val ++ ", ptr %"
@@ -217,38 +281,139 @@ llvmTupleTag :: Int
 llvmTupleTag = 65534
 
 emitInlineAlloc :: Name -> Int -> Int -> [String]
-emitInlineAlloc name tag nf =
-  let sizeAligned = ((8 + nf * 8) + 7) `div` 8 * 8
+emitInlineAlloc name layoutId nf =
+  let sizeAligned = inlineAllocationSize nf
+      reuseBit = inlineReuseBit sizeAligned
       apName = name ++ "_ap"
       newApName = name ++ "_newap"
       fitsName = name ++ "_fits"
+      freeMaskName = name ++ "_free_mask"
+      freeBitName = name ++ "_free_bit"
+      noReuseName = name ++ "_no_reuse"
+      fastOKName = name ++ "_fast_ok"
       endName = name ++ "_end"
       fastLbl = name ++ "_fast"
       slowLbl = name ++ "_slow"
       mergeLbl = name ++ "_merge"
       slowName = name ++ "_slowobj"
-      tagPtrName = name ++ "_tagptr"
-      arityPtrName = name ++ "_arityptr"
+      layoutPtrName = name ++ "_layoutptr"
       rcPtrName = name ++ "_rcptr"
-  in [ "  %" ++ apName ++ " = load ptr, ptr @tlm_arena_ptr, align 8"
+      liveName = name ++ "_live"
+      nextLiveName = name ++ "_next_live"
+  in if sizeAligned > 512
+     then ["  %" ++ name ++ " = call ptr @tlm_alloc_slow_known(i32 "
+       ++ show layoutId ++ ", i32 " ++ show nf ++ ")"]
+     else [ "  %" ++ apName ++ " = load ptr, ptr @tlm_arena_ptr, align 8"
      , "  %" ++ endName ++ " = load ptr, ptr @tlm_arena_end, align 8"
      , "  %" ++ newApName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 " ++ show sizeAligned
      , "  %" ++ fitsName ++ " = icmp ule ptr %" ++ newApName ++ ", %" ++ endName
-     , "  br i1 %" ++ fitsName ++ ", label %" ++ fastLbl ++ ", label %" ++ slowLbl
+     , "  %" ++ freeMaskName ++ " = load i64, ptr @tlm_free_class_mask, align 8"
+     , "  %" ++ freeBitName ++ " = and i64 %" ++ freeMaskName ++ ", "
+         ++ show reuseBit
+     , "  %" ++ noReuseName ++ " = icmp eq i64 %" ++ freeBitName ++ ", 0"
+     , "  %" ++ fastOKName ++ " = and i1 %" ++ fitsName ++ ", %" ++ noReuseName
+     , "  br i1 %" ++ fastOKName ++ ", label %" ++ fastLbl ++ ", label %" ++ slowLbl
      , fastLbl ++ ":"
      , "  store ptr %" ++ newApName ++ ", ptr @tlm_arena_ptr, align 8"
-     , "  %" ++ tagPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 0"
-     , "  store i16 " ++ show tag ++ ", ptr %" ++ tagPtrName ++ ", align 2"
-     , "  %" ++ arityPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 2"
-     , "  store i8 " ++ show nf ++ ", ptr %" ++ arityPtrName ++ ", align 1"
+     , "  %" ++ layoutPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 0"
+     , "  store i32 " ++ show layoutId ++ ", ptr %" ++ layoutPtrName ++ ", align 4"
      , "  %" ++ rcPtrName ++ " = getelementptr i8, ptr %" ++ apName ++ ", i64 4"
      , "  store i32 1, ptr %" ++ rcPtrName ++ ", align 4"
+     , "  %" ++ liveName ++ " = load i64, ptr @tlm_arena_live, align 8"
+     , "  %" ++ nextLiveName ++ " = add i64 %" ++ liveName ++ ", 1"
+     , "  store i64 %" ++ nextLiveName ++ ", ptr @tlm_arena_live, align 8"
      , "  br label %" ++ mergeLbl
      , slowLbl ++ ":"
-     , "  %" ++ slowName ++ " = call ptr @tlm_alloc_slow(i32 " ++ show tag ++ ", i32 " ++ show nf ++ ")"
+     , "  %" ++ slowName ++ " = call ptr @tlm_alloc_slow_known(i32 " ++ show layoutId ++ ", i32 " ++ show nf ++ ")"
      , "  br label %" ++ mergeLbl
      , mergeLbl ++ ":"
      , "  %" ++ name ++ " = phi ptr [ %" ++ apName ++ ", %" ++ fastLbl ++ " ], [ %" ++ slowName ++ ", %" ++ slowLbl ++ " ]"
+     ]
+
+inlineReuseBit :: Int -> Int
+inlineReuseBit bytes
+  | bytes >= 8 && bytes <= 512 && bytes `mod` 8 == 0 =
+      2 ^ (bytes `div` 8 - 1)
+  | otherwise = 0
+
+emitInlineRetain :: Name -> LOperand -> [String]
+emitInlineRetain name object =
+  let nullName = name ++ "_null"
+      activeLabel = name ++ "_active"
+      fastLabel = name ++ "_fast"
+      slowLabel = name ++ "_slow"
+      mergeLabel = name ++ "_merge"
+      statePtr = name ++ "_state_ptr"
+      state = name ++ "_state"
+      flags = name ++ "_flags"
+      local = name ++ "_local"
+      count = name ++ "_count"
+      room = name ++ "_room"
+      fast = name ++ "_fast_ok"
+      next = name ++ "_next"
+  in [ "  %" ++ nullName ++ " = icmp eq " ++ emitTypedOperand object
+        ++ ", null"
+     , "  br i1 %" ++ nullName ++ ", label %" ++ mergeLabel
+        ++ ", label %" ++ activeLabel
+     , activeLabel ++ ":"
+     , "  %" ++ statePtr ++ " = getelementptr i8, "
+        ++ emitTypedOperand object ++ ", i64 4"
+     , "  %" ++ state ++ " = load i32, ptr %" ++ statePtr ++ ", align 4"
+     , "  %" ++ flags ++ " = and i32 %" ++ state ++ ", -1073741824"
+     , "  %" ++ local ++ " = icmp eq i32 %" ++ flags ++ ", 0"
+     , "  %" ++ count ++ " = and i32 %" ++ state ++ ", 536870911"
+     , "  %" ++ room ++ " = icmp ult i32 %" ++ count ++ ", 536870911"
+     , "  %" ++ fast ++ " = and i1 %" ++ local ++ ", %" ++ room
+     , "  br i1 %" ++ fast ++ ", label %" ++ fastLabel
+        ++ ", label %" ++ slowLabel
+     , fastLabel ++ ":"
+     , "  %" ++ next ++ " = add i32 %" ++ state ++ ", 1"
+     , "  store i32 %" ++ next ++ ", ptr %" ++ statePtr ++ ", align 4"
+     , "  br label %" ++ mergeLabel
+     , slowLabel ++ ":"
+     , "  call void @tlm_rc_inc_known(" ++ emitTypedOperand object ++ ")"
+     , "  br label %" ++ mergeLabel
+     , mergeLabel ++ ":"
+     ]
+
+emitInlineRelease :: Name -> LOperand -> [String]
+emitInlineRelease name object =
+  let nullName = name ++ "_null"
+      activeLabel = name ++ "_active"
+      fastLabel = name ++ "_fast"
+      slowLabel = name ++ "_slow"
+      mergeLabel = name ++ "_merge"
+      statePtr = name ++ "_state_ptr"
+      state = name ++ "_state"
+      flags = name ++ "_flags"
+      local = name ++ "_local"
+      count = name ++ "_count"
+      nonzero = name ++ "_nonzero"
+      fast = name ++ "_fast_ok"
+      next = name ++ "_next"
+  in [ "  %" ++ nullName ++ " = icmp eq " ++ emitTypedOperand object
+        ++ ", null"
+     , "  br i1 %" ++ nullName ++ ", label %" ++ mergeLabel
+        ++ ", label %" ++ activeLabel
+     , activeLabel ++ ":"
+     , "  %" ++ statePtr ++ " = getelementptr i8, "
+        ++ emitTypedOperand object ++ ", i64 4"
+     , "  %" ++ state ++ " = load i32, ptr %" ++ statePtr ++ ", align 4"
+     , "  %" ++ flags ++ " = and i32 %" ++ state ++ ", -536870912"
+     , "  %" ++ local ++ " = icmp eq i32 %" ++ flags ++ ", 0"
+     , "  %" ++ count ++ " = and i32 %" ++ state ++ ", 536870911"
+     , "  %" ++ nonzero ++ " = icmp ugt i32 %" ++ count ++ ", 1"
+     , "  %" ++ fast ++ " = and i1 %" ++ local ++ ", %" ++ nonzero
+     , "  br i1 %" ++ fast ++ ", label %" ++ fastLabel
+        ++ ", label %" ++ slowLabel
+     , fastLabel ++ ":"
+     , "  %" ++ next ++ " = sub i32 %" ++ state ++ ", 1"
+     , "  store i32 %" ++ next ++ ", ptr %" ++ statePtr ++ ", align 4"
+     , "  br label %" ++ mergeLabel
+     , slowLabel ++ ":"
+     , "  call void @tlm_rc_dec_known(" ++ emitTypedOperand object ++ ")"
+     , "  br label %" ++ mergeLabel
+     , mergeLabel ++ ":"
      ]
 
 -- | Emit an instruction.
@@ -298,12 +463,18 @@ emitInstr _ (LAlloc tag nf) =
 emitInstr _ (LAllocInline tag nf) =
   -- Fallback: should be handled by emitNamedInstrs, but emit call as safety net
   "call ptr @tlm_alloc(i32 " ++ show tag ++ ", i32 " ++ show nf ++ ")"
+emitInstr _ (LReuseOrAlloc candidate tag nf) =
+  "call ptr @tlm_reuse_or_alloc_known(ptr " ++ emitOperandBare candidate
+    ++ ", i32 " ++ show tag ++ ", i32 " ++ show nf ++ ")"
 emitInstr _ (LAllocTupleInline nf) =
   "call ptr @tlm_alloc(i32 " ++ show llvmTupleTag ++ ", i32 " ++ show nf ++ ")"
 emitInstr _ (LStore val obj idx) =
   "call void @tlm_set_field(ptr " ++ emitOperandBare obj
   ++ ", i32 " ++ show idx
   ++ ", i64 " ++ emitOperandBare (coerceToI64 val) ++ ")"
+emitInstr _ (LReplaceField value object index) =
+  "call void @tlm_replace_field(" ++ emitTypedOperand object
+  ++ ", i32 " ++ show index ++ ", i64 " ++ emitOperandBare value ++ ")"
 emitInstr _ (LLoad obj idx ty) =
   -- Load raw i64, then bitcast/trunc as needed
   let loadCall = "call i64 @tlm_get_field(ptr " ++ emitOperandBare obj
@@ -311,11 +482,32 @@ emitInstr _ (LLoad obj idx ty) =
   in if ty == LTInt64 || ty == LTWord64 || ty == LTPtr
      then loadCall  -- i64 is the native field type
      else loadCall  -- caller must add conversion instruction separately
+emitInstr _ (LLoadOwned obj idx) =
+  "call i64 @tlm_get_owned_field(" ++ emitTypedOperand obj
+  ++ ", i32 " ++ show idx ++ ")"
+emitInstr _ (LLoadUnmanaged obj idx _ty) =
+  "call i64 @tlm_get_field(ptr " ++ emitOperandBare obj
+  ++ ", i32 " ++ show idx ++ ")"
 emitInstr _ (LGetTag obj) =
   "call i16 @tlm_get_tag(ptr " ++ emitOperandBare obj ++ ")"
+emitInstr _ (LTagEquals _ _) =
+  error "LTagEquals should be emitted by emitNamedInstrs"
+emitInstr _ (LLayoutEquals _ _) =
+  error "LLayoutEquals should be emitted by emitNamedInstrs"
 
 emitInstr _ (LFree obj) =
   "call void @tlm_free(" ++ emitTypedOperand obj ++ ")"
+emitInstr _ (LRetain obj) =
+  "call void @tlm_rc_inc_known(" ++ emitTypedOperand obj ++ ")"
+emitInstr _ (LRelease obj) =
+  "call void @tlm_rc_dec_known(" ++ emitTypedOperand obj ++ ")"
+emitInstr _ (LRetainChecked obj) =
+  "call void @tlm_rc_inc(" ++ emitTypedOperand obj ++ ")"
+emitInstr _ (LReleaseChecked obj) =
+  "call void @tlm_rc_dec(" ++ emitTypedOperand obj ++ ")"
+emitInstr _ (LPromoteShared obj) =
+  "call void @tlm_rc_promote_shared(" ++ emitTypedOperand obj ++ ")"
+
 emitInstr _ (LIsNull obj) =
   "icmp eq " ++ emitTypedOperand obj ++ ", null"
 emitInstr _ (LIsNotNull obj) =
@@ -351,6 +543,31 @@ emitInstr _ (LCopy op) = case operandType op of
   LTVoid        -> "bitcast ptr null to ptr"  -- void copy is nonsensical, emit placeholder
   LTBool        -> emitInstr defaultEmitOptions (LAdd op (LLitInt 0 LTBool))
   ty            -> emitInstr defaultEmitOptions (LAdd op (LLitInt 0 ty))
+
+emitLayoutEquals :: Name -> [Int] -> LOperand -> [String]
+emitLayoutEquals name layoutIds object =
+  let layoutName = name ++ "_layout"
+      loadLayout = "  %" ++ layoutName ++ " = load i32, "
+        ++ emitTypedOperand object ++ ", align 4"
+      compareName index = name ++ "_layout_eq_" ++ show index
+      comparisons =
+        [ "  %" ++ compareName index ++ " = icmp eq i32 %" ++ layoutName
+            ++ ", " ++ show layoutId
+        | (index, layoutId) <- zip [0 :: Int ..] layoutIds
+        ]
+      combine current [] =
+        ["  %" ++ name ++ " = or i1 false, %" ++ current]
+      combine current ((index, _):rest) =
+        let next = compareName index
+            merged = name ++ "_layout_or_" ++ show index
+        in ("  %" ++ merged ++ " = or i1 %" ++ current ++ ", %" ++ next)
+            : combine merged rest
+  in case zip [0 :: Int ..] layoutIds of
+      [] -> ["  %" ++ name ++ " = icmp eq i1 false, true"]
+      [(index, _)] -> loadLayout : comparisons
+        ++ ["  %" ++ name ++ " = or i1 false, %" ++ compareName index]
+      ((firstIndex, _):rest) -> loadLayout : comparisons
+        ++ combine (compareName firstIndex) rest
 
 -- | Helper: coerce an operand conceptually to i64 for field store.
 -- In LLVM IR, the actual conversion happens at the instruction level.
@@ -466,10 +683,18 @@ runtimeExterns :: [LFunction]
 runtimeExterns =
   [ extern "tlm_alloc"      [(""  , LTInt32), ("", LTInt32)] LTPtr
   , extern "tlm_alloc_slow" [(""  , LTInt32), ("", LTInt32)] LTPtr
+  , extern "tlm_alloc_slow_known" [("", LTInt32), ("", LTInt32)] LTPtr
+  , extern "tlm_reuse_or_alloc_known"
+      [("", LTPtr), ("", LTInt32), ("", LTInt32)] LTPtr
   , extern "tlm_free"       [("", LTPtr)] LTVoid
   , extern "tlm_get_field"  [("", LTPtr), ("", LTInt32)] LTInt64
+  , extern "tlm_get_owned_field" [("", LTPtr), ("", LTInt32)] LTInt64
+  , extern "tlm_take_owned_field_known"
+      [("", LTPtr), ("", LTInt32)] LTInt64
   , extern "tlm_set_field"  [("", LTPtr), ("", LTInt32), ("", LTInt64)] LTVoid
   , extern "tlm_get_tag"    [("", LTPtr)] LTInt16
+  , extern "tlm_replace_field"
+      [("", LTPtr), ("", LTInt32), ("", LTInt64)] LTVoid
   , extern "tlm_print_int"  [("", LTInt64)] LTVoid
   , extern "tlm_print_float"[("", LTFloat64)] LTVoid
   , extern "tlm_print_string" [("", LTPtr)] LTVoid
@@ -479,6 +704,14 @@ runtimeExterns =
   , extern "tlm_error"      [("", LTPtr)] LTVoid
   , extern "tlm_rc_inc"     [("", LTPtr)] LTVoid
   , extern "tlm_rc_dec"     [("", LTPtr)] LTVoid
+  , extern "tlm_rc_inc_known" [("", LTPtr)] LTVoid
+  , extern "tlm_rc_dec_known" [("", LTPtr)] LTVoid
+  , extern "tlm_rc_promote_shared" [("", LTPtr)] LTVoid
+  , extern "tlm_register_layout"
+      [("", LTInt32), ("", LTInt32), ("", LTInt32), ("", LTInt32),
+       ("", LTPtr), ("", LTPtr)] LTVoid
+  , extern "tlm_memory_set_profile" [("", LTInt32)] LTVoid
+  , extern "tlm_memory_drain" [] LTVoid
   -- Mutable ref/array operations (used by inlined modifyRef)
   , extern "__readref"      [("", LTPtr)] LTInt64
   , extern "__writeref"     [("", LTPtr), ("", LTInt64)] LTVoid
@@ -488,7 +721,32 @@ runtimeExterns =
   , extern "__newmutarray"  [("", LTInt64), ("", LTInt64)] LTPtr
   , extern "__mutlength"    [("", LTPtr)] LTInt64
   , extern "tlm_mutarray_alloc"
-      [("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
+      [("", LTInt32), ("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
+  , extern "tlm_array_length" [("", LTPtr)] LTInt64
+  , extern "tlm_array_length_known" [("", LTPtr)] LTInt64
+  , extern "tlm_array_get_owned" [("", LTPtr), ("", LTInt64)] LTPtr
+  , extern "tlm_array_get_owned_known" [("", LTPtr), ("", LTInt64)] LTPtr
+  , extern "tlm_array_take_known" [("", LTPtr), ("", LTInt64)] LTPtr
+  , extern "tlm_array_replace"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
+  , extern "tlm_array_replace_known"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
+  , extern "tlm_array_replace_acyclic_known"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
+  , extern "tlm_array_replace_take_known"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
+  , extern "tlm_array_replace_take_acyclic_known"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
+  , extern "tlm_array_replace_take_rebind_known"
+      [("", LTPtr), ("", LTInt64), ("", LTPtr), ("", LTInt32)] LTVoid
+  , extern "tlm_array_replace_take_rebind_acyclic_known"
+      [("", LTPtr), ("", LTInt64), ("", LTPtr), ("", LTInt32)] LTVoid
+  , extern "tlm_array_replace_owned_field_known"
+      [("", LTPtr), ("", LTInt64), ("", LTPtr), ("", LTInt32)] LTVoid
+  , extern "tlm_array_replace_owned_field_acyclic_known"
+      [("", LTPtr), ("", LTInt64), ("", LTPtr), ("", LTInt32)] LTVoid
+  , extern "tlm_array_initialize_known"
+      [("", LTPtr), ("", LTInt64), ("", LTInt64)] LTVoid
   , extern "tlm_array_slice"
       [("", LTPtr), ("", LTInt64), ("", LTInt64), ("", LTInt64)] LTPtr
   , extern "tlm_array_update"

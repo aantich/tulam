@@ -545,6 +545,8 @@ diagnosticExplanations =
   , ("TLC-TARGET-0002", "Target planning found no reachable concrete function to compile for the requested entry point.")
   , ("TLC-TARGET-0003", "A reachable intrinsic declaration has no implementation provider for the selected target.")
   , ("TLC-TARGET-0004", "A target provider declaration failed representation, operation, or ABI validation.")
+  , ("TLC-OWN-0001", "Typed native ownership planning or verification found an inconsistent lifetime, layout, or resource path.")
+  , ("TLC-OWN-0002", "Native LIR ownership materialization found an unbalanced retain, release, projection, or mutable edge.")
   , ("TLC-LLVM-0001", "The native backend could not lower the requested program to LLVM.")
   , ("TLC-TOOL-0001", "An external compiler or linker failed. Detailed mode includes its exit status and output.")
   , ("TLC-RUN-0001", "A compiled program failed during execution. Source and call-stack details are shown when available.")

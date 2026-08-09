@@ -36,6 +36,9 @@ import qualified Data.Set as Set
 import Interface (cacheVersion, toCachePath, ensureCacheDir)
 import CLMOptimize (allCLMPasses, CLMOptPass(..))
 import Backends.LLVM.NativeCompile (compileNative, CompileResult(..), NativeConfig(..), NativeDebugInfo(..), NativeJITDisplay(..), defaultNativeConfig)
+import Backends.LLVM.NativeCore
+  ( MemoryProfile(..), NativeMemoryProfile, parseNativeMemoryProfile
+  , nativeMemoryProfileName )
 import Compiler.REPL
 import Compiler.JITWorker (JITWorkerFailure(..))
 import Compiler.Toolchain (discoverToolchainBundle, toolchainLLVMVersion, toolchainRoot)
@@ -671,6 +674,7 @@ printCompilerReport = do
       , "  color: " ++ show (colorMode flags)
       , "  max errors: " ++ show (maxErrors flags)
       , "  floating-point contraction: " ++ fpContractModeName (fpContractMode flags)
+      , "  memory profile: " ++ nativeMemoryProfileName (memoryProfileMode flags)
       , "  compiler errors: " ++ show (tcErrorCount state)
       , "  artifact blocked: " ++ maybe "no" ("yes (" ++) (compilationBlocked state)
           ++ maybe "" (const ")") (compilationBlocked state)
@@ -694,6 +698,7 @@ compileNativeCmd args emitIR = do
                 config = defaultNativeConfig
                     { ncEmitIR = emitIR
                     , ncFPContract = fpContractMode (currentFlags st)
+                    , ncMemoryProfile = memoryProfileMode (currentFlags st)
                     , ncEntryPoint = case funcNames of
                         [f] -> Just f
                         _   -> Nothing
@@ -1176,6 +1181,7 @@ data DriverOptions = DriverOptions
     , driverMaxErrors :: Int
     , driverFPContract :: FPContractMode
     , driverFPContractOverride :: Bool
+    , driverMemoryProfile :: NativeMemoryProfile
     , driverProjectPath :: Maybe FilePath
     , driverProduct :: Maybe String
     , driverProfile :: Maybe String
@@ -1186,7 +1192,7 @@ data DriverOptions = DriverOptions
 defaultDriverOptions :: DriverOptions
 defaultDriverOptions = DriverOptions DriverShell False "native" "main" Nothing
     DetailNormal Normal RemarksOff FormatHuman ColorAuto 100 FPContractOff False
-    Nothing Nothing Nothing False False
+    MemoryBalanced Nothing Nothing Nothing False False
 
 main :: IO ()
 main = mainImpl `catches`
@@ -1267,6 +1273,7 @@ configuredState options = do
           , diagnosticColorEnabled = colorEnabled
           , maxErrors = driverMaxErrors options
           , fpContractMode = driverFPContract options
+          , memoryProfileMode = driverMemoryProfile options
           }
     pure state { currentFlags = flags }
 
@@ -1439,6 +1446,7 @@ compileProjectNative options command compilerRoot plan selectedFP entry compiled
           , ncEntryPoint = Just entryName
           , ncOutputPath = output
           , ncFPContract = selectedFP
+          , ncMemoryProfile = driverMemoryProfile options
           , ncDebugInfo = debugInfo
           }
     liftIO $ createDirectoryIfMissing True (takeDirectory output)
@@ -1447,6 +1455,7 @@ compileProjectNative options command compilerRoot plan selectedFP entry compiled
       [("profile", profileName (planProfile plan))
       , ("optimization", show optimization)
       , ("fpContract", fpContractModeName selectedFP)
+      , ("memoryProfile", nativeMemoryProfileName (driverMemoryProfile options))
       , ("debugInfo", show debugInfo)]
     result <- compileNative (currentEnvironment compiledState) compiledState config [entryName]
     case result of
@@ -1576,6 +1585,7 @@ runBatchBackend options execute state = case driverBackend options of
             { ncOutputPath = maybe (ncOutputPath defaultNativeConfig) id (driverOutput options)
             , ncEntryPoint = Just (driverEntry options)
             , ncFPContract = driverFPContract options
+            , ncMemoryProfile = driverMemoryProfile options
             }
       result <- compileNative (currentEnvironment state) state config [driverEntry options]
       case result of
@@ -1661,6 +1671,14 @@ parseDriverOptions args = do
           require "fp-contract" parseFPContractMode
             (drop (length ("--fp-contract=" :: String)) flag)
             (\x -> opts { driverFPContract = x, driverFPContractOverride = True }) positional rest
+    parseOptions opts positional ("--memory-profile":value:rest) =
+      require "memory-profile" parseNativeMemoryProfile value
+        (\x -> opts { driverMemoryProfile = x }) positional rest
+    parseOptions opts positional (flag:rest)
+      | "--memory-profile=" `isPrefixOf` flag =
+          require "memory-profile" parseNativeMemoryProfile
+            (drop (length ("--memory-profile=" :: String)) flag)
+            (\x -> opts { driverMemoryProfile = x }) positional rest
     parseOptions opts positional ("--backend":value:rest) =
       require "backend" parseBackend value
         (\x -> opts { driverBackend = x }) positional rest
@@ -1751,6 +1769,7 @@ printDriverHelp = putStrLn $ unlines
     , "  --locked  --offline"
     , "  --backend native  --entry NAME  --output PATH"
     , "  --fp-contract=off|fast  (default: off)"
+    , "  --memory-profile=balanced|throughput|low-latency|memory-tight"
     ]
 
 handleInternalError :: SomeException -> IO ()

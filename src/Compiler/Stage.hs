@@ -13,7 +13,7 @@ module Compiler.Stage
   , stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar
   , stageEnvironment, stageSafety, stageTypeCheck, stageElaboration
   , stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization
-  , stageTargetPlanning, stageProvider
+  , stageTargetPlanning, stageProvider, stageNativeCore, stageOwnership
   , stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal
   ) where
 
@@ -54,7 +54,7 @@ data PassDescriptor = PassDescriptor
 stageDriver, stageProject, stageModule, stageLexer, stageParser, stageDesugar :: StageId
 stageEnvironment, stageSafety, stageTypeCheck, stageElaboration :: StageId
 stageMonomorphization, stageSpecialization, stageCLM, stageEffects, stageOptimization :: StageId
-stageTargetPlanning, stageProvider :: StageId
+stageTargetPlanning, stageProvider, stageNativeCore, stageOwnership :: StageId
 stageLIR, stageLLVM, stageToolchain, stageNativeRuntime, stageInternal :: StageId
 stageDriver = StageId "driver"
 stageProject = StageId "project"
@@ -73,6 +73,8 @@ stageEffects = StageId "effects"
 stageOptimization = StageId "optimization"
 stageTargetPlanning = StageId "target-planning"
 stageProvider = StageId "provider"
+stageNativeCore = StageId "native-core"
+stageOwnership = StageId "ownership"
 stageLIR = StageId "lir"
 stageLLVM = StageId "llvm"
 stageToolchain = StageId "toolchain"
@@ -98,6 +100,8 @@ allStages =
   , s stageEffects "effect elaboration" 115 "EffectLowering" StageImplemented
   , s stageOptimization "artifact-local runtime-core optimization" 120 "CLMOptimize" StageImplemented
   , s stageProvider "target provider contract freezing" 150 "Compiler.TargetProvider" StageImplemented
+  , s stageNativeCore "typed native-core lowering" 152 "Backends.LLVM.NativeCore" StageImplemented
+  , s stageOwnership "ownership, lifetime, and reuse" 155 "Backends.LLVM.NativeCore" StageImplemented
   , s stageLIR "low-level IR lowering" 160 "Backends.LLVM.CLMToLIR" StageImplemented
   , s stageLLVM "LLVM emission" 170 "Backends.LLVM.LIRToLLVM" StageImplemented
   , s stageToolchain "external toolchain and linking" 180 "Backends.LLVM.NativeCompile" StageImplemented
@@ -144,6 +148,14 @@ allCompilerPasses =
   , p "clm.inline-small" "small-function inlining" stageOptimization OptimizationPass StageImplemented "CLMOptimize"
   , p "target.plan" "artifact-local target and provider planning" stageTargetPlanning AnalysisPass StageImplemented "Backends.LLVM.NativeArtifact"
   , p "provider.freeze" "validate and freeze target provider contract" stageProvider ProviderPass StageImplemented "Backends.LLVM.ProviderPlan"
+  , p "native.core.lower" "verified runtime core to typed native core" stageNativeCore LoweringPass StageImplemented "Backends.LLVM.NativeCore"
+  , p "ownership.escape" "stack and region escape analysis" stageOwnership AnalysisPass StageImplemented "Backends.LLVM.NativeCore"
+  , p "ownership.borrow" "interprocedural borrow inference" stageOwnership AnalysisPass StageImplemented "Backends.LLVM.NativeCore"
+  , p "ownership.insert" "linear ownership operation insertion" stageOwnership TransformPass StageImplemented "Backends.LLVM.NativeCore"
+  , p "ownership.verify" "native ownership verification" stageOwnership AnalysisPass StageImplemented "Backends.LLVM.NativeCore"
+  , p "ownership.reuse" "drop-guided frame-limited reuse planning" stageOwnership OptimizationPass StageImplemented "Backends.LLVM.NativeCore"
+  , p "ownership.optimize-lir" "optimize physical LIR ownership transfers" stageOwnership OptimizationPass StageImplemented "Backends.LLVM.LIROwnership"
+  , p "ownership.materialize" "materialize verified ownership in native LIR" stageOwnership LoweringPass StageImplemented "Backends.LLVM.LIROwnership"
   , p "lir.lower" "verified runtime core to native LIR" stageLIR LoweringPass StageImplemented "Backends.LLVM.NativeProvider"
   , p "llvm.emit" "LIR to LLVM emission" stageLLVM CodegenPass StageImplemented "Backends.LLVM.LIRToLLVM"
   , p "jit.module" "write namespaced LLVM JIT module" stageLLVM CodegenPass StageImplemented "Backends.LLVM.NativeCompile"

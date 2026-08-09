@@ -1,8 +1,6 @@
 // tulam Runtime System — Object Layout
-// Phase A.1: Single-threaded, Boehm GC or leak-and-exit.
-//
-// Header layout is STABLE across all phases. Only the interpretation of
-// rc_or_idx changes (bit 31 = 0: local RC; bit 31 = 1: side table index).
+// Compact provider-owned header. Constructor and field metadata live in the
+// registered layout descriptor selected by layout_id.
 #pragma once
 #include <cstdint>
 #include <cstddef>
@@ -10,18 +8,14 @@
 namespace tlm {
 
 /// Object header: 8 bytes total.
-/// Bytes 0-1: tag (constructor discriminant)
-/// Byte 2:   arity (number of fields)
-/// Byte 3:   flags (reserved)
-/// Bytes 4-7: rc (refcount; bit 31 reserved for Phase 2 side-table promotion)
+/// Bytes 0-3: exact provider layout ID
+/// Bytes 4-7: reference count plus local/shared/persistent state
 struct Header {
-    uint16_t tag;
-    uint8_t  arity;
-    uint8_t  flags;
-    uint32_t rc;
+    uint32_t layout_id;
+    uint32_t rc_state;
 
-    Header(uint16_t tag, uint8_t arity)
-        : tag(tag), arity(arity), flags(0), rc(1) {}
+    explicit Header(uint32_t layout)
+        : layout_id(layout), rc_state(1) {}
 };
 
 static_assert(sizeof(Header) == 8, "Header must be exactly 8 bytes");
@@ -32,8 +26,7 @@ struct Object {
     Header header;
     uint64_t fields[];  // flexible array member
 
-    uint16_t getTag() const { return header.tag; }
-    uint8_t  getArity() const { return header.arity; }
+    uint32_t getLayoutId() const { return header.layout_id; }
 
     uint64_t getField(int index) const { return fields[index]; }
     void     setField(int index, uint64_t value) { fields[index] = value; }

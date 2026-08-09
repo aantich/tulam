@@ -9,6 +9,24 @@ module Compiler.TargetProvider
   ( TargetProfileId(..)
   , SemanticTypeId(..)
   , ProviderOperationId(..)
+  , LifetimeClass(..)
+  , CyclePolicy(..)
+  , SharingPolicy(..)
+  , FieldOwnership(..)
+  , ReuseClass(..)
+  , FinalizationPolicy(..)
+  , ArgumentOwnership(..)
+  , ResultOwnership(..)
+  , CallOwnership(..)
+  , LifetimeRep(..)
+  , MemoryProfile(..)
+  , defaultMemoryProfile
+  , parseMemoryProfile
+  , memoryProfileName
+  , immediateLifetime
+  , immortalLifetime
+  , countedLifetime
+  , dynamicLifetime
   , LayoutRep(..)
   , TargetProviderPlan(..)
   , semanticTypeId
@@ -38,6 +56,134 @@ newtype ProviderOperationId = ProviderOperationId
   } deriving (Show, Eq, Ord, Generic)
 
 instance Hashable ProviderOperationId
+
+-- | Closed provider vocabulary for physical lifetime management. These values
+-- never appear in RuntimeCore or portable reflection.
+data LifetimeClass
+  = Immediate
+  | Immortal
+  | Counted
+  | Dynamic
+  | Region
+  | HostManaged
+  | Foreign
+  deriving (Show, Eq, Ord, Generic)
+
+data CyclePolicy
+  = Acyclic
+  | CycleCandidate
+  | ExternalCyclePolicy
+  deriving (Show, Eq, Ord, Generic)
+
+data SharingPolicy
+  = Local
+  | Shareable
+  | Persistent
+  deriving (Show, Eq, Ord, Generic)
+
+data FieldOwnership
+  = IgnoreField
+  | StrongField
+  | CheckedField
+  | WeakField
+  | ForeignField ProviderOperationId
+  deriving (Show, Eq, Ord, Generic)
+
+data ReuseClass = ReuseClass
+  { reuseAllocationFamily :: String
+  , reuseSizeBytes :: Maybe Int
+  , reuseAlignmentBytes :: Int
+  , reuseEligible :: Bool
+  } deriving (Show, Eq, Ord, Generic)
+
+data FinalizationPolicy
+  = NoFinalizer
+  | ProviderFinalizer ProviderOperationId
+  deriving (Show, Eq, Ord, Generic)
+
+data ArgumentOwnership = BorrowForCall | ConsumeArgument | RetainArgument
+  deriving (Show, Eq, Ord, Generic)
+
+data ResultOwnership = ImmediateResult | BorrowedResult | OwnedResult
+  deriving (Show, Eq, Ord, Generic)
+
+data CallOwnership = CallOwnership
+  { callArgumentOwnership :: [ArgumentOwnership]
+  , callResultOwnership :: ResultOwnership
+  } deriving (Show, Eq, Ord, Generic)
+
+data LifetimeRep = LifetimeRep
+  { providerLifetimeClass :: LifetimeClass
+  , providerCyclePolicy :: CyclePolicy
+  , providerSharingPolicy :: SharingPolicy
+  , providerFieldOwnership :: [FieldOwnership]
+  , providerReuseClass :: Maybe ReuseClass
+  , providerFinalization :: FinalizationPolicy
+  , providerCallOwnership :: Maybe CallOwnership
+  } deriving (Show, Eq, Ord, Generic)
+
+-- | Target-neutral build policy for bounded automatic reclamation. Providers
+-- translate this intent into their own collector or host-runtime controls.
+data MemoryProfile
+  = MemoryBalanced
+  | MemoryThroughput
+  | MemoryLowLatency
+  | MemoryTight
+  deriving (Show, Eq, Ord, Generic)
+
+defaultMemoryProfile :: MemoryProfile
+defaultMemoryProfile = MemoryBalanced
+
+parseMemoryProfile :: String -> Maybe MemoryProfile
+parseMemoryProfile "balanced" = Just MemoryBalanced
+parseMemoryProfile "throughput" = Just MemoryThroughput
+parseMemoryProfile "low-latency" = Just MemoryLowLatency
+parseMemoryProfile "memory-tight" = Just MemoryTight
+parseMemoryProfile _ = Nothing
+
+memoryProfileName :: MemoryProfile -> String
+memoryProfileName MemoryBalanced = "balanced"
+memoryProfileName MemoryThroughput = "throughput"
+memoryProfileName MemoryLowLatency = "low-latency"
+memoryProfileName MemoryTight = "memory-tight"
+
+immediateLifetime :: LifetimeRep
+immediateLifetime = LifetimeRep
+  { providerLifetimeClass = Immediate
+  , providerCyclePolicy = Acyclic
+  , providerSharingPolicy = Local
+  , providerFieldOwnership = []
+  , providerReuseClass = Nothing
+  , providerFinalization = NoFinalizer
+  , providerCallOwnership = Nothing
+  }
+
+immortalLifetime :: LifetimeRep
+immortalLifetime = immediateLifetime
+  { providerLifetimeClass = Immortal
+  , providerSharingPolicy = Persistent
+  }
+
+countedLifetime :: LifetimeRep
+countedLifetime = immediateLifetime
+  { providerLifetimeClass = Counted
+  , providerSharingPolicy = Shareable
+  , providerReuseClass = Just ReuseClass
+      { reuseAllocationFamily = "provider-object"
+      , reuseSizeBytes = Nothing
+      , reuseAlignmentBytes = 8
+      , reuseEligible = True
+      }
+  }
+
+-- | Uniform erased transport whose runtime word may be immediate, immortal,
+-- or provider-managed.  It participates in ownership, but every physical
+-- operation must validate provenance before touching a managed header.
+dynamicLifetime :: LifetimeRep
+dynamicLifetime = countedLifetime
+  { providerLifetimeClass = Dynamic
+  , providerReuseClass = Nothing
+  }
 
 -- | Stable structural identity used by provider plans. Parameterized types and
 -- telescopes remain one semantic identity; they are never flattened into
@@ -73,6 +219,7 @@ semanticTypeId expression = SemanticTypeId (go expression)
 data LayoutRep storage = LayoutRep
   { providerValueStorage :: storage
   , providerReturnStorage :: storage
+  , providerLifetime :: LifetimeRep
   } deriving (Show, Eq, Generic)
 
 -- | Everything a target provider needs after the checked-environment adapter

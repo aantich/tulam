@@ -2,10 +2,10 @@
 
 ## Core Messaging
 
-**Primary hook**: "A functional language with dependent types, algebraic effects, and native codegen within 1.6x of C++ — beating it on 4 out of 9 AWFY benchmarks."
+**Primary hook**: "A functional language with dependent types, algebraic effects, and native codegen at 1.17x C++ geometric mean in its default balanced mode on the current nine-workload AWFY run, ahead on three workloads."
 
 **Key differentiators to emphasize**:
-- Beats C++ on Queens (5x faster), Permute (2x), Mandelbrot, Storage
+- Ahead of C++ on Permute, Storage, NBody, and Mandelbrot in the latest same-host run; Towers remains the clear ownership-traffic outlier
 - Most expressive type system of any compiled language targeting native: dependent types (Pi + Sigma), algebraic effects, row polymorphism, universe hierarchy — all in one language
 - Multi-target: same source compiles to LLVM native, JS, and .NET
 - Two primitives (tuples + lambdas) — everything else derived
@@ -25,7 +25,7 @@
 ### Hacker News (news.ycombinator.com)
 - **Audience**: ~500k daily, heavily technical, loves PLs and benchmarks
 - **Format**: "Show HN" post
-- **Title**: `Show HN: tulam – functional language with dependent types, 1.6x of C++ on AWFY benchmarks`
+- **Title**: `Show HN: tulam - dependent types and algebraic effects at 1.17x C++ on AWFY`
 - **Link to**: tulam.org
 - **Timing**: Tuesday–Thursday, 9–11am EST (peak engagement window)
 - **Tips**:
@@ -104,7 +104,7 @@
 - **Content ideas**:
   - "Here's a functional language that beats C++ on AWFY benchmarks" + screenshot
   - Short code example threads ("tulam in 60 seconds")
-  - Behind-the-scenes: "How we got 0.2x C++ on Queens with Perceus RC"
+  - Behind-the-scenes: "How verified ownership and exact reuse changed native AWFY performance"
   - Benchmark evolution over time (show progress)
 
 ### Mastodon

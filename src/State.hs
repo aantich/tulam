@@ -40,6 +40,7 @@ import qualified Data.ByteString as BS
 import Compiler.JITWorker (JITWorker)
 import Compiler.Toolchain (ToolchainBundle)
 import Compiler.SemanticType (SemanticTypeDescriptor, publicTypeDescriptor)
+import Compiler.TargetProvider (MemoryProfile(..))
 
 type NameMap = HashMap Name
 type LTProgram = [(Expr, SourceInfo)]
@@ -672,6 +673,7 @@ defaultFlags = CurrentFlags
     , maxErrors = 100
     , aggregateSARIF = False
     , fpContractMode = FPContractOff
+    , memoryProfileMode = MemoryBalanced
     }
 
 -- | Compiler output verbosity levels (ordered: Silent < Errors < ... < Verbose)
@@ -737,6 +739,7 @@ data CurrentFlags = CurrentFlags {
   , maxErrors :: Int -- maximum errors rendered per flush (0 means unlimited)
   , aggregateSARIF :: Bool -- defer SARIF records for one valid batch document
   , fpContractMode :: FPContractMode -- implicit floating multiply-add contraction policy
+  , memoryProfileMode :: MemoryProfile -- target-neutral reclamation policy
 } deriving Show
 
 -- Safety limits for evaluation

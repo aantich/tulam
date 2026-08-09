@@ -227,12 +227,28 @@ Haskell unit tests do not substitute for source-language acceptance tests.
 ```
 Tests 27 sections: arithmetic, floats, comparison, conditionals, let, pattern matching, Maybe, recursion, lists, HOF/closures, show, strings, chars, bitwise, abs/signum, enum, named fields, nested patterns, Either, Pair, Nat, Ordering, combinators, morphisms, float comparison, trees, NonEmpty.
 
+### Native memory acceptance
+```bash
+./tests/run_memory.sh                         # 17 runtime ownership/reclamation checks
+TULAM_MEMORY_SANITIZE=1 ./tests/run_memory.sh # Same checks under ASan/UBSan
+./tests/run_memory_tulam.sh                   # Four Tulam memory profiles + bounded RSS
+```
+
 ### AWFY benchmarks (Are We Fast Yet)
 ```bash
 ./tests/run_awfy.sh            # Runs 9 AWFY benchmarks on LLVM native
                                 # LLVM native only; self-timed, excludes compilation
 ```
 Benchmarks: Sieve, Queens, Bounce, Permute, Storage, Towers, List, Mandelbrot, NBody.
+
+**Website comparison invariant:** the AWFY summary table in `docs/index.html`
+must always retain all five result columns from one comparable run: Tulam
+`balanced`, Tulam `throughput`, C++, Node.js, and Haskell. Never publish a
+subset or update one column from a different protocol. Use
+`benchmarks/awfy/run_benchmarks.sh` for the five-way run, preserve the complete
+nine-workload table and geometric means, and keep compilation/startup exclusion,
+warm-up, repetition counts, floating-point policy, toolchain versions, and
+Haskell runtime-input forcing documented with the result.
 
 ### Custom performance benchmarks
 ```bash
@@ -256,7 +272,7 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 | `tests/conformance/future/` | Normative valid programs blocked by named implementation phases |
 | `tests/conformance/negative/` | Programs that the normative language must reject |
 | `tests/programs/BCTest_Core.tl` | 120 assertions across 27 sections |
-| `tests/programs/P01-P70_*.tl` | Individual and phase source-conformance programs |
+| `tests/programs/P01-P76_*.tl` | Individual and phase source-conformance programs (numbering is intentionally sparse) |
 | `tests/programs/neg/` | Programs that must be rejected by static checking |
 | `tests/programs/gaps/` | Well-typed programs documenting known implementation gaps |
 | `tests/projects/` | Multi-module project, dependency, lockfile, and invalid-project fixtures |
@@ -266,6 +282,9 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 | `tests/run_conformance.sh` | Primary non-fail-fast surface-language acceptance gate |
 | `tests/run_phase_programs.sh` | Phase source conformance on LLVM native |
 | `tests/run_projects.sh` | Project-system and native product acceptance |
+| `tests/run_memory.sh` | Native ownership, reclamation, reuse, cycle, and sanitizer runner |
+| `tests/run_memory_tulam.sh` | Source-level four-profile bounded-RSS runner |
+| `tests/runtime/` | Native runtime ownership/reclamation checks and RSS helper |
 | `tests/run_awfy.sh` | LLVM native AWFY correctness/performance runner |
 | `tests/bench_native.sh` | LLVM native custom performance runner |
 
@@ -288,7 +307,11 @@ Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
   → Stage-R → artifact-local RuntimeCoreProgram
   → Shared effect lowering
   → Shared verify → optimize → verify (eta, safe inline, fold, known-ctor, DCE)
-  → Target provider (native: RuntimeCore → LIR → LLVM → clang++)
+  → Freeze target-provider layout, lifetime, operation, and memory policy
+  → Target provider (native: RuntimeCore → NativeCore ownership/reuse → LIR)
+  → Registered LIR ownership transfer optimization
+  → Ownership materialization + independent LIR verification
+  → LLVM → compiler-shipped clang++/LLD
 ```
 
 There is no environment-wide runtime CLM map and no Surface-to-CLM fallback. A
@@ -326,10 +349,10 @@ verification/optimization pipeline.
 | `src/Compiler/JITProtocol.hs` | Versioned data-only compiler/worker JSON Lines contract. |
 | `src/Compiler/JITWorker.hs` | Crash-isolated persistent ORC worker client, timeout, and lifecycle handling. |
 | `src/Compiler/Toolchain.hs` | Compiler-shipped LLVM toolchain manifest discovery and validation. |
-| `src/Compiler/TargetProvider.hs` | Generic immutable target-provider plan: stable target/type/operation identities, checked representation/operation associations, and provider-only `LayoutRep`. |
+| `src/Compiler/TargetProvider.hs` | Generic immutable target-provider plan: stable target/type/operation identities, checked representation/operation associations, and provider-only `LayoutRep`/`LifetimeRep`. |
 | `src/MetadataResolver.hs` | Stub interface for codegen-time extern class metadata resolution (.NET/JS/native). |
 | `src/Project.hs` | Restricted manifest evaluation, project discovery/validation, module/package graph planning, pinned dependency acquisition, hashing, and lockfiles. |
-| `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core and a checked `ProviderPlan`; `NativeProvider.hs` is the environment-free provider boundary; `CLMToLIR.hs`, `LIRToLLVM.hs`, and `NativeCompile.hs` lower and emit/link the artifact. `lib/Backend/LLVM/Native.tl` owns Tulam-to-LLVM representation and operation associations; Haskell owns the closed LLVM vocabulary and encoding. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
+| `src/Backends/LLVM/` | Native LLVM backend: `NativeArtifact.hs` freezes the checked environment into verified optimized runtime core and a checked `ProviderPlan`; `NativeProvider.hs` is the environment-free provider boundary; provider-owned typed `NativeCore` runs verified ownership/placement/reuse before `CLMToLIR.hs`; `LIROwnership.hs` runs the registered scalar/edge-transfer optimization and independently verified physical ownership materialization before `LIRToLLVM.hs` and `NativeCompile.hs` emit/link the artifact. `lib/Backend/LLVM/Native.tl` owns Tulam-to-LLVM representation and operation associations; Haskell owns the closed LLVM vocabulary and encoding. Current parity gaps are tracked in `doc/ImplementationPlan.md`. |
 | `runtime/LLVM/` | C++ runtime for native backend: `tlm_runtime.cpp` (arena allocator, string ops, printing, mutable refs/arrays, clock), `tlm_object.hpp` (heap object layout: 8-byte header + fields). |
 | `lib/Backend/LLVM/Native.tl` | Native backend stdlib: algebra instances mapping to LLVM inline ops and C runtime calls. Effect handlers for Console, FileIO, Ref, MutArray, Clock. |
 | `app/Main.hs` | Haskeline compiled shell, project-aware file loading, inspection, feedback, and native compilation dispatch. |

@@ -164,6 +164,7 @@ executeExpression snapshot source = do
       let config = defaultNativeConfig
             { ncOutputPath = artifactDirectory </> ("module-" ++ generation)
             , ncFPContract = fpContractMode (currentFlags compiledState)
+            , ncMemoryProfile = memoryProfileMode (currentFlags compiledState)
             , ncToolchainBundle = replToolchainBundle current
             }
       compiled <- compileNativeJITModule

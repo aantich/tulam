@@ -4,9 +4,11 @@ module Main where
 
 import Control.Monad (when)
 import Data.Bits (shiftL, xor)
+import Data.IORef
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Environment (getArgs)
 
+{-# NOINLINE mandelbrot #-}
 mandelbrot :: Int -> Int
 mandelbrot size = go 0 0 0 0
   where
@@ -57,17 +59,19 @@ main = do
   args <- getArgs
   let numIters   = case args of { (n:_) -> read n; _ -> 3 }
       innerIters = case args of { (_:i:_) -> read i; _ -> 500 }
-  totalUs <- runBench numIters innerIters
+  sizeRef <- newIORef innerIters
+  totalUs <- runBench numIters sizeRef
   putStrLn $ "Total Runtime: " ++ show totalUs ++ "us"
 
-runBench :: Int -> Int -> IO Integer
-runBench numIters inner = go numIters 0
+runBench :: Int -> IORef Int -> IO Integer
+runBench numIters sizeRef = go numIters 0
   where
     go 0 !acc = return acc
     go n !acc = do
       t0 <- getMonotonicTimeNSec
-      let !result = benchmark inner
-      when (not (verify inner result)) $
+      size <- readIORef sizeRef
+      let !result = benchmark size
+      when (not (verify size result)) $
         putStrLn $ "ERROR: verification failed, got " ++ show result
       t1 <- getMonotonicTimeNSec
       let elapsed = fromIntegral (t1 - t0) `div` 1000

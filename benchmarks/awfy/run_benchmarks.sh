@@ -6,14 +6,16 @@
 # results in a formatted comparison table.
 #
 # Usage:
-#   ./benchmarks/awfy/run_benchmarks.sh [--backends=cpp,native] [--iters=N] [--samples=N]
+#   ./benchmarks/awfy/run_benchmarks.sh [--backends=cpp,native-balanced] [--iters=N] [--samples=N]
 #
 # Backends:
 #   cpp     — C++ reference implementation
 #   hs      — Haskell (GHC -O2 compiled) reference implementation
 #   js      — JavaScript (Node.js) reference implementation
 #   ghci    — Haskell (runghc interpreted), available only when requested
-#   native  — tulam LLVM native compilation
+#   native             — tulam LLVM native compilation (balanced alias)
+#   native-balanced    — tulam LLVM native with the default balanced profile
+#   native-throughput  — tulam LLVM native with the throughput profile
 #
 # Adding new backends:
 #   1. Add a run_<backend>() function
@@ -69,7 +71,7 @@ for arg in "$@"; do
     --iters=*)    ITERS="${arg#*=}" ;;
     --samples=*)  SAMPLES="${arg#*=}" ;;
     --help)
-      echo "Usage: $0 [--backends=cpp,native] [--iters=N] [--samples=ODD]"
+      echo "Usage: $0 [--backends=cpp,native-balanced] [--iters=N] [--samples=ODD]"
       echo "Haskell and JavaScript references remain available via --backends."
       echo "The ghci reference runner is available only when named explicitly."
       exit 0 ;;
@@ -84,7 +86,8 @@ fi
 IFS=',' read -ra BACKEND_LIST <<< "$BACKENDS"
 
 for backend in "${BACKEND_LIST[@]}"; do
-  if [ "$backend" = "native" ]; then
+  if [ "$backend" = "native" ] || [ "$backend" = "native-balanced" ] \
+      || [ "$backend" = "native-throughput" ]; then
     source "$PROJECT_ROOT/tests/test_common.sh"
     resolve_tulam_compiler "$PROJECT_ROOT"
     break
@@ -117,7 +120,8 @@ run_cpp() {
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
-    echo $(( total / iters ))
+    awk -v total="$total" -v iterations="$iters" \
+      'BEGIN { printf "%.3f", total / iterations }'
   else
     echo "ERR"
   fi
@@ -143,7 +147,8 @@ run_js() {
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
-    echo $(( total / iters ))
+    awk -v total="$total" -v iterations="$iters" \
+      'BEGIN { printf "%.3f", total / iterations }'
   else
     echo "ERR"
   fi
@@ -183,7 +188,8 @@ run_hs() {
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
-    echo $(( total / iters ))
+    awk -v total="$total" -v iterations="$iters" \
+      'BEGIN { printf "%.3f", total / iterations }'
   else
     echo "ERR"
   fi
@@ -214,25 +220,36 @@ run_ghci() {
   local total
   total=$(echo "$output" | grep "^Total Runtime:" | head -1 | sed 's/[^0-9]//g')
   if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
-    echo $(( total / iters ))
+    awk -v total="$total" -v iterations="$iters" \
+      'BEGIN { printf "%.3f", total / iterations }'
   else
     echo "ERR"
   fi
 }
 
-run_native() {
+run_native_profile() {
   local bench=$1
   local iters=$2
+  local profile=$3
   local tlfile="$AWFY_DIR/AWFY_${bench}.tl"
-  local binary="/tmp/tulam_awfy_${bench}"
+  local binary="/tmp/tulam_awfy_${profile}_${bench}"
   if [ ! -f "$tlfile" ]; then
     echo "SKIP"
     return
   fi
-  if [ ! -x "$binary" ] || [ "$tlfile" -nt "$binary" ]; then
+  local rebuild=0
+  if [ ! -x "$binary" ] || [ "$tlfile" -nt "$binary" ] \
+      || [ "$TULAM_BIN" -nt "$binary" ]; then
+    rebuild=1
+  elif [ -n "$(find "$PROJECT_ROOT/lib" "$PROJECT_ROOT/runtime/LLVM" \
+      -type f \( -name '*.tl' -o -name '*.cpp' -o -name '*.hpp' \) \
+      -newer "$binary" -print -quit)" ]; then
+    rebuild=1
+  fi
+  if [ "$rebuild" -eq 1 ]; then
     if ! (cd "$PROJECT_ROOT" && "$TULAM_BIN" build "$tlfile" \
         --backend native --entry main --output "$binary" --color never \
-        --fp-contract=off) \
+        --fp-contract=off --memory-profile="$profile") \
         > /dev/null 2>&1 || [ ! -x "$binary" ]; then
       echo "ERR"
       return
@@ -260,6 +277,21 @@ run_native() {
   fi
 }
 
+run_backend() {
+  local backend=$1
+  local bench=$2
+  local iters=$3
+  case "$backend" in
+    native|native-balanced) run_native_profile "$bench" "$iters" balanced ;;
+    native-throughput) run_native_profile "$bench" "$iters" throughput ;;
+    cpp) run_cpp "$bench" "$iters" ;;
+    hs) run_hs "$bench" "$iters" ;;
+    js) run_js "$bench" "$iters" ;;
+    ghci) run_ghci "$bench" "$iters" ;;
+    *) echo "ERR" ;;
+  esac
+}
+
 # Run one full benchmark invocation as a process/JIT warm-up, then report the
 # median of independent self-timed samples. Native compilation is cached above
 # and is never included in a sample.
@@ -268,18 +300,28 @@ run_sampled() {
   local bench=$2
   local iters=$3
   local warmup
-  warmup=$(run_$backend "$bench" "$iters")
+  warmup=$(run_backend "$backend" "$bench" "$iters")
   if [ "$warmup" = "ERR" ] || [ "$warmup" = "SKIP" ]; then
     echo "$warmup"
+    return
+  fi
+  if ! awk -v value="$warmup" \
+      'BEGIN { exit !(value ~ /^[0-9]+([.][0-9]+)?$/ && value > 0) }'; then
+    echo "ERR"
     return
   fi
 
   local values=()
   local sample value
   for ((sample = 0; sample < SAMPLES; sample++)); do
-    value=$(run_$backend "$bench" "$iters")
+    value=$(run_backend "$backend" "$bench" "$iters")
     if [ "$value" = "ERR" ] || [ "$value" = "SKIP" ]; then
       echo "$value"
+      return
+    fi
+    if ! awk -v result="$value" \
+        'BEGIN { exit !(result ~ /^[0-9]+([.][0-9]+)?$/ && result > 0) }'; then
+      echo "ERR"
       return
     fi
     values+=("$value")
@@ -294,7 +336,7 @@ run_sampled() {
 
 # Column widths
 COL_BENCH=14
-COL_RESULT=12
+COL_RESULT=18
 
 pad_right() {
   printf "%-${1}s" "$2"
@@ -310,13 +352,12 @@ format_us() {
     echo "$us"
     return
   fi
-  if [ "$us" -ge 1000000 ]; then
-    echo "$(( us / 1000000 )).$(( (us / 100000) % 10 ))s"
-  elif [ "$us" -ge 1000 ]; then
-    echo "$(( us / 1000 )).$(( (us / 100) % 10 ))ms"
-  else
-    echo "${us}us"
-  fi
+  awk -v value="$us" 'BEGIN {
+    if (value >= 1000000) printf "%.1fs", value / 1000000
+    else if (value >= 1000) printf "%.1fms", value / 1000
+    else if (value < 10) printf "%.3fus", value
+    else printf "%.1fus", value
+  }'
 }
 
 contains_backend() {
@@ -334,12 +375,14 @@ echo "===== AWFY Benchmark Suite ====="
 echo "Iterations: $ITERS small / 100 Storage / 3 heavy per benchmark"
 echo "Sampling:   1 warm-up + median of $SAMPLES runs"
 echo "Backends:   ${BACKEND_LIST[*]}"
-if contains_backend "native"; then
+if contains_backend "native" || contains_backend "native-balanced" \
+    || contains_backend "native-throughput"; then
   echo "Tulam FP:  contraction off"
 fi
 echo ""
 
-if contains_backend "native" && [ "$ITERS" -ne 1000 ]; then
+if { contains_backend "native" || contains_backend "native-balanced" \
+    || contains_backend "native-throughput"; } && [ "$ITERS" -ne 1000 ]; then
   echo "ERROR: --iters cannot change native Tulam's self-timed iteration count."
   echo "Use the canonical 1000 small iterations (100 Storage; 3 heavy), or omit native."
   exit 2
@@ -368,6 +411,12 @@ RATIO_LABELS=()
 if contains_backend "native" && contains_backend "cpp"; then
   RATIO_PAIRS+=("native:cpp"); RATIO_LABELS+=("nat/cpp")
 fi
+if contains_backend "native-balanced" && contains_backend "cpp"; then
+  RATIO_PAIRS+=("native-balanced:cpp"); RATIO_LABELS+=("bal/cpp")
+fi
+if contains_backend "native-throughput" && contains_backend "cpp"; then
+  RATIO_PAIRS+=("native-throughput:cpp"); RATIO_LABELS+=("thr/cpp")
+fi
 if contains_backend "native" && contains_backend "hs"; then
   RATIO_PAIRS+=("native:hs"); RATIO_LABELS+=("nat/hs")
 fi
@@ -385,7 +434,8 @@ format_ratio() {
     echo "-"
     return
   fi
-  if ! [ "$den" -gt 0 ] 2>/dev/null; then
+  if ! awk -v value="$den" \
+      'BEGIN { exit !(value ~ /^[0-9]+([.][0-9]+)?$/ && value > 0) }'; then
     echo "-"
     return
   fi
@@ -475,7 +525,8 @@ geomean_ratio() {
       for (bench in benches) {
         n = values[bench SUBSEP numerator]
         d = values[bench SUBSEP denominator]
-        if (n ~ /^[0-9]+$/ && d ~ /^[0-9]+$/ && n > 0 && d > 0) {
+        if (n ~ /^[0-9]+([.][0-9]+)?$/ &&
+            d ~ /^[0-9]+([.][0-9]+)?$/ && n > 0 && d > 0) {
           sum_logs += log(n / d)
           count += 1
         }

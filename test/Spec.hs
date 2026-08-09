@@ -64,6 +64,7 @@ import Backends.LLVM.LIR (LType(..))
 import qualified Backends.LLVM.LIR as LIR
 import Backends.LLVM.LIRNamespace (namespaceLIRModule)
 import Backends.LLVM.ProviderPlan
+import Compiler.TargetProvider
 import Compiler.JITProtocol
 import Compiler.Toolchain (pinnedLLVMVersion)
 import Data.Aeson (eitherDecode, encode)
@@ -622,9 +623,24 @@ main = do
                             llvmValueType providerPlan (Id "Float64") `shouldBe` LTFloat64
                             llvmValueType providerPlan (Id "String") `shouldBe` LTPtr
                             llvmReturnType providerPlan (Id "Unit") `shouldBe` LTVoid
+                            providerLifetimeClass (llvmLifetimeRep providerPlan (Id "Int"))
+                                `shouldBe` Immediate
+                            providerLifetimeClass (llvmLifetimeRep providerPlan (Id "String"))
+                                `shouldBe` Dynamic
+                            providerLifetimeClass (llvmLifetimeRep providerPlan (Id "Ordering"))
+                                `shouldBe` Immortal
                             Map.lookup "__add_i64" (llvmExternMap providerPlan)
                                 `shouldBe` Just (ExternInfo [LTInt64, LTInt64]
-                                    LTInt64 (EKInline "add"))
+                                    LTInt64 (EKInline "add")
+                                    [False, False] False)
+                            case Map.lookup "__string_concat"
+                                (llvmExternMap providerPlan) of
+                              Nothing -> expectationFailure
+                                "missing declarative String extern"
+                              Just stringExtern -> do
+                                eiParamChecked stringExtern
+                                  `shouldBe` [True, True]
+                                eiRetChecked stringExtern `shouldBe` True
 
             it "prunes operations only after validating the complete target schema" $ do
                 let env = currentEnvironment st
@@ -703,7 +719,8 @@ main = do
                         llvmValueType providerPlan (Id "Int") `shouldBe` LTInt32
                         Map.lookup "__add_i64" (llvmExternMap providerPlan)
                             `shouldBe` Just (ExternInfo [LTInt32, LTInt32]
-                                LTInt32 (EKInline "sub"))
+                                LTInt32 (EKInline "sub")
+                                [False, False] False)
 
             it "closes provider reachability from the final specialized Stage-R graph" $ do
                 loaded <- evalStateT

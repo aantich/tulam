@@ -8,6 +8,7 @@ module Backends.LLVM.NativeArtifact
   ( NativeArtifact(..)
   , buildNativeArtifact
   , computeNullaryAsNull
+  , computeProvenAcyclicNames
   ) where
 
 import qualified Data.HashMap.Strict as Map
@@ -18,6 +19,7 @@ import Control.Monad.IO.Class (liftIO)
 import Data.List (foldl', intercalate, nub)
 import Data.Maybe (fromMaybe)
 
+import Backends.LLVM.LIR (LType)
 import Backends.LLVM.ProviderPlan
 import ClassDispatch
 import CLM (CLMExpr(..), CLMLam(..))
@@ -25,6 +27,13 @@ import CLMOptimize (CLMOptResult, clmSize)
 import CompileDriver
 import Compiler.RuntimeCore
 import Compiler.RuntimePipeline
+import Compiler.SemanticType
+  ( SemanticConstructor(..)
+  , SemanticField(..)
+  , SemanticTypeDescriptor(..)
+  , TypeCategory(..)
+  , TypeCode(..)
+  )
 import Compiler.TargetProvider (TargetProviderPlan(..))
 import EffectCore (EffectOperationId(..))
 import EffectLowering
@@ -46,6 +55,8 @@ import TypeCheck (toStageRLambda)
 data NativeArtifact = NativeArtifact
   { nativeArtifactCore :: RuntimeCoreProgram
   , nativeArtifactProviderPlan :: LLVMProviderPlan
+  , nativeArtifactTypeStorage :: Map.HashMap Name LType
+  , nativeArtifactAcyclicNames :: Set.HashSet Name
   , nativeArtifactNullaryConstructors :: Set.HashSet Name
   , nativeArtifactClassLayouts :: Map.HashMap Name (Int, Int)
   , nativeArtifactOptimizationResults :: [CLMOptResult]
@@ -316,6 +327,14 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                         ])
                     Right providerPlan -> do
                       let nullaryConstructors = computeNullaryAsNull env
+                          typeStorage = Map.union
+                            (Map.fromList
+                              [ (typeName, llvmValueType providerPlan (Id typeName))
+                              | typeName <- Map.keys (types env)
+                              ])
+                            (llvmCLMValueTypes providerPlan)
+                          acyclicNames = computeProvenAcyclicNames
+                            (semanticTypes env)
                       emitCompilerEvent Trace stageTargetPlanning EventSummary
                         "constructor-layout" "froze native constructor layout"
                         Nothing
@@ -325,6 +344,8 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
                       pure $ Right $ NativeArtifact
                         { nativeArtifactCore = closedCore
                       , nativeArtifactProviderPlan = providerPlan
+                      , nativeArtifactTypeStorage = typeStorage
+                      , nativeArtifactAcyclicNames = acyclicNames
                       , nativeArtifactNullaryConstructors = nullaryConstructors
                       , nativeArtifactClassLayouts = classLayouts
                       , nativeArtifactOptimizationResults =
@@ -617,6 +638,65 @@ computeNullaryAsNull env = Set.fromList $ concatMap findNullConstructor $
       case [name | (name, True) <- constructorsForType] of
         [singleNullary] -> [singleNullary]
         _ -> []
+
+-- | Prove which closed nominal object graphs cannot reach mutable storage.
+-- The greatest fixed point deliberately admits recursive immutable data such
+-- as @Disk = None | Cons Int Disk@. Generic, opaque, class, higher-order, and
+-- unknown representations remain outside the proof and therefore retain the
+-- cycle-capable runtime layout.
+computeProvenAcyclicNames
+  :: Map.HashMap Name SemanticTypeDescriptor
+  -> Set.HashSet Name
+computeProvenAcyclicNames descriptors = Set.union provenTypes provenConstructors
+  where
+    candidates = Map.filter eligible descriptors
+    initial = Set.fromList (Map.keys candidates)
+    provenTypes = settle initial
+    settle current =
+      let next = Set.filter
+            (maybe False (descriptorIsAcyclic current) . (`Map.lookup` candidates))
+            current
+      in if next == current then current else settle next
+    provenConstructors = Set.fromList
+      [ semanticConstructorName constructor
+      | typeName <- Set.toList provenTypes
+      , Just descriptor <- [Map.lookup typeName candidates]
+      , constructor <- semanticTypeConstructors descriptor
+      ]
+
+    eligible descriptor
+      | not (null (semanticTypeParameters descriptor)) = False
+      | otherwise = case semanticTypeCategory descriptor of
+          PrimitiveType -> True
+          DataType -> True
+          OpaqueType -> False
+          ClassType _ -> False
+
+    descriptorIsAcyclic proven descriptor = case semanticTypeCategory descriptor of
+      PrimitiveType -> True
+      DataType -> all (constructorIsAcyclic proven)
+        (semanticTypeConstructors descriptor)
+      _ -> False
+
+    constructorIsAcyclic proven = all
+      (fieldIsAcyclic proven)
+      . semanticConstructorFields
+
+    fieldIsAcyclic proven field = not (semanticFieldRuntimeRelevant field)
+      || codeIsAcyclic proven (semanticFieldType field)
+
+    codeIsAcyclic proven code = case code of
+      TCUniverse _ -> True
+      TCBound _ -> False
+      TCFree name -> Set.member name proven
+      TCNominal _ name arguments -> Set.member name proven
+        && all (codeIsAcyclic proven) arguments
+      TCPi _ _ _ -> False
+      TCTelescope fields -> all (codeIsAcyclic proven . snd) fields
+      TCEffect _ _ -> False
+      TCRowEmpty -> True
+      TCRowExtend _ fieldType tailRow -> codeIsAcyclic proven fieldType
+        && codeIsAcyclic proven tailRow
 
 artifactDiagnostic
   :: String -> StageId -> DiagnosticCategory -> String -> String -> Diagnostic

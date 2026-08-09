@@ -88,12 +88,28 @@ namespaceLIRModule prefix lirModule = lirModule
       LShl left right -> LShl (renameOperand left) (renameOperand right)
       LAShr left right -> LAShr (renameOperand left) (renameOperand right)
       LLShr left right -> LLShr (renameOperand left) (renameOperand right)
+      LReuseOrAlloc candidate layout fields ->
+        LReuseOrAlloc (renameOperand candidate) layout fields
       LStore object value index ->
         LStore (renameOperand object) (renameOperand value) index
+      LReplaceField object value index ->
+        LReplaceField (renameOperand object) (renameOperand value) index
       LLoad object index valueType ->
         LLoad (renameOperand object) index valueType
+      LLoadOwned object index ->
+        LLoadOwned (renameOperand object) index
+      LLoadUnmanaged object index valueType ->
+        LLoadUnmanaged (renameOperand object) index valueType
       LGetTag object -> LGetTag (renameOperand object)
+      LTagEquals tag object -> LTagEquals tag (renameOperand object)
+      LLayoutEquals layouts object ->
+        LLayoutEquals layouts (renameOperand object)
       LFree object -> LFree (renameOperand object)
+      LRetain object -> LRetain (renameOperand object)
+      LRelease object -> LRelease (renameOperand object)
+      LRetainChecked object -> LRetainChecked (renameOperand object)
+      LReleaseChecked object -> LReleaseChecked (renameOperand object)
+      LPromoteShared object -> LPromoteShared (renameOperand object)
       LStoreRaw pointer value valueType ->
         LStoreRaw (renameOperand pointer) (renameOperand value) valueType
       LLoadRaw pointer valueType -> LLoadRaw (renameOperand pointer) valueType

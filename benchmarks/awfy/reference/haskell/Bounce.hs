@@ -3,25 +3,25 @@
 module Main where
 
 import Control.Monad (when, forM_)
-import Control.Monad.ST
-import Data.Array.ST
-import Data.STRef
+import Data.Array.IO
+import Data.IORef
 import GHC.Clock (getMonotonicTimeNSec)
 import System.Environment (getArgs)
 
 -- LCG random: (seed * 1309 + 13849) .&. 65535
-nextRandom :: STRef s Int -> ST s Int
+nextRandom :: IORef Int -> IO Int
 nextRandom seedRef = do
-  s <- readSTRef seedRef
+  s <- readIORef seedRef
   let s' = (s * 1309 + 13849) `mod` 65536
-  writeSTRef seedRef s'
+  writeIORef seedRef s'
   return s'
 
 -- Ball state: flat array, 4 ints per ball (x, y, xVel, yVel)
-bounce :: Int -> Int
-bounce ballCount = runST $ do
-  seed <- newSTRef (74755 :: Int)
-  balls <- newArray_ (0, ballCount * 4 - 1) :: ST s (STUArray s Int Int)
+{-# NOINLINE bounce #-}
+bounce :: Int -> IO Int
+bounce ballCount = do
+  seed <- newIORef (74755 :: Int)
+  balls <- newArray_ (0, ballCount * 4 - 1) :: IO (IOUArray Int Int)
 
   -- Initialize balls
   forM_ [0 .. ballCount - 1] $ \i -> do
@@ -34,7 +34,7 @@ bounce ballCount = runST $ do
     writeArray balls (i * 4 + 2) (xVel `mod` 300 - 150)
     writeArray balls (i * 4 + 3) (yVel `mod` 300 - 150)
 
-  bouncesRef <- newSTRef (0 :: Int)
+  bouncesRef <- newIORef (0 :: Int)
 
   -- Run 50 timesteps
   forM_ [1 .. 50 :: Int] $ \_ -> do
@@ -52,18 +52,15 @@ bounce ballCount = runST $ do
       writeArray balls (j * 4 + 1) y1
       writeArray balls (j * 4 + 2) xv1
       writeArray balls (j * 4 + 3) yv1
-      when (b1 || b2) $ modifySTRef' bouncesRef (+ 1)
+      when (b1 || b2) $ modifyIORef' bouncesRef (+ 1)
 
-  readSTRef bouncesRef
+  readIORef bouncesRef
 
 bounceWall :: Int -> Int -> Int -> (Int, Int, Bool)
 bounceWall pos vel limit =
   let (p1, v1, b1) = if pos > limit then (limit, negate (abs vel), True) else (pos, vel, False)
       (p2, v2, b2) = if p1 < 0 then (0, abs v1, True) else (p1, v1, False)
   in (p2, v2, b1 || b2)
-
-benchmark :: Int -> Int
-benchmark _ = bounce 100
 
 verify :: Int -> Bool
 verify r = r == 1331
@@ -72,17 +69,19 @@ main :: IO ()
 main = do
   args <- getArgs
   let numIters   = case args of { (n:_) -> read n; _ -> 10 }
-      innerIters = case args of { (_:i:_) -> read i; _ -> 1 }
-  totalUs <- runBench numIters innerIters
+      _innerIters = case args of { (_:i:_) -> read i; _ -> 1 }
+  ballCountRef <- newIORef (100 :: Int)
+  totalUs <- runBench numIters ballCountRef
   putStrLn $ "Total Runtime: " ++ show totalUs ++ "us"
 
-runBench :: Int -> Int -> IO Integer
-runBench numIters inner = go numIters 0
+runBench :: Int -> IORef Int -> IO Integer
+runBench numIters ballCountRef = go numIters 0
   where
     go 0 !acc = return acc
     go n !acc = do
       t0 <- getMonotonicTimeNSec
-      let !result = benchmark inner
+      ballCount <- readIORef ballCountRef
+      !result <- bounce ballCount
       when (not (verify result)) $
         putStrLn $ "ERROR: verification failed, got " ++ show result
       t1 <- getMonotonicTimeNSec

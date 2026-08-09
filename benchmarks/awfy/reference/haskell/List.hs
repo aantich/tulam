@@ -3,6 +3,7 @@
 module Main where
 
 import GHC.Clock (getMonotonicTimeNSec)
+import Data.IORef
 import System.Environment (getArgs)
 
 data Element = Nil | Cons !Int Element
@@ -31,11 +32,12 @@ tailFn x y z
     tl Nil        = Nil
     tl (Cons _ r) = r
 
+{-# NOINLINE benchmark #-}
 benchmark :: Int -> Int
-benchmark _ =
-  let x = makeList 15
-      y = makeList 10
-      z = makeList 6
+benchmark size =
+  let x = makeList size
+      y = makeList (size - 5)
+      z = makeList (size - 9)
   in listLength (tailFn x y z)
 
 verify :: Int -> Bool
@@ -45,17 +47,19 @@ main :: IO ()
 main = do
   args <- getArgs
   let numIters   = case args of { (n:_) -> read n; _ -> 10 }
-      innerIters = case args of { (_:i:_) -> read i; _ -> 1 }
-  totalUs <- runBench numIters innerIters
+      _innerIters = case args of { (_:i:_) -> read i; _ -> 1 }
+  sizeRef <- newIORef (15 :: Int)
+  totalUs <- runBench numIters sizeRef
   putStrLn $ "Total Runtime: " ++ show totalUs ++ "us"
 
-runBench :: Int -> Int -> IO Integer
-runBench numIters inner = go numIters 0
+runBench :: Int -> IORef Int -> IO Integer
+runBench numIters sizeRef = go numIters 0
   where
     go 0 !acc = return acc
     go n !acc = do
       t0 <- getMonotonicTimeNSec
-      let !result = benchmark inner
+      size <- readIORef sizeRef
+      let !result = benchmark size
       if not (verify result)
         then putStrLn "ERROR: verification failed"
         else return ()

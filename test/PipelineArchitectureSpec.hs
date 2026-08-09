@@ -5,7 +5,7 @@ module PipelineArchitectureSpec (pipelineArchitectureTests) where
 import Test.Hspec
 
 import CLM
-import CLMOptimize (CLMOptResult(..), optimizeCLMProgram)
+import CLMOptimize (CLMOptResult(..), freeVarsCLM, optimizeCLMProgram)
 import Compiler.RuntimeCore
 import Compiler.RuntimePipeline
 import EffectCore
@@ -15,6 +15,7 @@ import Surface (ConsTag(..), Expr(..), Literal(..))
 
 import qualified Data.HashMap.Strict as Map
 import qualified Data.HashSet as Set
+import qualified Data.Set as OrderedSet
 
 pipelineArchitectureTests :: Spec
 pipelineArchitectureTests = describe "canonical compiled pipeline" $ do
@@ -40,6 +41,64 @@ pipelineArchitectureTests = describe "canonical compiled pipeline" $ do
       Map.lookup "main" optimized `shouldBe`
         Just (CLMLam [] $
           CLMAPP (CLMID "identity") [CLMERR "observable" origin])
+
+    it "inlines checked values while preserving one evaluation of effectful bodies" $ do
+      let checkedY = CLMTYPED (CLMID "y") (CLMID "Int")
+          functions = Map.fromList
+            [ ("observeThenReturn", CLMLam [("x", CLMID "Int")] $
+                CLMPROG
+                  [ CLMAPP (CLMID "observe") [CLMID "x"]
+                  , CLMID "x"
+                  ])
+            , ("main", CLMLam [] $
+                CLMAPP (CLMID "observeThenReturn") [checkedY])
+            ]
+          flags = OptFlags True False False False False True
+          (optimized, _) = optimizeCLMProgram flags functions
+      Map.lookup "main" optimized `shouldBe`
+        Just (CLMLam [] $
+          CLMPROG
+            [ CLMAPP (CLMID "observe") [checkedY]
+            , checkedY
+            ])
+
+    it "freshens nested binders so inlining cannot capture caller variables" $ do
+      let functions = Map.fromList
+            [ ("nested", CLMLam [("x", CLMID "Int")] $
+                CLMAPP (CLMLAM (CLMLam [("y", CLMID "Int")] (CLMID "x")))
+                  [CLMLIT (LInt 0)])
+            , ("main", CLMLam [] $
+                CLMAPP (CLMID "nested")
+                  [CLMTYPED (CLMID "y") (CLMID "Int")])
+            ]
+          flags = OptFlags True False False False False True
+          (optimized, _) = optimizeCLMProgram flags functions
+      case Map.lookup "main" optimized of
+        Just (CLMLam [] body) ->
+          OrderedSet.member "y" (freeVarsCLM body) `shouldBe` True
+        other -> expectationFailure $ "unexpected optimized main: " ++ show other
+
+    it "uses sequential CLMPROG scope for closure capture analysis" $ do
+      let body = CLMPROG
+            [ CLMBIND "local" (CLMID "outside")
+            , CLMAPP (CLMID "observe") [CLMID "local"]
+            ]
+      freeVarsCLM body `shouldBe`
+        OrderedSet.fromList ["observe", "outside"]
+
+    it "does not unroll mutually recursive helpers while inlining" $ do
+      let functions = Map.fromList
+            [ ("left", CLMLam [("x", CLMID "Int")] $
+                CLMAPP (CLMID "right") [CLMID "x"])
+            , ("right", CLMLam [("x", CLMID "Int")] $
+                CLMAPP (CLMID "left") [CLMID "x"])
+            , ("main", CLMLam [] $
+                CLMAPP (CLMID "left") [CLMLIT (LInt 1)])
+            ]
+          flags = OptFlags True False False False False True
+          (optimized, _) = optimizeCLMProgram flags functions
+      Map.lookup "main" optimized `shouldBe`
+        Just (CLMLam [] (CLMAPP (CLMID "left") [CLMLIT (LInt 1)]))
 
     it "preserves observable failures during dead-code elimination" $ do
       let origin = SourceInfo 4 2 "optimizer.tl" ""

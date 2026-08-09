@@ -9,9 +9,9 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 116,
-        "programs": 174,
-        "resultRows": 174,
-        "passRows": 160,
+        "programs": 182,
+        "resultRows": 182,
+        "passRows": 168,
         "knownGapRows": 14,
         "failures": 0,
         "unexpectedPasses": 0
@@ -60,16 +60,43 @@
       "kind": "semantic",
       "command": ["stack", "test"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 711},
+      "expected": {"policy": "all-discovered-pass", "minimumDiscovered": 770},
       "timeoutSeconds": 600,
       "requires": ["stack", "ghc", "tulam-toolchain"]
+    },
+    {
+      "name": "native-memory-runtime",
+      "kind": "runtime-acceptance",
+      "command": ["./tests/run_memory.sh"],
+      "backends": ["llvm"],
+      "expected": {"policy": "exact-pass-count", "checks": 17, "failures": 0},
+      "timeoutSeconds": 120,
+      "requires": ["tulam-toolchain", "python3"]
+    },
+    {
+      "name": "native-memory-sanitizers",
+      "kind": "runtime-acceptance",
+      "command": ["env", "TULAM_MEMORY_SANITIZE=1", "./tests/run_memory.sh"],
+      "backends": ["llvm"],
+      "expected": {"policy": "exact-pass-count", "checks": 17, "failures": 0},
+      "timeoutSeconds": 180,
+      "requires": ["tulam-toolchain", "python3"]
+    },
+    {
+      "name": "tulam-memory-profiles",
+      "kind": "source-runtime-acceptance",
+      "command": ["./tests/run_memory_tulam.sh"],
+      "backends": ["llvm"],
+      "expected": {"policy": "exact-pass-count", "profiles": 4, "failures": 0},
+      "timeoutSeconds": 300,
+      "requires": ["stack", "tulam-toolchain", "python3"]
     },
     {
       "name": "phase-source-conformance",
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 38, "nativeAssertions": 212, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 46, "nativeAssertions": 251, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "tulam-toolchain"]
     },
