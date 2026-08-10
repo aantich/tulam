@@ -88,6 +88,10 @@ must use the normative surface language and terminology above:
   conformance checklist; grammar lives only in the language reference.
 - [UnifiedTypeDesign.md](UnifiedTypeDesign.md): closed typed elaboration
   architecture and pass invariants.
+- [SemanticFrontendImplementationPlan.md](SemanticFrontendImplementationPlan.md):
+  dedicated source/CST/HIR, typed elaboration database, strict-seal,
+  compiler-service, and incremental migration plan. Phase order and status
+  remain owned by `ImplementationPlan.md`.
 - [LanguageAnalysis.md](LanguageAnalysis.md): resolved design audit and remaining
   research questions.
 - [InteropDesign.md](InteropDesign.md), [InteropPattern.md](InteropPattern.md), and

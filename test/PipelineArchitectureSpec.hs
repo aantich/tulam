@@ -20,6 +20,77 @@ import qualified Data.Set as OrderedSet
 pipelineArchitectureTests :: Spec
 pipelineArchitectureTests = describe "canonical compiled pipeline" $ do
   describe "artifact-local runtime-core optimization" $ do
+    describe "capture-avoiding CLM substitution" $ do
+      it "freshens a lambda binder that occurs free in the replacement" $ do
+        let lambda = CLMLam [("x", CLMID "Int")] $
+              CLMLAM (CLMLam [("y", CLMID "Int")] (CLMID "x"))
+        case applyCLMLam lambda [CLMID "y"] of
+          CLMLAM (CLMLam [(binder, _)] body) -> do
+            binder `shouldNotBe` "y"
+            body `shouldBe` CLMID "y"
+            freeVariablesCLM body `shouldBe` OrderedSet.singleton "y"
+          other -> expectationFailure $ "unexpected reduced lambda: " ++ show other
+
+      it "respects sequential CLMBIND scope without capturing a replacement" $ do
+        let expression = CLMPROG
+              [ CLMBIND "y" (CLMLIT (LInt 1))
+              , CLMID "x"
+              ]
+            reduced = betaReduceCLM ("x", CLMID "y") expression
+        case reduced of
+          CLMPROG [CLMBIND binder _, CLMID result] -> do
+            binder `shouldNotBe` "y"
+            result `shouldBe` "y"
+            freeVariablesCLM reduced `shouldBe` OrderedSet.singleton "y"
+          other -> expectationFailure $ "unexpected sequential substitution: " ++ show other
+
+      it "keeps a sequential binder shadowing the substitution domain" $ do
+        let expression = CLMPROG
+              [ CLMBIND "x" (CLMLIT (LInt 1))
+              , CLMID "x"
+              ]
+            reduced = betaReduceCLM ("x", CLMLIT (LInt 99)) expression
+        reduced `shouldBe` expression
+        freeVariablesCLM reduced `shouldBe` OrderedSet.empty
+
+      it "substitutes dependent binder types left-to-right" $ do
+        let expression = CLMLAM (CLMLam
+              [ ("a", CLMID "x")
+              , ("y", CLMID "a")
+              ] (CLMID "x"))
+            reduced = betaReduceCLM ("x", CLMID "y") expression
+        case reduced of
+          CLMLAM (CLMLam [("a", firstType), (second, secondType)] body) -> do
+            firstType `shouldBe` CLMID "y"
+            second `shouldNotBe` "y"
+            secondType `shouldBe` CLMID "a"
+            body `shouldBe` CLMID "y"
+          other -> expectationFailure $ "unexpected telescope substitution: " ++ show other
+
+      it "treats handler lets and return binders as lexical scopes" $ do
+        let operation = EffectOperationId "State" "get"
+            handler = CLMHandler
+              { clmHandlerName = "Scoped"
+              , clmHandlerSlot = EffectSlotId "state" "State"
+              , clmHandlerEffect = Id "State"
+              , clmHandlerMode = ResumptionAbort
+              , clmHandlerLets = [("state", CLMLIT (LInt 1))]
+              , clmHandlerOperations = [(operation, CLMID "x")]
+              , clmHandlerReturn = Just ("result", CLMID "x")
+              , clmHandlerFinally = Just (CLMID "x")
+              }
+            reduced = betaReduceCLM ("x", CLMID "state")
+              (CLMHANDLE CLMEMPTY handler)
+        case reduced of
+          CLMHANDLE _ handler' -> do
+            let [(letBinder, _)] = clmHandlerLets handler'
+                [(_, operationBody)] = clmHandlerOperations handler'
+            letBinder `shouldNotBe` "state"
+            operationBody `shouldBe` CLMID "state"
+            clmHandlerReturn handler' `shouldBe` Just ("result", CLMID "state")
+            clmHandlerFinally handler' `shouldBe` Just (CLMID "state")
+          other -> expectationFailure $ "unexpected handler substitution: " ++ show other
+
     it "optimizes the exact closed function map without compiler state" $ do
       let functions = Map.singleton "main" $ CLMLam [] $
             CLMAPP (CLMID "+") [CLMLIT (LInt 20), CLMLIT (LInt 22)]

@@ -50,6 +50,7 @@ import Logs (SourceInfo)
 import Monomorphize (monomorphizeLambdas, buildHandlerOpsMap)
 import Specialize (specializeLambdas)
 import TypeCheck (toStageRLambda)
+import Compiler.PlanningLambda (planningValueParams)
 
 -- | A compilation plan: the minimal set of functions, instances, externs,
 -- and types needed to compile the given entry points.
@@ -249,10 +250,7 @@ buildCompilationPlanWithRoots debug entryPoints compilerRoots targetName monoLev
         stageRIssues = nub $
             concatMap requireStageR
                 [ (key, lam)
-                | (key, lam) <- Map.toList usedLams
-                , not (hasImplicit lam || hasOpenRequirements lam
-                    || lambdaHasSemanticImplicit lam
-                      (lookupLambdaBinderInfo key env))
+                | (key, lam) <- Map.toList compiledFuncs
                 ]
             ++ concatMap checkExistingStageR (Map.toList usedInsts)
         requireStageR item@(key, _) = case stageRFor item of
@@ -382,8 +380,8 @@ rewriteStageRFunctionCalls plannedFunctions lambda = lambda
       ETuple fields layout ty -> ETuple (Prelude.map rewriteField fields) layout ty
       EConstructor tag fields layout ty -> EConstructor tag
         (Prelude.map rewriteField fields) layout ty
-      EExistentialPack witnesses hidden payload layout ty -> EExistentialPack
-        witnesses hidden (rewrite payload) layout ty
+      EExistentialPack witnesses hidden payloadBinders payload layout ty ->
+        EExistentialPack witnesses hidden payloadBinders (rewrite payload) layout ty
       EExistentialUnpack hidden binder package bodyExpr layout ty ->
         EExistentialUnpack hidden binder (rewrite package) (rewrite bodyExpr)
           layout ty
@@ -442,9 +440,8 @@ rewriteStageRFunctionCalls plannedFunctions lambda = lambda
           matches =
             [ candidate
             | candidate@(_, candidateLambda) <- candidates
-            , let parameterTypes = Prelude.map (stripType . typ) $
-                    Prelude.drop (Prelude.length (lamRequires candidateLambda)) $
-                      Prelude.filter isRuntimeVar (params candidateLambda)
+            , let parameterTypes = Prelude.map (stripType . typ)
+                    (planningValueParams candidateLambda)
             , let evidencePrefix = Prelude.length argumentTypes - Prelude.length parameterTypes
             , evidencePrefix >= 0
             , evidencePrefix <= Prelude.length (lamRequires candidateLambda)
@@ -468,7 +465,7 @@ rewriteStageRFunctionCalls plannedFunctions lambda = lambda
       EArray _ ty -> ty
       ETuple _ _ ty -> ty
       EConstructor _ _ _ ty -> ty
-      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ _ ty -> ty
       EExistentialUnpack _ _ _ _ _ ty -> ty
       EUnary _ _ ty -> ty
       EBinary _ _ _ ty -> ty
@@ -709,7 +706,7 @@ collectStageRArtifactRefs planned lam = nub (go (elabLamBody lam))
       EVector values -> Prelude.concatMap go values
       ETuple fields _ _ -> Prelude.concatMap (go . elabFieldValue) fields
       EConstructor _ fields _ _ -> Prelude.concatMap (go . elabFieldValue) fields
-      EExistentialPack _ _ payload _ _ -> go payload
+      EExistentialPack _ _ _ payload _ _ -> go payload
       EExistentialUnpack _ _ package bodyExpr _ _ -> go package ++ go bodyExpr
       ESequence values -> Prelude.concatMap go values
       EBinding _ value -> go value
@@ -1057,7 +1054,7 @@ collectStageRInstanceRefs targetName env lam = nub (go (elabLamBody lam))
       EArray _ ty -> ty
       ETuple _ _ ty -> ty
       EConstructor _ _ _ ty -> ty
-      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ _ ty -> ty
       EExistentialUnpack _ _ _ _ _ ty -> ty
       EProject _ _ ty -> ty
       EIf _ _ _ ty -> ty
@@ -1103,7 +1100,7 @@ collectStageRInstanceRefs targetName env lam = nub (go (elabLamBody lam))
     go (EVector values) = Prelude.concatMap go values
     go (ETuple fields _ _) = Prelude.concatMap (go . elabFieldValue) fields
     go (EConstructor _ fields _ _) = Prelude.concatMap (go . elabFieldValue) fields
-    go (EExistentialPack _ _ payload _ _) = go payload
+    go (EExistentialPack _ _ _ payload _ _) = go payload
     go (EExistentialUnpack _ _ package bodyExpr _ _) = go package ++ go bodyExpr
     go (ESequence values) = Prelude.concatMap go values
     go (EBinding _ e) = go e
@@ -1175,7 +1172,7 @@ collectEvidenceIssuesR targetName env owner lam = go (elabLamBody lam)
       EArray _ ty -> ty
       ETuple _ _ ty -> ty
       EConstructor _ _ _ ty -> ty
-      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ _ ty -> ty
       EExistentialUnpack _ _ _ _ _ ty -> ty
       EUnary _ _ ty -> ty
       EBinary _ _ _ ty -> ty
@@ -1238,8 +1235,8 @@ collectEvidenceIssuesR targetName env owner lam = go (elabLamBody lam)
         ++ Prelude.concatMap (collectLexicalBinders . elabFieldValue) fields
       EConstructor _ fields _ _ -> Prelude.map elabFieldBinder fields
         ++ Prelude.concatMap (collectLexicalBinders . elabFieldValue) fields
-      EExistentialPack _ hidden payload _ _ -> hidden
-        ++ collectLexicalBinders payload
+      EExistentialPack _ hidden payloadBinders payload _ _ ->
+        hidden ++ payloadBinders ++ collectLexicalBinders payload
       EExistentialUnpack hidden payloadBinder package bodyExpr _ _ ->
         hidden ++ [payloadBinder] ++ collectLexicalBinders package
           ++ collectLexicalBinders bodyExpr
@@ -1368,7 +1365,7 @@ collectEvidenceIssuesR targetName env owner lam = go (elabLamBody lam)
       EVector values -> Prelude.concatMap go values
       ETuple fields _ _ -> Prelude.concatMap (go . elabFieldValue) fields
       EConstructor _ fields _ _ -> Prelude.concatMap (go . elabFieldValue) fields
-      EExistentialPack _ _ payload _ _ -> go payload
+      EExistentialPack _ _ _ payload _ _ -> go payload
       EExistentialUnpack _ _ package bodyExpr _ _ -> go package ++ go bodyExpr
       ESequence values -> Prelude.concatMap go values
       EBinding _ value -> go value
@@ -1430,7 +1427,7 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
     go (EVector es) = concatMap go es
     go (ETuple fields _ _) = concatMap (go . elabFieldValue) fields
     go (EConstructor _ fields _ _) = concatMap (go . elabFieldValue) fields
-    go (EExistentialPack _ _ payload _ _) = go payload
+    go (EExistentialPack _ _ _ payload _ _) = go payload
     go (EExistentialUnpack _ _ package bodyExpr _ _) = go package ++ go bodyExpr
     go (ESequence es) = concatMap go es
     go (EBinding _ e) = go e

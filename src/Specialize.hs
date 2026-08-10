@@ -29,6 +29,7 @@ import Data.List (intercalate, isPrefixOf)
 import Data.Maybe (mapMaybe, catMaybes, fromMaybe)
 
 import Surface
+import Compiler.PlanningLambda (planningValueArgs, planningValueParams)
 import State
 import Monomorphize (resolveImplicitCalls, inferExprTypeName)
 import TypeCheck (substTyVar)
@@ -291,8 +292,8 @@ checkCallSite st typeEnv funcName args
                     ++ show (length (Map.keys (ssAllInstances st))) ++ " keys)") []
             Just instLam ->
                 let variables = genericTypeVariables instLam
-                    valueParams = sourceValueParams instLam
-                    valueArgs = sourceValueArgs instLam args
+                    valueParams = planningValueParams instLam
+                    valueArgs = planningValueArgs instLam args
                     debug = ssDebug st
                 in if null variables
                         then dbg debug ("candidate " ++ show funcName
@@ -341,7 +342,7 @@ checkFunctionCallSiteExpected st typeEnv functionName arguments expectedResult =
       Nothing -> []
       Just functionLambda ->
         let variables = genericTypeVariables functionLambda
-            valueArguments = sourceValueArgs functionLambda arguments
+            valueArguments = planningValueArgs functionLambda arguments
         in if null variables
           then []
           else case inferFunctionTypeSubst (ssEnv st) typeEnv variables
@@ -362,7 +363,7 @@ checkFunctionCallSiteExpected st typeEnv functionName arguments expectedResult =
                   else [SpecCandidate SpecializeFunction specKey functionName
                     substitution]
   where
-    runtimeParams = sourceValueParams
+    runtimeParams = planningValueParams
 
 genericTypeVariables :: Lambda -> [Name]
 genericTypeVariables lambda = stableNub
@@ -765,8 +766,8 @@ rewriteExpr debug env allInstances allFunctions typeEnv = go
             Nothing -> Nothing
             Just instLam ->
                 let variables = genericTypeVariables instLam
-                    valParams = sourceValueParams instLam
-                    valueArgs = sourceValueArgs instLam args'
+                    valParams = planningValueParams instLam
+                    valueArgs = planningValueArgs instLam args'
                 in if null variables then Nothing
                    else case inferFunctionTypeSubst env typeEnv variables
                             valParams valueArgs Nothing of
@@ -788,8 +789,8 @@ rewriteExpr debug env allInstances allFunctions typeEnv = go
         Nothing -> Nothing
         Just functionLambda ->
           let variables = genericTypeVariables functionLambda
-              valueParams = sourceValueParams functionLambda
-              valueArguments = sourceValueArgs functionLambda arguments
+              valueParams = planningValueParams functionLambda
+              valueArguments = planningValueArgs functionLambda arguments
           in if null variables
             then Nothing
             else case inferFunctionTypeSubst env typeEnv variables valueParams
@@ -885,27 +886,6 @@ typedCalleeName expression = case expression of
   Typed inner _ -> typedCalleeName inner
   LevelConstrained _ inner -> typedCalleeName inner
   _ -> Nothing
-
--- Checked `requires` constraints are represented by leading evidence
--- parameters in planning lambdas. They are not source call arguments and must
--- not participate in concrete type inference or specialization matching.
-sourceValueParams :: Lambda -> [Var]
-sourceValueParams lambda = Prelude.drop (Prelude.length (lamRequires lambda))
-  (filter (not . isImplicitVar) (params lambda))
-
--- Checked planning calls may already carry one leading evidence argument for
--- each `requires` clause. Earlier Surface forms do not. Match against the
--- user-visible argument telescope in either representation while retaining
--- the original argument list in the rewritten call.
-sourceValueArgs :: Lambda -> [Expr] -> [Expr]
-sourceValueArgs lambda arguments
-  | Prelude.length arguments ==
-      Prelude.length valueParameters + evidenceCount =
-      Prelude.drop evidenceCount arguments
-  | otherwise = arguments
-  where
-    evidenceCount = Prelude.length (lamRequires lambda)
-    valueParameters = sourceValueParams lambda
 
 -- | Build handler ops map (mirrors Monomorphize.buildHandlerOpsMap).
 buildHandlerOpsMapForSpec :: Name -> Environment -> HashMap Name Lambda

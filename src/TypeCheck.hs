@@ -69,6 +69,7 @@ import ElabCore
 import ElabObligation
 import EffectCore
 import Evidence
+import Compiler.TypeTraversal
 import TypeElaborate (elaborateLambda)
 import CLM (CLMExpr(..), CLMLam(..), CLMPatternCheck(..), evalCLMPure, inferTypePure)
 import Logs hiding (mkLogPayload)
@@ -765,71 +766,6 @@ rowSubtractEffect row handledType =
       ("cannot select a unique handled effect from unresolved row tail " ++ showRow tailRow))
 
 -- ============================================================================
--- Generic Type-Expr Traversal Infrastructure (Phase 1)
--- ============================================================================
-
--- | Apply a function to all immediate type-relevant children of an Expr node,
--- reconstructing the node. Atoms (Meta, Id, U, Lit, RowEmpty) return self.
--- This is the single point of truth for "what children does a type-Expr have?"
-mapTypeChildren :: (Expr -> Expr) -> Expr -> Expr
-mapTypeChildren _ e@(Meta _)     = e
-mapTypeChildren _ e@(Id _)       = e
-mapTypeChildren _ e@(U _)        = e
-mapTypeChildren _ e@(Lit _)      = e
-mapTypeChildren _ e@RowEmpty     = e
-mapTypeChildren _ e@UNDEFINED    = e
-mapTypeChildren f (App c args)        = App (f c) (Prelude.map f args)
-mapTypeChildren f (Pi mn a b)         = Pi mn (f a) (f b)
-mapTypeChildren f (Sigma mn a b)      = Sigma mn (f a) (f b)
-mapTypeChildren f (Telescope fields)  = Telescope (Prelude.map (\(mn, e) -> (mn, f e)) fields)
-mapTypeChildren f (Exists binders payload) =
-  Exists (Prelude.map (\v -> v { typ = f (typ v) }) binders) (f payload)
-mapTypeChildren f (Unpack package witness payload bodyExpr) =
-  Unpack (f package) witness payload (f bodyExpr)
-mapTypeChildren f (ExistentialPack witnesses payload resultTy) =
-  ExistentialPack (Prelude.map f witnesses) (f payload) (f resultTy)
-mapTypeChildren f (RowExtend l t r)   = RowExtend l (f t) (f r)
-mapTypeChildren f (EffType r t)       = EffType (f r) (f t)
-mapTypeChildren f (NTuple fields)     = NTuple (Prelude.map (\(mn, e) -> (mn, f e)) fields)
-mapTypeChildren f (ConTuple ct exprs) = ConTuple ct (Prelude.map f exprs)
-mapTypeChildren f (Typed e t)         = Typed (f e) (f t)
-mapTypeChildren f (ArrayLit exprs)    = ArrayLit (Prelude.map f exprs)
-mapTypeChildren f (Implicit e)        = Implicit (f e)
-mapTypeChildren f (RecordType fs o)   = RecordType (Prelude.map (\(n, e) -> (n, f e)) fs) o
-mapTypeChildren f (SubtypeCoerce e fromTy toTy) = SubtypeCoerce (f e) (f fromTy) (f toTy)
-mapTypeChildren f (LevelConstrained cs e) = LevelConstrained cs (f e)
-mapTypeChildren _ e                   = e  -- all other Expr forms are non-type atoms for our purposes
-
--- | Accumulation variant: fold a monoid over all immediate type-relevant children.
-foldMapTypeChildren :: Monoid m => (Expr -> m) -> Expr -> m
-foldMapTypeChildren _ (Meta _)     = mempty
-foldMapTypeChildren _ (Id _)       = mempty
-foldMapTypeChildren _ (U _)        = mempty
-foldMapTypeChildren _ (Lit _)      = mempty
-foldMapTypeChildren _ RowEmpty     = mempty
-foldMapTypeChildren _ UNDEFINED    = mempty
-foldMapTypeChildren f (App c args)        = f c <> mconcat (Prelude.map f args)
-foldMapTypeChildren f (Pi _ a b)          = f a <> f b
-foldMapTypeChildren f (Sigma _ a b)       = f a <> f b
-foldMapTypeChildren f (Telescope fields)  = mconcat (Prelude.map (f . snd) fields)
-foldMapTypeChildren f (Exists binders payload) =
-  mconcat (Prelude.map (f . typ) binders) <> f payload
-foldMapTypeChildren f (Unpack package _ _ bodyExpr) = f package <> f bodyExpr
-foldMapTypeChildren f (ExistentialPack witnesses payload resultTy) =
-  mconcat (Prelude.map f witnesses) <> f payload <> f resultTy
-foldMapTypeChildren f (RowExtend _ t r)   = f t <> f r
-foldMapTypeChildren f (EffType r t)       = f r <> f t
-foldMapTypeChildren f (NTuple fields)     = mconcat (Prelude.map (f . snd) fields)
-foldMapTypeChildren f (ConTuple _ exprs)  = mconcat (Prelude.map f exprs)
-foldMapTypeChildren f (Typed e t)         = f e <> f t
-foldMapTypeChildren f (ArrayLit exprs)    = mconcat (Prelude.map f exprs)
-foldMapTypeChildren f (Implicit e)        = f e
-foldMapTypeChildren f (RecordType fs _)   = mconcat (Prelude.map (f . snd) fs)
-foldMapTypeChildren f (SubtypeCoerce e fromTy toTy) = f e <> f fromTy <> f toTy
-foldMapTypeChildren f (LevelConstrained _ e) = f e
-foldMapTypeChildren _ _                   = mempty
-
--- ============================================================================
 -- Substitution Application
 -- ============================================================================
 
@@ -924,27 +860,6 @@ occursIn v = go
   where
     go (Meta v') = v == v'
     go e = Prelude.any go (typeChildren e)
-
--- | Extract the list of immediate type-relevant children (utility for folds).
-typeChildren :: Expr -> [Expr]
-typeChildren (App c args)        = c : args
-typeChildren (Pi _ a b)          = [a, b]
-typeChildren (Sigma _ a b)       = [a, b]
-typeChildren (Telescope fields)  = Prelude.map snd fields
-typeChildren (Exists binders payload) = Prelude.map typ binders ++ [payload]
-typeChildren (Unpack package _ _ bodyExpr) = [package, bodyExpr]
-typeChildren (ExistentialPack witnesses payload resultTy) = witnesses ++ [payload, resultTy]
-typeChildren (RowExtend _ t r)   = [t, r]
-typeChildren (EffType r t)       = [r, t]
-typeChildren (NTuple fields)     = Prelude.map snd fields
-typeChildren (ConTuple _ exprs)  = exprs
-typeChildren (Typed e t)         = [e, t]
-typeChildren (ArrayLit exprs)    = exprs
-typeChildren (Implicit e)        = [e]
-typeChildren (RecordType fs _)   = Prelude.map snd fs
-typeChildren (SubtypeCoerce e fromTy toTy) = [e, fromTy, toTy]
-typeChildren (LevelConstrained _ e) = [e]
-typeChildren _                   = []  -- Meta, Id, U, Lit, RowEmpty, UNDEFINED, etc.
 
 -- | Unification uses the same conversion engine as explicit definitional
 -- equality. It never consults nominal subtyping.
@@ -5641,17 +5556,13 @@ typeCheckPass = do
         stageReadyLams = Prelude.map
           (\(name', lambda, _) -> (name', elaborateLambda envMid lambda))
           allElabLams
-        stageRLams = Maybe.mapMaybe (toStageRLambda envMid wmap) stageReadyLams
-    modify (\s -> s { currentEnvironment = Prelude.foldl (\e (n, elam) -> storeElaboratedLambdaR n elam e) envMid stageRLams })
     -- Write elaborated lambdas into separate elab maps (not overwriting raw canonical maps).
     -- Type normalization reads raw checked terms; artifact planning and
     -- specialization consume elaborated/Stage-R maps.
-    st2 <- get
-    let env2 = currentEnvironment st2
-        env3 = Prelude.foldl (\e (n, lam) ->
+    let env3 = Prelude.foldl (\e (n, lam) ->
                   let e' = storeElaboratedLambda n lam e
                   in storeElaboratedBinderInfo n (Prelude.map binderInfoFromVar (params lam)) e'
-               ) env2 stageReadyLams
+               ) envMid stageReadyLams
         envWithSchemes = Prelude.foldl
           (\e (n, _, binders) -> storeInferredSchemeBinders n binders e)
           env3 allElabLams
@@ -5673,6 +5584,25 @@ typeCheckPass = do
     -- variables at top level become implicitly polymorphic.
     modify (\s -> s { currentEnvironment = closeEnvironmentSchemeBinders
         (generalizeEnvironmentMetas (currentEnvironment s)) })
+    -- Stage-R is a checked boundary, so freeze it only after the final TC
+    -- substitution and declaration generalization have closed the elaborated
+    -- lambdas. Building it earlier leaves a stale copy of solved metas even
+    -- though the canonical elaborated maps have already been zonked.
+    stResolved <- get
+    let envResolved = currentEnvironment stResolved
+        finalizedStageInputs = Maybe.mapMaybe
+          (\(name', _) -> case Map.lookup name' (topLambdasElab envResolved) of
+              Just lambda -> Just (name', lambda)
+              Nothing -> case Map.lookup name' (instanceLambdasElab envResolved) of
+                Just lambda -> Just (name', lambda)
+                Nothing -> Nothing)
+          stageReadyLams
+        stageRLams = Maybe.mapMaybe
+          (toStageRLambda envResolved wmap) finalizedStageInputs
+        envWithStageR = Prelude.foldl
+          (\e (name', lambda) -> storeElaboratedLambdaR name' lambda e)
+          envResolved stageRLams
+    modify (\s -> s { currentEnvironment = envWithStageR })
     -- Some declarations enter through module/declaration paths that validate
     -- them without returning a checkTopLevelElab result. Give every remaining
     -- lambda a typed Stage-R form so compiled targets never need a wholesale
@@ -6185,6 +6115,59 @@ toStageRHandlerInstallation env wmap _ (maybeLabel, handler) =
         (effectSlotId label handledEffect)
   in ElabHandlerInstallation slot handledEffect (toStageRExpr env wmap handler)
 
+-- Expanded constructor checks form an ordered refinement path. Preserve the
+-- checked type of each intermediate projection so nested patterns do not lose
+-- their branch-local owner before Stage-R validation.
+toStageRPatternChecks :: Environment -> HashMap Name SemanticWitness
+                      -> [Expr] -> [ElabExpr]
+toStageRPatternChecks env wmap = snd . Prelude.foldl step (Map.empty, [])
+  where
+    step (knownTypes, completed) checkExpression = case checkExpression of
+      PatternGuard patternCheck value ->
+        let valueWithKnownBases = annotateKnown knownTypes value
+            expectedType = patternValueType patternCheck valueWithKnownBases
+            checkedValue = if expectedType == UNDEFINED
+              then valueWithKnownBases
+              else Typed valueWithKnownBases expectedType
+            knownTypes' = if expectedType == UNDEFINED
+              then knownTypes
+              else Map.insert (patternExpressionKey value) expectedType knownTypes
+        in (knownTypes', completed ++
+              [EPatternGuard patternCheck (toStageRExpr env wmap checkedValue)])
+      other -> (knownTypes, completed ++ [toStageRExpr env wmap other])
+
+    patternValueType patternCheck value =
+      Maybe.fromMaybe (checkType patternCheck) (surfaceAnnotation value)
+
+    checkType (PCheckTag (ConsTag constructorName _)) =
+      maybe UNDEFINED (lamType . fst) (lookupConstructor constructorName env)
+    checkType (PCheckLit literal) = Maybe.maybe UNDEFINED Id (litTypeName literal)
+
+    surfaceAnnotation expression = case expression of
+      Typed _ annotation | annotation /= UNDEFINED -> Just annotation
+      LevelConstrained _ inner -> surfaceAnnotation inner
+      _ -> Nothing
+
+    annotateKnown knownTypes expression =
+      let rebuilt = case expression of
+            Typed inner annotation -> Typed (annotateKnown knownTypes inner) annotation
+            LevelConstrained constraints inner ->
+              LevelConstrained constraints (annotateKnown knownTypes inner)
+            RecFieldAccess projection base ->
+              RecFieldAccess projection (annotateKnown knownTypes base)
+            other -> other
+      in case Map.lookup (patternExpressionKey expression) knownTypes of
+          Just annotation -> Typed rebuilt annotation
+          Nothing -> rebuilt
+
+    patternExpressionKey = show . stripAnnotations
+    stripAnnotations expression = case expression of
+      Typed inner _ -> stripAnnotations inner
+      LevelConstrained _ inner -> stripAnnotations inner
+      RecFieldAccess projection base ->
+        RecFieldAccess projection (stripAnnotations base)
+      other -> other
+
 toStageRExpr :: Environment -> HashMap Name SemanticWitness -> Expr -> ElabExpr
 toStageRExpr env wmap expr = case expr of
   Typed e ty ->
@@ -6222,7 +6205,9 @@ toStageRExpr env wmap expr = case expr of
         EAnn (ECoerce (toStageRExpr env wmap e) fromTy toTy) ty
       IfThenElse c t f -> EAnn (EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) ty) ty
       CaseOf pats bodyExpr _ -> EAnn (ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] ty) ty
-      ExpandedCase checks bodyExpr _ -> EAnn (ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] ty) ty
+      ExpandedCase checks bodyExpr _ -> EAnn (ECase
+        [ElabAlt (toStageRPatternChecks env wmap checks)
+          (toStageRExpr env wmap bodyExpr)] ty) ty
       NTuple fields -> EAnn (toStageRTuple env wmap fields ty) ty
       ConTuple tag args -> EAnn (toStageRConstructor env wmap tag args ty) ty
       _ -> EAnn (toStageRExpr env wmap e) ty
@@ -6251,7 +6236,7 @@ toStageRExpr env wmap expr = case expr of
         payloadR = toStageRExpr env wmap payload
         payloadBinders = payloadStageBinders (existentialPayloadType env resultTy) payloadR
         layout = mkTelescopeLayout (hidden ++ payloadBinders)
-    in EExistentialPack witnesses hidden payloadR layout resultTy
+    in EExistentialPack witnesses hidden payloadBinders payloadR layout resultTy
   Unpack package witnessName payloadName bodyExpr ->
     let packageTy = case package of Typed _ ty -> ty; _ -> UNDEFINED
         hidden0 = existentialStageBinders env packageTy
@@ -6275,11 +6260,14 @@ toStageRExpr env wmap expr = case expr of
   RecFieldAccess fa e ->
     EProject (resolveStageRProjection env fa e) (toStageRExpr env wmap e) UNDEFINED
   CaseOf pats bodyExpr _ -> ECase [ElabAlt [] (toStageRExpr env wmap bodyExpr)] UNDEFINED
-  ExpandedCase checks bodyExpr _ -> ECase [ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)] UNDEFINED
+  ExpandedCase checks bodyExpr _ -> ECase
+    [ElabAlt (toStageRPatternChecks env wmap checks)
+      (toStageRExpr env wmap bodyExpr)] UNDEFINED
   PatternMatches cases ->
     let toAlt (Typed e _) = toAlt e
         toAlt (ExpandedCase checks bodyExpr _) =
-          ElabAlt (Prelude.map (toStageRExpr env wmap) checks) (toStageRExpr env wmap bodyExpr)
+          ElabAlt (toStageRPatternChecks env wmap checks)
+            (toStageRExpr env wmap bodyExpr)
         toAlt other = ElabAlt [] (toStageRExpr env wmap other)
     in ECase (Prelude.map toAlt cases) UNDEFINED
   IfThenElse c t f -> EIf (toStageRExpr env wmap c) (toStageRExpr env wmap t) (toStageRExpr env wmap f) UNDEFINED
@@ -6613,7 +6601,7 @@ scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals 
       EArray _ ty -> ty
       ETuple _ _ ty -> ty
       EConstructor _ _ _ ty -> ty
-      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ _ ty -> ty
       EExistentialUnpack _ _ _ _ _ ty -> ty
       EUnary _ _ ty -> ty
       EBinary _ _ _ ty -> ty
@@ -6697,11 +6685,14 @@ scopeStageR env owner origin resolveBareValues initialLocals = go initialLocals 
       EConstructor tag fields _ ty ->
         let fields' = scopeFields locals path fields
         in EConstructor tag fields' (mkTelescopeLayout (Prelude.map elabFieldBinder fields')) ty
-      EExistentialPack witnesses hidden payload _ ty ->
+      EExistentialPack witnesses hidden originalPayloadBinders payload _ ty ->
         let (hidden', hiddenLocals) = scopedBinders locals path hidden
             payload' = go hiddenLocals (child path (Prelude.length hidden)) payload
-            payloadBinders = payloadStageBinders UNDEFINED payload'
-        in EExistentialPack witnesses hidden' payload'
+            payloadTy = case originalPayloadBinders of
+              [binder] -> elabBinderType binder
+              _ -> UNDEFINED
+            payloadBinders = payloadStageBinders payloadTy payload'
+        in EExistentialPack witnesses hidden' payloadBinders payload'
              (mkTelescopeLayout (hidden' ++ payloadBinders)) ty
       EExistentialUnpack hidden payloadBinder package bodyExpr _ ty ->
         let package' = go locals (child path 0) package
@@ -6803,9 +6794,10 @@ resolveStageREvidence :: Environment -> ElabExpr -> ElabExpr
 resolveStageREvidence env = resolveStageREvidenceFrom env Map.empty
 
 resolveStageRLambdaEvidence :: Environment -> ElabLambda -> ElabLambda
-resolveStageRLambdaEvidence env lam = lam
-  { elabLamBody = resolveStageREvidenceFrom env initialLocals (elabLamBody lam) }
+resolveStageRLambdaEvidence env lam = completeStageRLambdaTypes resolved
   where
+    resolved = lam
+      { elabLamBody = resolveStageREvidenceFrom env initialLocals (elabLamBody lam) }
     initialLocals = Map.fromList
       [ (elabBinderName binder, elabBinderType binder)
       | binder <- elabLamBinders lam
@@ -6817,10 +6809,15 @@ resolveStageRLambdaEvidence env lam = lam
 -- semantic obligations. Both paths converge on the same closed representation.
 closeStageREnvironment :: Environment -> Environment
 closeStageREnvironment env = env
-  { topLambdasR = Map.map (resolveStageRLambdaEvidence env) (topLambdasR env)
-  , instanceLambdasR = Map.map (resolveStageRLambdaEvidence env)
+  { topLambdasR = Map.map close (topLambdasR env)
+  , instanceLambdasR = Map.map close
       (instanceLambdasR env)
   }
+  where
+    -- Type completion only propagates types already established by checking;
+    -- evidence resolution must run afterwards so a use never observes a
+    -- declaration-order-dependent UNDEFINED argument or result type.
+    close = resolveStageRLambdaEvidence env . completeStageRLambdaTypes
 
 resolveStageREvidenceFrom :: Environment -> HashMap Name Expr -> ElabExpr -> ElabExpr
 resolveStageREvidenceFrom env initialLocals = go initialLocals
@@ -6857,15 +6854,18 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
               EvidenceFailureCall failure -> resolveCall locals
                 (evidenceFailureObligation failure) arguments' retTy
               _ -> kind
-        in ECall callId origin kind' headExpr' arguments' layout retTy
+            (headExpr'', arguments'', retTy') = closeCheckedCall
+              kind' headExpr' arguments' retTy
+        in ECall callId origin kind' headExpr'' arguments'' layout retTy'
       EArray values ty -> EArray (Prelude.map (go locals) values) ty
       EList values -> EList (Prelude.map (go locals) values)
       EVector values -> EVector (Prelude.map (go locals) values)
       ETuple fields layout ty -> ETuple (Prelude.map (goField locals) fields) layout ty
       EConstructor tag fields layout ty ->
         EConstructor tag (Prelude.map (goField locals) fields) layout ty
-      EExistentialPack witnesses hidden payload layout ty ->
-        EExistentialPack witnesses hidden (go (extend hidden locals) payload) layout ty
+      EExistentialPack witnesses hidden payloadBinders payload layout ty ->
+        EExistentialPack witnesses hidden payloadBinders
+          (go (extend hidden locals) payload) layout ty
       EExistentialUnpack hidden payloadBinder package bodyExpr layout ty ->
         let bodyLocals = extend (hidden ++ [payloadBinder]) locals
         in EExistentialUnpack hidden payloadBinder (go locals package)
@@ -6949,6 +6949,123 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
              EvidenceAmbiguous candidates -> EvidenceFailureCall (EvidenceFailure
                EvidenceResolutionAmbiguous obligation requestedTypes
                (Prelude.map (evidenceHeadText . matchedEvidence) candidates))
+
+    -- A selected evidence witness fixes the complete method telescope, not
+    -- only its provider key. Reconstruct that checked signature from the
+    -- owning structure and the witness's concrete type arguments so generic
+    -- method annotations cannot escape into executable Stage-R.
+    closeCheckedCall kind headExpr arguments retTy =
+      case checkedFunctionType kind headExpr of
+        Nothing -> (headExpr, arguments, retTy)
+        Just functionType ->
+          let (argumentTypes, resultType) = applyFunctionType
+                functionType arguments
+              arguments' = Prelude.zipWith closeArgument
+                argumentTypes arguments ++ Prelude.drop
+                  (Prelude.length argumentTypes) arguments
+              headExpr' = closeHeadAnnotation functionType headExpr
+          in (headExpr', arguments', preferClosed retTy resultType)
+
+    checkedFunctionType (EvidenceCall witness) _ = evidenceMethodType witness
+    checkedFunctionType _ headExpr = do
+      functionName <- globalHeadName headExpr
+      declaration <- lookupLambda functionName env
+      let signature = case lamType declaration of
+            Function nested -> nested
+            _ -> declaration
+          explicitParameters = Prelude.filter (not . isImplicitVar)
+            (params signature)
+      pure (Prelude.foldr
+        (\parameter codomain -> Pi (binderName (name parameter))
+          (typ parameter) codomain)
+        (lamType signature) explicitParameters)
+
+    evidenceMethodType witness = case matchingOwners of
+      [(_, structureLambda, signature)] ->
+        let typeVariables = Prelude.map name (params structureLambda)
+            substitutions = Prelude.zip typeVariables
+              (witnessTypeArgs witness)
+            substitute ty = Prelude.foldl
+              (\current (typeVariable, concreteType) ->
+                substTyVar typeVariable concreteType current)
+              ty substitutions
+            resultType = substitute (lamType signature)
+        in Just (Prelude.foldr
+            (\parameter codomain -> Pi (binderName (name parameter))
+              (substitute (typ parameter)) codomain)
+            resultType (params signature))
+      _ -> Nothing
+      where
+        matchingOwners =
+          [ owner
+          | owner@(structureName, _, _) <-
+              structureMethodOwners env (witnessMethod witness)
+          , witnessSelects structureName witness
+          ]
+
+    witnessSelects structureName witness@LexicalEvidenceWitness{} =
+      structureName `Prelude.elem` getAllParents (witnessStructure witness) env
+    witnessSelects structureName witness@InstanceWitness{} =
+      case resolveEvidence structureName (witnessTypeArgs witness)
+             (witnessTag witness) env of
+        EvidenceResolved evidenceMatch ->
+          let selectedKey = mkInstanceKey (witnessMethod witness)
+                (evidenceProviderTypeNames evidenceMatch) (witnessTag witness)
+          in evidenceDeclId (matchedEvidence evidenceMatch) == witnessId witness
+              || selectedKey == witnessKey witness
+        _ -> False
+    witnessSelects _ HandlerWitness{} = False
+
+    applyFunctionType functionType arguments = goType functionType arguments []
+      where
+        goType (Pi binder domain codomain) (argument:rest) domains =
+          let codomain' = case binder >>= const (stageArgumentTerm argument) of
+                Just acceptedTerm -> substituteDependentTail binder acceptedTerm codomain
+                Nothing -> codomain
+          in goType codomain' rest (domains ++ [domain])
+        goType resultType _ domains = (domains, resultType)
+
+    stageArgumentTerm argument = stageTerm (elabArgExpr argument)
+
+    stageTerm expression = case expression of
+      EVar ref -> Just (Id (elabRefName ref))
+      EGlobal ref -> Just (Id (elabRefName ref))
+      ELit literal -> Just (Lit literal)
+      EAnn value _ -> stageTerm value
+      EConstructor tag fields _ _ ->
+        ConTuple tag <$> traverse (stageTerm . elabFieldValue) fields
+      ETuple fields _ _ -> NTuple <$> traverse
+        (\field -> case stageTerm (elabFieldValue field) of
+          Just term -> Just
+            (Just (elabBinderName (elabFieldBinder field)), term)
+          Nothing -> Nothing) fields
+      ECall _ _ _ callee callArguments _ _ -> App
+        <$> stageTerm callee
+        <*> traverse (stageTerm . elabArgExpr) callArguments
+      ECoerce value sourceType targetType ->
+        (\term -> SubtypeCoerce term sourceType targetType) <$> stageTerm value
+      _ -> Nothing
+
+    closeArgument expectedType argument = argument
+      { elabArgBinder = (elabArgBinder argument)
+          { elabBinderType = preferClosed
+              (elabBinderType (elabArgBinder argument)) expectedType
+          }
+      }
+
+    closeHeadAnnotation functionType expression = case expression of
+      EAnn inner _ -> EAnn (closeHeadAnnotation functionType inner) functionType
+      EEvidenceMember witness _ -> EEvidenceMember witness functionType
+      _ -> expression
+
+    preferClosed current replacement
+      | Prelude.null (residualTypeProblems "type" replacement)
+      , not (Prelude.null (residualTypeProblems "type" current)) = replacement
+      | otherwise = current
+
+    binderName "" = Nothing
+    binderName "_" = Nothing
+    binderName parameterName = Just parameterName
 
     hasOpenEvidenceType ty = case ty of
       Id typeName -> isLowercaseTypeVar typeName
@@ -7036,7 +7153,7 @@ resolveStageREvidenceFrom env initialLocals = go initialLocals
       EArray _ ty -> ty
       ETuple _ _ ty -> ty
       EConstructor _ _ _ ty -> ty
-      EExistentialPack _ _ _ _ ty -> ty
+      EExistentialPack _ _ _ _ _ ty -> ty
       EExistentialUnpack _ _ _ _ _ ty -> ty
       EBinding variable _ -> typ variable
       EUnary _ _ ty -> ty
@@ -7135,12 +7252,12 @@ toStageRLambda env wmap (n, lam) =
       localRefs = Map.fromList
         [(elabBinderName b, ElabRef (elabBinderId b) (elabBinderName b) (elabBinderOrigin b))
         | b <- binders]
-      bodyR = resolveStageREvidenceFrom env
-        (Map.fromList [(elabBinderName binder, elabBinderType binder)
-          | binder <- binders]) $
-        scopeStageR env declId origin (Map.member n (topBindings env)) localRefs
-          (toStageRExpr env (Map.union localWitnesses wmap) (body lam))
-  in Just (n, ElabLambda declId n binders evidence bodyR (lamType lam) lam origin)
+      scopedBody = scopeStageR env declId origin
+        (Map.member n (topBindings env)) localRefs
+        (toStageRExpr env (Map.union localWitnesses wmap) (body lam))
+      completed = completeStageRLambdaTypes
+        (ElabLambda declId n binders evidence scopedBody (lamType lam) lam origin)
+  in Just (n, resolveStageRLambdaEvidence env completed)
   where
     mkEvidence declId binderOrigin source (index, requirement) = do
       (structureName, tag, typeArgs) <- requirementParts requirement

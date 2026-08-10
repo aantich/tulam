@@ -185,122 +185,300 @@ applyCLMLam (CLMLamCases vars bodies) args
 mkSubst :: [CLMVar] -> [CLMExpr] -> Map.HashMap Name CLMExpr
 mkSubst vars args = Map.fromList (zip (map fst vars) args)
 
--- | Simultaneous multi-variable beta reduction in a single tree walk.
--- Replaces all variable occurrences from the substitution map at once,
--- respecting variable shadowing in nested lambdas.
-simultBetaReduce :: Map.HashMap Name CLMExpr -> CLMExpr -> CLMExpr
-simultBetaReduce subst
-    | Map.null subst = id  -- nothing to substitute
-    | otherwise = go
+-- | Free term names under CLM's lexical scoping rules. Lambda parameters are
+-- an ordered telescope, 'CLMBIND' scopes over the remainder of a 'CLMPROG',
+-- and handler-local lets scope over later lets and every handler clause.
+freeVariablesCLM :: CLMExpr -> Set.Set Name
+freeVariablesCLM = freeExpr
   where
-    go (CLMID name) = case Map.lookup name subst of
+    freeExpr expression = case expression of
+      CLMID name -> Set.singleton name
+      CLMLAM lambda -> freeLambda lambda
+      CLMBIND _ value -> freeExpr value
+      CLMAPP callee arguments -> unions (callee : arguments)
+      CLMIAP callee arguments -> unions (callee : arguments)
+      CLMPAP callee arguments -> unions (callee : arguments)
+      CLMCON _ fields -> unions fields
+      CLMTUPLE fields -> unions (map snd fields)
+      CLMFieldAccess _ value -> freeExpr value
+      CLMCASE checks value -> Set.union (unionsChecks checks) (freeExpr value)
+      CLMPROG values -> freeProgram Set.empty values
+      CLMTYPED value valueType -> unions [value, valueType]
+      CLMARRAY values -> unions values
+      CLMVECTOR values -> unions values
+      CLMMCALL receiver _ arguments -> unions (receiver : arguments)
+      CLMSCALL receiver _ arguments -> unions (receiver : arguments)
+      CLMNEW _ arguments -> unions arguments
+      CLMEFFECT _ arguments -> unions arguments
+      CLMREQUEST _ arguments continuation ->
+        Set.union (unions arguments) (freeLambda continuation)
+      CLMRESUME value -> freeExpr value
+      CLMHANDLE value handler -> Set.union (freeExpr value) (freeHandler handler)
+      CLMENSURE value finalizer -> unions [value, finalizer]
+      _ -> Set.empty
+
+    freeLambda (CLMLam variables body) = freeTelescope variables [body]
+    freeLambda (CLMLamCases variables bodies) = freeTelescope variables bodies
+
+    freeTelescope variables bodies = go Set.empty variables
+      where
+        go bound [] = Set.difference (unions bodies) bound
+        go bound ((name, valueType):rest) = Set.union
+          (Set.difference (freeExpr valueType) bound)
+          (go (Set.insert name bound) rest)
+
+    freeProgram _ [] = Set.empty
+    freeProgram bound (CLMBIND name value : rest) = Set.union
+      (Set.difference (freeExpr value) bound)
+      (freeProgram (Set.insert name bound) rest)
+    freeProgram bound (value : rest) = Set.union
+      (Set.difference (freeExpr value) bound)
+      (freeProgram bound rest)
+
+    freeHandler handler = goLets Set.empty (clmHandlerLets handler)
+      where
+        goLets bound [] = Set.unions
+          [ Set.difference (unions (map snd (clmHandlerOperations handler))) bound
+          , case clmHandlerReturn handler of
+              Nothing -> Set.empty
+              Just (name, value) -> Set.difference (freeExpr value)
+                (Set.insert name bound)
+          , maybe Set.empty
+              (\value -> Set.difference (freeExpr value) bound)
+              (clmHandlerFinally handler)
+          ]
+        goLets bound ((name, value):rest) = Set.union
+          (Set.difference (freeExpr value) bound)
+          (goLets (Set.insert name bound) rest)
+
+    unions = Set.unions . map freeExpr
+    unionsChecks = Set.unions . map freeCheck
+    freeCheck (CLMCheckTag _ value) = freeExpr value
+    freeCheck (CLMCheckLit _ value) = freeExpr value
+
+-- | Every textual name in an expression, including binders. This is used only
+-- to choose deterministic alpha-renaming names that cannot collide with the
+-- source tree or a substitution range.
+allNamesCLM :: CLMExpr -> Set.Set Name
+allNamesCLM expression = case expression of
+  CLMID name -> Set.singleton name
+  CLMLAM lambda -> allNamesLambda lambda
+  CLMBIND name value -> Set.insert name (allNamesCLM value)
+  CLMAPP callee arguments -> names (callee : arguments)
+  CLMIAP callee arguments -> names (callee : arguments)
+  CLMPAP callee arguments -> names (callee : arguments)
+  CLMCON _ fields -> names fields
+  CLMTUPLE fields -> names (map snd fields)
+  CLMFieldAccess _ value -> allNamesCLM value
+  CLMCASE checks value -> Set.union (Set.unions (map allNamesCheck checks))
+    (allNamesCLM value)
+  CLMPROG values -> names values
+  CLMTYPED value valueType -> names [value, valueType]
+  CLMARRAY values -> names values
+  CLMVECTOR values -> names values
+  CLMMCALL receiver _ arguments -> names (receiver : arguments)
+  CLMSCALL receiver _ arguments -> names (receiver : arguments)
+  CLMNEW _ arguments -> names arguments
+  CLMEFFECT _ arguments -> names arguments
+  CLMREQUEST _ arguments continuation -> Set.union (names arguments)
+    (allNamesLambda continuation)
+  CLMRESUME value -> allNamesCLM value
+  CLMHANDLE value handler -> Set.union (allNamesCLM value) (allNamesHandler handler)
+  CLMENSURE value finalizer -> names [value, finalizer]
+  _ -> Set.empty
+  where
+    names = Set.unions . map allNamesCLM
+    allNamesCheck (CLMCheckTag _ value) = allNamesCLM value
+    allNamesCheck (CLMCheckLit _ value) = allNamesCLM value
+
+allNamesLambda :: CLMLam -> Set.Set Name
+allNamesLambda (CLMLam variables body) = Set.unions
+  (allNamesCLM body : [Set.insert name (allNamesCLM valueType)
+                     | (name, valueType) <- variables])
+allNamesLambda (CLMLamCases variables bodies) = Set.unions
+  (map allNamesCLM bodies ++
+    [Set.insert name (allNamesCLM valueType) | (name, valueType) <- variables])
+
+allNamesHandler :: CLMHandler -> Set.Set Name
+allNamesHandler handler = Set.unions
+  [ Set.unions [Set.insert name (allNamesCLM value)
+               | (name, value) <- clmHandlerLets handler]
+  , Set.unions [allNamesCLM value
+               | (_, value) <- clmHandlerOperations handler]
+  , maybe Set.empty (\(name, value) -> Set.insert name (allNamesCLM value))
+      (clmHandlerReturn handler)
+  , maybe Set.empty allNamesCLM (clmHandlerFinally handler)
+  ]
+
+substitutionFreeNames :: Map.HashMap Name CLMExpr -> Set.Set Name
+substitutionFreeNames = Set.unions . map freeVariablesCLM . Map.elems
+
+freshSubstitutionName :: Name -> Set.Set Name -> Name
+freshSubstitutionName original unavailable = head
+  [ candidate
+  | index <- [(0 :: Int)..]
+  , let candidate = "#$subst$" ++ show index ++ "$" ++ original
+  , not (Set.member candidate unavailable)
+  ]
+
+-- | Capture-avoiding simultaneous substitution over the complete CLM binding
+-- grammar. Replacement expressions are inserted verbatim, so substitutions
+-- are simultaneous rather than recursively composed.
+simultBetaReduce :: Map.HashMap Name CLMExpr -> CLMExpr -> CLMExpr
+simultBetaReduce subst expression
+    | Map.null subst = expression
+    | otherwise = go subst expression
+  where
+    go replacements (CLMID name) = case Map.lookup name replacements of
         Just val -> val
         Nothing  -> CLMID name
-    go (CLMLAM (CLMLam args ex)) =
-        let subst' = removeShadowed args
-        in if Map.null subst' then CLMLAM (CLMLam args ex)
-           else CLMLAM (CLMLam args (simultBetaReduce subst' ex))
-    go (CLMLAM (CLMLamCases args exs)) =
-        let subst' = removeShadowed args
-        in if Map.null subst' then CLMLAM (CLMLamCases args exs)
-           else CLMLAM (CLMLamCases args (map (simultBetaReduce subst') exs))
-    go (CLMBIND n ex) = CLMBIND n (go ex)
-    go (CLMAPP ex exs) = CLMAPP (go ex) (map go exs)
-    go (CLMIAP ex exs) = CLMIAP (go ex) (map go exs)
-    go (CLMPAP ex exs) = CLMPAP (go ex) (map go exs)
-    go (CLMCON ct exs) = CLMCON ct (map go exs)
-    go (CLMTUPLE fields) = CLMTUPLE (map (\(mn, ex) -> (mn, go ex)) fields)
-    go (CLMFieldAccess ac ex) = CLMFieldAccess ac (go ex)
-    go (CLMCASE cts ex) = CLMCASE (map goCheck cts) (go ex)
-    go (CLMPROG exs) = CLMPROG (map go exs)
-    go (CLMTYPED ex1 ex2) = CLMTYPED (go ex1) (go ex2)
-    go (CLMARRAY exs) = CLMARRAY (map go exs)
-    go (CLMVECTOR exs) = CLMVECTOR (map go exs)
-    go (CLMMCALL obj meth args) = CLMMCALL (go obj) meth (map go args)
-    go (CLMSCALL obj meth args) = CLMSCALL (go obj) meth (map go args)
-    go (CLMNEW nm args) = CLMNEW nm (map go args)
-    go (CLMEFFECT request args) = CLMEFFECT request (map go args)
-    go (CLMREQUEST request args continuation) = CLMREQUEST request
-        (map go args) (goLam continuation)
-    go (CLMRESUME value) = CLMRESUME (go value)
-    go (CLMHANDLE bdy handler) = CLMHANDLE (go bdy) (goHandler handler)
-    go (CLMENSURE bdy finalizer) = CLMENSURE (go bdy) (go finalizer)
-    go e = e  -- CLMLIT, CLMEMPTY, CLMPRIMCALL, CLMU, CLMERR, CLMREF, CLMMUTARRAY
-    goCheck (CLMCheckTag ct e) = CLMCheckTag ct (go e)
-    goCheck (CLMCheckLit lit e) = CLMCheckLit lit (go e)
-    goLam (CLMLam args body) =
-        let subst' = removeShadowed args
-        in CLMLam args (simultBetaReduce subst' body)
-    goLam (CLMLamCases args bodies) =
-        let subst' = removeShadowed args
-        in CLMLamCases args (map (simultBetaReduce subst') bodies)
-    goHandler handler = handler
-        { clmHandlerLets = map (\(n, value) -> (n, go value)) (clmHandlerLets handler)
-        , clmHandlerOperations = map (\(operation, value) -> (operation, go value))
-            (clmHandlerOperations handler)
-        , clmHandlerReturn = fmap (\(n, value) -> (n, go value))
-            (clmHandlerReturn handler)
-        , clmHandlerFinally = fmap go (clmHandlerFinally handler)
-        }
-    -- Remove shadowed variables from substitution map
-    removeShadowed args =
-        let shadowedNames = Set.fromList (map fst args)
-        in Map.filterWithKey (\k _ -> not (Set.member k shadowedNames)) subst
+    go replacements (CLMLAM lambda) = CLMLAM (goLambda replacements lambda)
+    go replacements (CLMBIND name value) = CLMBIND name (go replacements value)
+    go replacements (CLMAPP callee arguments) =
+      CLMAPP (go replacements callee) (map (go replacements) arguments)
+    go replacements (CLMIAP callee arguments) =
+      CLMIAP (go replacements callee) (map (go replacements) arguments)
+    go replacements (CLMPAP callee arguments) =
+      CLMPAP (go replacements callee) (map (go replacements) arguments)
+    go replacements (CLMCON tag fields) = CLMCON tag (map (go replacements) fields)
+    go replacements (CLMTUPLE fields) = CLMTUPLE
+      [(label, go replacements value) | (label, value) <- fields]
+    go replacements (CLMFieldAccess field value) =
+      CLMFieldAccess field (go replacements value)
+    go replacements (CLMCASE checks value) =
+      CLMCASE (map (goCheck replacements) checks) (go replacements value)
+    go replacements (CLMPROG values) = CLMPROG (goProgram replacements values)
+    go replacements (CLMTYPED value valueType) =
+      CLMTYPED (go replacements value) (go replacements valueType)
+    go replacements (CLMARRAY values) = CLMARRAY (map (go replacements) values)
+    go replacements (CLMVECTOR values) = CLMVECTOR (map (go replacements) values)
+    go replacements (CLMMCALL receiver method arguments) =
+      CLMMCALL (go replacements receiver) method (map (go replacements) arguments)
+    go replacements (CLMSCALL receiver method arguments) =
+      CLMSCALL (go replacements receiver) method (map (go replacements) arguments)
+    go replacements (CLMNEW name arguments) =
+      CLMNEW name (map (go replacements) arguments)
+    go replacements (CLMEFFECT request arguments) =
+      CLMEFFECT request (map (go replacements) arguments)
+    go replacements (CLMREQUEST request arguments continuation) = CLMREQUEST request
+      (map (go replacements) arguments) (goLambda replacements continuation)
+    go replacements (CLMRESUME value) = CLMRESUME (go replacements value)
+    go replacements (CLMHANDLE body handler) =
+      CLMHANDLE (go replacements body) (goHandler replacements handler)
+    go replacements (CLMENSURE body finalizer) =
+      CLMENSURE (go replacements body) (go replacements finalizer)
+    go _ value = value
+
+    goCheck replacements (CLMCheckTag tag value) =
+      CLMCheckTag tag (go replacements value)
+    goCheck replacements (CLMCheckLit literal value) =
+      CLMCheckLit literal (go replacements value)
+
+    goLambda replacements (CLMLam variables body) =
+      let (variables', bodies') = goTelescope replacements variables [body]
+          body' = case bodies' of
+            [onlyBody] -> onlyBody
+            _ -> body
+      in CLMLam variables' body'
+    goLambda replacements (CLMLamCases variables bodies) =
+      let (variables', bodies') = goTelescope replacements variables bodies
+      in CLMLamCases variables' bodies'
+
+    goTelescope replacements [] bodies =
+      ([], map (go replacements) bodies)
+    goTelescope replacements ((binder, valueType):rest) bodies =
+      let valueType' = go replacements valueType
+          rangeNames = substitutionFreeNames replacements
+          scope = CLMLAM (CLMLamCases rest bodies)
+          unavailable = Set.unions
+            [ allNamesCLM scope
+            , rangeNames
+            , Set.fromList (Map.keys replacements)
+            ]
+          (binder', rest', bodies') =
+            if Set.member binder rangeNames
+              then let fresh = freshSubstitutionName binder unavailable
+                       renamed = simultBetaReduce
+                         (Map.singleton binder (CLMID fresh)) scope
+                   in case renamed of
+                        CLMLAM (CLMLamCases renamedRest renamedBodies) ->
+                          (fresh, renamedRest, renamedBodies)
+                        _ -> (fresh, rest, bodies)
+              else (binder, rest, bodies)
+          replacements' = Map.delete binder replacements
+          (rest'', bodies'') = goTelescope replacements' rest' bodies'
+      in ((binder', valueType') : rest'', bodies'')
+
+    goProgram _ [] = []
+    goProgram replacements (CLMBIND binder value : rest) =
+      let value' = go replacements value
+          rangeNames = substitutionFreeNames replacements
+          scope = CLMPROG rest
+          unavailable = Set.unions
+            [ allNamesCLM scope
+            , rangeNames
+            , Set.fromList (Map.keys replacements)
+            ]
+          (binder', rest') =
+            if Set.member binder rangeNames
+              then let fresh = freshSubstitutionName binder unavailable
+                   in case simultBetaReduce
+                        (Map.singleton binder (CLMID fresh)) scope of
+                        CLMPROG renamedRest -> (fresh, renamedRest)
+                        _ -> (fresh, rest)
+              else (binder, rest)
+      in CLMBIND binder' value' : goProgram (Map.delete binder replacements) rest'
+    goProgram replacements (value : rest) =
+      go replacements value : goProgram replacements rest
+
+    goHandler replacements handler = goLets replacements
+      (clmHandlerLets handler) handler
+
+    goLets replacements [] handler = handler
+      { clmHandlerLets = []
+      , clmHandlerOperations =
+          [(operation, go replacements value)
+          | (operation, value) <- clmHandlerOperations handler]
+      , clmHandlerReturn = goReturn replacements <$> clmHandlerReturn handler
+      , clmHandlerFinally = go replacements <$> clmHandlerFinally handler
+      }
+    goLets replacements ((binder, value):rest) handler =
+      let value' = go replacements value
+          rangeNames = substitutionFreeNames replacements
+          tailHandler = handler { clmHandlerLets = rest }
+          unavailable = Set.unions
+            [ allNamesHandler tailHandler
+            , rangeNames
+            , Set.fromList (Map.keys replacements)
+            ]
+          (binder', renamedTail) =
+            if Set.member binder rangeNames
+              then let fresh = freshSubstitutionName binder unavailable
+                   in (fresh, goHandler
+                        (Map.singleton binder (CLMID fresh)) tailHandler)
+              else (binder, tailHandler)
+          processedTail = goHandler (Map.delete binder replacements) renamedTail
+      in processedTail
+          { clmHandlerLets = (binder', value') : clmHandlerLets processedTail }
+
+    goReturn replacements (binder, value) =
+      let rangeNames = substitutionFreeNames replacements
+          unavailable = Set.unions
+            [ allNamesCLM value
+            , rangeNames
+            , Set.fromList (Map.keys replacements)
+            ]
+          (binder', value') =
+            if Set.member binder rangeNames
+              then let fresh = freshSubstitutionName binder unavailable
+                   in (fresh, simultBetaReduce
+                        (Map.singleton binder (CLMID fresh)) value)
+              else (binder, value)
+      in (binder', go (Map.delete binder replacements) value')
 
 -- f(x) = expr, x = val, substituting all x appearances in expr for val
 betaReduceCLM :: CLMVar -> CLMExpr -> CLMExpr
--- substituting all nm occurences in expr for val
--- no typechecking whatsoever
--- IMPORTANT: respects variable shadowing — does NOT substitute into lambda
--- bodies where a parameter shadows the variable being substituted
-betaReduceCLM (nm,val) expr = go expr
-  where go (CLMID name) = if nm == name then val else CLMID name
-        go (CLMLAM (CLMLam args ex))
-            | any (\(n,_) -> n == nm) args = CLMLAM (CLMLam args ex) -- shadowed, stop
-            | otherwise = CLMLAM (CLMLam args (go ex))
-        go (CLMLAM (CLMLamCases args exs))
-            | any (\(n,_) -> n == nm) args = CLMLAM (CLMLamCases args exs) -- shadowed, stop
-            | otherwise = CLMLAM (CLMLamCases args (map go exs))
-        go (CLMBIND n ex) = CLMBIND n (go ex)
-        go (CLMAPP ex exs) = CLMAPP (go ex) (map go exs)
-        go (CLMIAP ex exs) = CLMIAP (go ex) (map go exs)
-        go (CLMPAP ex exs) = CLMPAP (go ex) (map go exs)
-        go (CLMCON ct exs) = CLMCON ct (map go exs)
-        go (CLMTUPLE fields) = CLMTUPLE (map (\(mn, ex) -> (mn, go ex)) fields)
-        go (CLMFieldAccess ac ex) = CLMFieldAccess ac (go ex)
-        go (CLMCASE cts ex) = CLMCASE (map goCheck cts) (go ex)
-        go (CLMPROG exs) = CLMPROG (map go exs)
-        go (CLMTYPED ex1 ex2) = CLMTYPED (go ex1) (go ex2)
-        go (CLMARRAY exs) = CLMARRAY (map go exs)
-        go (CLMVECTOR exs) = CLMVECTOR (map go exs)
-        go (CLMMCALL obj meth args) = CLMMCALL (go obj) meth (map go args)
-        go (CLMSCALL obj meth args) = CLMSCALL (go obj) meth (map go args)
-        go (CLMNEW nm args) = CLMNEW nm (map go args)
-        go (CLMEFFECT request args) = CLMEFFECT request (map go args)
-        go (CLMREQUEST request args continuation) = CLMREQUEST request
-            (map go args) (goLam continuation)
-        go (CLMRESUME value) = CLMRESUME (go value)
-        go (CLMHANDLE bdy handler) = CLMHANDLE (go bdy) (goHandler handler)
-        go (CLMENSURE bdy finalizer) = CLMENSURE (go bdy) (go finalizer)
-        go e = e
-        goCheck (CLMCheckTag ct e) = CLMCheckTag ct (go e)
-        goCheck (CLMCheckLit lit e) = CLMCheckLit lit (go e)
-        goLam (CLMLam args body) =
-            let replacement = Map.singleton nm val
-                replacement' = Prelude.foldr Map.delete replacement (map fst args)
-            in CLMLam args (simultBetaReduce replacement' body)
-        goLam (CLMLamCases args bodies) =
-            let replacement = Map.singleton nm val
-                replacement' = Prelude.foldr Map.delete replacement (map fst args)
-            in CLMLamCases args (map (simultBetaReduce replacement') bodies)
-        goHandler handler = handler
-            { clmHandlerLets = map (\(n, value) -> (n, go value)) (clmHandlerLets handler)
-            , clmHandlerOperations = map (\(operation, value) -> (operation, go value))
-                (clmHandlerOperations handler)
-            , clmHandlerReturn = fmap (\(n, value) -> (n, go value))
-                (clmHandlerReturn handler)
-            , clmHandlerFinally = fmap go (clmHandlerFinally handler)
-            }
+betaReduceCLM (name, value) = simultBetaReduce (Map.singleton name value)
 
 -- (map f (map (traverseCLMExpr f) exs) )
 -- (f $ traverseCLMExpr f ex)

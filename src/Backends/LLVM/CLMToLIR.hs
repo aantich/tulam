@@ -2314,7 +2314,9 @@ coerceArg op expected
       emitFresh "i2f_" expected (LSIToFP op expected)
   | isFloatType (operandType op) && isIntType expected =
       emitFresh "f2i_" expected (LFPToSI op expected)
-  | otherwise = return op  -- trust the types match close enough
+  | otherwise = throwL $
+      "cannot coerce operand from " ++ show (operandType op)
+        ++ " to " ++ show expected
 
 -- | Coerce an operand to i64 for storing in a heap object field.
 coerceToI64ForStore :: LOperand -> LowerM LOperand

@@ -62,6 +62,7 @@ data LoweredCall = LoweredCall
 data StageRLoweringProblem = StageRLoweringProblem
   { stageRProblemName :: Name
   , stageRProblemSource :: SourceInfo
+  , stageRProblemDetail :: String
   } deriving (Show, Eq)
 
 data ResolvedProvider
@@ -171,8 +172,6 @@ lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam =
           cases <- mapM (lowerAlternative context scope) alternatives
           CLMLamCases vars <$> mapM
             (installDefaults . contextualizeCLMEffectRequests context) cases
-        EMarker IntrinsicMarker -> pure (CLMLam [] CLMPRIMCALL)
-        EMarker DeriveMarker -> pure (CLMLam [] CLMPRIMCALL)
         _ -> do
           loweredBody <- lowerExpr context scope (elabLamBody lam)
           CLMLam vars <$> installDefaults
@@ -259,7 +258,7 @@ lowerExpr context scope expression = case expression of
   EConstructor tag fields layout _ ->
     CLMCON tag <$> mapM (lowerExpr context scope . elabFieldValue)
       (retainedElabFields fields layout)
-  EExistentialPack _ _ payload _ _ -> lowerExpr context scope payload
+  EExistentialPack _ _ _ payload _ _ -> lowerExpr context scope payload
   EExistentialUnpack _ payloadBinder package bodyExpr _ _ -> do
     packageCLM <- lowerExpr context scope package
     let payloadName = elabBinderName payloadBinder
@@ -290,18 +289,23 @@ lowerExpr context scope expression = case expression of
     handled <- lowerHandle context scope bodyExpr installations resultType
     pure (CLMTYPED handled (typeToCLM (lowerEnvironment context) resultType))
   EActionBlock statements _ -> lowerActionBlock context scope statements
-  ETargetSwitch branches _ -> case branches of
-    [] -> pure (CLMERR "[Stage-R -> CLM] empty target switch" SourceInteractive)
-    ((_, selected):_) -> lowerExpr context scope selected
+  ETargetSwitch _ _ -> residualStageRError context
+    "target selection was not eliminated by artifact planning"
   EOverrideCall headExpr overrides arguments layout retTy ->
     lowerOverrideCall context scope headExpr overrides arguments layout retTy
-  EError message -> pure (CLMERR message SourceInteractive)
-  EDeclaration declaration -> pure $ CLMERR
-    ("[Stage-R -> CLM] declaration in executable body: " ++ take 160 (show declaration))
-    SourceInteractive
-  EMarker UndefinedMarker -> pure CLMEMPTY
-  EMarker IntrinsicMarker -> pure CLMPRIMCALL
-  EMarker DeriveMarker -> pure CLMPRIMCALL
+  EError message -> residualStageRError context
+    ("error marker reached lowering: " ++ message)
+  EDeclaration declaration -> residualStageRError context
+    ("declaration reached executable lowering: " ++ take 160 (show declaration))
+  EMarker marker -> residualStageRError context
+    ("compile-time marker reached executable lowering: " ++ show marker)
+
+residualStageRError :: LowerContext -> String -> LowerM CLMExpr
+residualStageRError context detail = do
+  modify (\state -> state
+    { lowerProblems = StageRLoweringProblem
+        (lowerCurrentName context) SourceInteractive detail : lowerProblems state })
+  pure (CLMERR ("[Stage-R -> CLM] " ++ detail) SourceInteractive)
 
 -- Structure functions and structure values share one evidence namespace, but
 -- instance storage represents the latter as nullary lambdas. Keep methods
@@ -483,25 +487,9 @@ lowerCall context scope callId origin kind headExpr arguments layout retTy = do
 
 lowerFailedEvidence :: LowerContext -> Set Name -> EvidenceFailure -> ElabExpr
                     -> [ElabArg] -> [CLMExpr] -> Expr -> LowerM CLMExpr
-lowerFailedEvidence context scope failure headExpr allArguments loweredArguments retTy =
-  case elabHeadName headExpr of
-    Nothing -> unresolved
-    Just functionName ->
-      let obligation = evidenceFailureObligation failure
-          candidateKeys = callResolutionKeys context functionName
-            (Just obligation) allArguments retTy
-          exactProvider = Map.member functionName (lowerTargetInstances context)
-            || Map.member functionName (instanceLambdas (lowerEnvironment context))
-          selectedProvider = exactProvider
-            || case resolveProviderByKey context candidateKeys of
-                Just _ -> True
-                Nothing -> False
-      in if selectedProvider
-          then lowerSemanticCall context scope obligation headExpr allArguments
-            loweredArguments retTy
-          else unresolved
-  where
-    unresolved = pure (CLMERR (evidenceFailureMessage failure) SourceInteractive)
+lowerFailedEvidence context _ failure _ _ _ _ =
+  residualStageRError context
+    ("failed evidence resolution: " ++ evidenceFailureMessage failure)
 
 -- Runtime reflection is represented by target-neutral semantic metadata. The
 -- current closed artifact carries a canonical type-name string; no target
@@ -1201,6 +1189,7 @@ recordStageRProblem :: Name -> Lambda -> LowerM ()
 recordStageRProblem providerName provider =
   modify (\state -> state
     { lowerProblems = StageRLoweringProblem providerName (lamSrcInfo provider)
+        "selected provider could not be closed into Stage-R"
         : lowerProblems state })
 
 resolveTargetProvider :: HashMap Name Lambda -> Name -> [Name]
@@ -1306,6 +1295,14 @@ materializeCallEvidence context functionName arguments retTy =
                   ++ ": " ++ oblClass obligation
                   ++ " at " ++ show concreteTypes
                   ++ maybe "" (" as " ++) (oblTag obligation)
+                  ++ "; runtime parameter types: "
+                  ++ show (Prelude.map elabBinderType ordinaryBinders)
+                  ++ "; planning parameter types: "
+                  ++ show (Prelude.map typ (params (elabLamSurface callee)))
+                  ++ "; requirements: "
+                  ++ show (lamRequires (elabLamSurface callee))
+                  ++ "; call argument types: "
+                  ++ show (Prelude.map argumentType arguments)
                   ++ "; available heads: " ++ intercalate ", "
                     [ evidenceHeadText declaration
                     | declarations <- Map.elems
@@ -1749,9 +1746,20 @@ directCanonicalTarget context providerKey canonical arguments
           suppliedEvidence = min evidenceArity
             (max 0 (Prelude.length arguments - valueArity))
           valueArguments = Prelude.drop suppliedEvidence arguments
-      canonicalLambda <- lowerProviderLambda context providerKey
-        providerShapeLambda
-      let applied = applyCLMLam canonicalLambda valueArguments
+      canonicalLambda <- case lookupStageRLambda context providerKey of
+        Just stageRLambda -> lowerStageRProvider context stageRLambda
+        Nothing -> do
+          recordStageRProblem providerKey canonical
+          pure (CLMLam [] (CLMERR
+            ("provider '" ++ providerKey ++ "' has no closed Stage-R artifact")
+            (lamSrcInfo canonical)))
+      -- Provider discovery evaluates the checked member projection, not a
+      -- runtime dictionary. Supplying one non-emitted placeholder per
+      -- retained evidence binder exposes that projection while preserving
+      -- the exact structure/tag identity already carried by Stage-R.
+      let discoveryArguments = Prelude.replicate evidenceArity CLMEMPTY
+            ++ valueArguments
+          applied = applyCLMLam canonicalLambda discoveryArguments
       case canonicalTargetProvider context providerKey canonical applied of
         Just (targetKey, targetProvider, targetArguments) -> do
           recordProviderDecision context providerKey "direct-provider" targetKey
@@ -2088,7 +2096,7 @@ elabExprType context expression = case expression of
   EArray _ ty -> ty
   ETuple _ _ ty -> ty
   EConstructor _ _ _ ty -> ty
-  EExistentialPack _ _ _ _ ty -> ty
+  EExistentialPack _ _ _ _ _ ty -> ty
   EExistentialUnpack _ _ _ _ _ ty -> ty
   EUnary _ _ ty -> ty
   EBinary _ _ _ ty -> ty
@@ -2231,13 +2239,20 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         | binder <- retainedBinders (elabLamBinders stageRLambda)
         , binderRole (elabBinderInfo binder) /= EvidenceRole
         ]
-      -- Planning lambdas encode checked `requires` dictionaries as leading
-      -- Surface parameters. Stage-R has a separate evidence telescope, so
-      -- those planning-only parameters must not be zipped against ordinary
-      -- Stage-R value binders during type specialization.
-      surfaceBinders = Prelude.drop
-        (Prelude.length (lamRequires specializedSurface))
-        (runtimeVars (params specializedSurface))
+      -- Some planning lambdas materialize checked `requires` dictionaries as
+      -- Surface parameters, while declarations that did not pass through the
+      -- Stage-R planning projection retain only their source value telescope.
+      -- Match evidence by its stable Stage-R binder name instead of assuming
+      -- that every `requires` clause contributed a positional parameter.
+      evidenceBinderNames =
+        [ elabBinderName (elabEvidenceBinder evidenceItem)
+        | evidenceItem <- elabLamEvidence stageRLambda
+        ]
+      surfaceBinders =
+        [ binder
+        | binder <- runtimeVars (params specializedSurface)
+        , name binder `Prelude.notElem` evidenceBinderNames
+        ]
       evidenceVariables = nub
         [ typeVariable
         | evidenceItem <- elabLamEvidence stageRLambda
@@ -2246,11 +2261,21 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         ]
       keySubstitutions = case parseInstanceKey specializedName of
         Just (_, concreteTypes, _) ->
-          zip evidenceVariables
-            [ Id (Prelude.drop 1 specializationType)
-            | specializationType <- concreteTypes
-            , Prelude.take 1 specializationType == "$"
-            ]
+          let markedTypes =
+                [ Id (stripSpecializationMarker concreteType)
+                | concreteType <- concreteTypes
+                , Prelude.take 1 concreteType == "$"
+                ]
+              exactTypes = Prelude.map (Id . stripSpecializationMarker)
+                concreteTypes
+              selectedTypes
+                | Prelude.length markedTypes == Prelude.length evidenceVariables =
+                    markedTypes
+                | Prelude.null markedTypes
+                    && Prelude.length exactTypes == Prelude.length evidenceVariables =
+                    exactTypes
+                | otherwise = []
+          in zip evidenceVariables selectedTypes
         Nothing -> []
       substitutions = Map.fromListWith keepConsistent $ Prelude.concat
         [ inferTypeBindings (elabBinderType stageBinder) (typ surfaceBinder)
@@ -2349,9 +2374,10 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
           (substType ty)
         EConstructor tag fields layout ty -> EConstructor tag
           (Prelude.map substField fields) layout (substType ty)
-        EExistentialPack witnesses hidden payload layout ty -> EExistentialPack
-          (Prelude.map substType witnesses) (Prelude.map substBinder hidden)
-          (substExpr payload) layout (substType ty)
+        EExistentialPack witnesses hidden payloadBinders payload layout ty ->
+          EExistentialPack (Prelude.map substType witnesses)
+            (Prelude.map substBinder hidden) (Prelude.map substBinder payloadBinders)
+            (substExpr payload) layout (substType ty)
         EExistentialUnpack hidden payloadBinder package bodyExpr layout ty ->
           EExistentialUnpack (Prelude.map substBinder hidden) (substBinder payloadBinder)
             (substExpr package) (substExpr bodyExpr) layout (substType ty)
@@ -2435,8 +2461,10 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
         | otherwise = childOrigin (elabLamOrigin stageRLambda) $
             mkSemanticId DeclarationIdentity (Just (elabLamId stageRLambda))
               (originSource (elabLamOrigin stageRLambda)) specializedName 0
-  in resolveStageRLambdaEvidence env specialized
+  in resolveStageRLambdaEvidence env (completeStageRLambdaTypes specialized)
   where
+    stripSpecializationMarker ('$':rest) = rest
+    stripSpecializationMarker typeName = typeName
     keepConsistent replacement existing
       | replacement == existing = replacement
       | otherwise = existing

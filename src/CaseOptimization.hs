@@ -23,6 +23,8 @@ import Util.PrettyPrinting as TC
 import Data.HashMap.Strict as Map
 import qualified Data.List
 import qualified Data.Set as Set
+import Data.Graph (SCC(..), stronglyConnComp)
+import Compiler.TypeTraversal (typeChildren, typeTree)
 
 mkLogPayload :: SourceInfo -> String -> LogPayload
 mkLogPayload origin body = mkDiagnostic "TLC-SAFE-0001" stageSafety
@@ -439,58 +441,182 @@ positivityCheckPass = do
     let flags = currentFlags s
     when (safePositivity flags /= PolicyOff) $ do
         let env = currentEnvironment s
-        mapM_ (checkTypePositivity env) (Map.toList (types env))
+            declarations = inductiveDeclarations env
+            signatures = inferPositivitySignatures env declarations
+        mapM_ (checkPositivityComponent signatures)
+          (inductiveComponents declarations)
 
-checkTypePositivity :: Environment -> (Name, Expr) -> IntState ()
-checkTypePositivity env (typName, SumType lam) = do
-    case body lam of
-        Constructors cons ->
-            mapM_ (checkConstructorPositivity typName) cons
-        _ -> pure ()
-checkTypePositivity _ _ = pure ()
+type PositivitySignatures = Map.HashMap Name [Bool]
 
-checkConstructorPositivity :: Name -> Lambda -> IntState ()
-checkConstructorPositivity typName conLam = do
+inductiveDeclarations :: Environment -> Map.HashMap Name Lambda
+inductiveDeclarations env = Map.fromList
+  [ (typeName, lambda)
+  | (typeName, SumType lambda) <- Map.toList (types env)
+  , case body lambda of Constructors _ -> True; _ -> False
+  ]
+
+inductiveComponents :: Map.HashMap Name Lambda -> [SCC (Name, Lambda)]
+inductiveComponents declarations = stronglyConnComp
+  [ ((typeName, lambda), typeName, dependencies lambda)
+  | (typeName, lambda) <- Map.toList declarations
+  ]
+  where
+    knownNames = Set.fromList (Map.keys declarations)
+    dependencies lambda = Data.List.nub
+      [ referenced
+      | constructor <- constructorsOf lambda
+      , field <- params constructor
+      , node <- typeTree (typ field)
+      , referenced <- case node of
+          Id name -> [name]
+          App (Id name) _ -> [name]
+          _ -> []
+      , Set.member referenced knownNames
+      ]
+
+inferPositivitySignatures :: Environment -> Map.HashMap Name Lambda
+                          -> PositivitySignatures
+inferPositivitySignatures _ declarations = fixedPoint seed
+  where
+    seed = Map.union trustedPrimitivePositivity $ Map.fromList
+      [(name, replicate (length (params lambda)) False)
+      | (name, lambda) <- Map.toList declarations]
+    fixedPoint signatures =
+      let next = Map.union trustedPrimitivePositivity $ Map.mapWithKey
+            (inferDeclarationSignature signatures) declarations
+      in if next == signatures then next else fixedPoint next
+    inferDeclarationSignature signatures owner lambda =
+      [ all (parameterStrictlyPositive signatures owner index (name parameter))
+          [typ field | constructor <- constructorsOf lambda, field <- params constructor]
+      | (index, parameter) <- zip [0..] (params lambda)
+      ]
+    -- Positivity certificates for opaque standard primitives are part of the
+    -- trusted language kernel. User-defined primitive constructors receive no
+    -- certificate merely from being opaque.
+    trustedPrimitivePositivity = Map.fromList
+      [ (name, replicate arity True)
+      | (name, arity) <-
+          [ ("Array", 1), ("Ref", 1), ("MutArray", 1)
+          , ("TypeRep", 1), ("RuntimeTypeRep", 1)
+          , ("TypeCode", 2), ("DataCode", 2), ("TypeView", 2), ("DataShape", 2)
+          , ("Vec2", 1), ("Vec4", 1), ("Vec8", 1), ("Vec16", 1)
+          ]
+      ]
+
+constructorsOf :: Lambda -> [Lambda]
+constructorsOf lambda = case body lambda of
+  Constructors constructors -> constructors
+  _ -> []
+
+parameterStrictlyPositive :: PositivitySignatures -> Name -> Int -> Name
+                          -> Expr -> Bool
+parameterStrictlyPositive signatures owner ownerIndex parameter = go Positive
+  where
+    go polarity expression = case expression of
+      Id name
+        | name == parameter -> polarity == Positive
+        | otherwise -> True
+      Pi _ domain codomain -> go (flipPolarity polarity) domain && go polarity codomain
+      App (Id headName) arguments -> and
+        [ checkArgument headName argumentIndex argument
+        | (argumentIndex, argument) <- zip [0..] arguments
+        , containsParameter argument
+        ]
+        where
+          checkArgument headName argumentIndex argument
+            | headName == owner && argumentIndex == ownerIndex
+                && argument == Id parameter = polarity == Positive
+            | parameterSlotPositive signatures headName argumentIndex = go polarity argument
+            | otherwise = False
+      App callee arguments
+        | any containsParameter (callee : arguments) -> False
+        | otherwise -> True
+      _ -> all (go polarity) (typeChildren expression)
+    containsParameter = any isParameter . typeTree
+    isParameter (Id name) = name == parameter
+    isParameter _ = False
+
+parameterSlotPositive :: PositivitySignatures -> Name -> Int -> Bool
+parameterSlotPositive signatures typeName index =
+  case Map.lookup typeName signatures of
+    Just slots | index < length slots -> slots !! index
+    _ -> False
+
+checkPositivityComponent :: PositivitySignatures -> SCC (Name, Lambda)
+                         -> IntState ()
+checkPositivityComponent signatures component =
+  let declarations = case component of
+        AcyclicSCC declaration -> [declaration]
+        CyclicSCC recursiveDeclarations -> recursiveDeclarations
+      members = Set.fromList (Prelude.map fst declarations)
+  in mapM_ (checkTypePositivity signatures members) declarations
+
+checkTypePositivity :: PositivitySignatures -> Set.Set Name -> (Name, Lambda)
+                    -> IntState ()
+checkTypePositivity signatures members (typeName, lambda) =
+  mapM_ (checkConstructorPositivity signatures members typeName)
+    (constructorsOf lambda)
+
+checkConstructorPositivity :: PositivitySignatures -> Set.Set Name -> Name
+                           -> Lambda -> IntState ()
+checkConstructorPositivity signatures members typName conLam = do
     let conName = lamName conLam
         paramTypes = Prelude.map typ (params conLam)
     mapM_ (\paramTy ->
-        case checkPositive typName Positive paramTy of
+        case checkStrictPositive signatures members Positive paramTy of
             Just path -> do
                 pol <- safePositivity . currentFlags <$> get
                 emitSafety pol (mkLogPayload (lamSrcInfo conLam)
-                    ("[positivity] type " ++ typName ++ " occurs in negative position in constructor "
+                    ("[positivity] recursive component containing " ++ typName
+                     ++ " is not strictly positive in constructor "
                      ++ conName ++ ": " ++ path ++ "\n"))
             Nothing -> pure ()
         ) paramTypes
 
--- | Check that typName occurs only in positive positions in the given expression.
--- Returns Just errorPath if a violation is found, Nothing if OK.
-checkPositive :: Name -> Polarity -> Expr -> Maybe String
-checkPositive typName Negative (Id n)
-    | n == typName = Just (typName ++ " in negative position")
-checkPositive typName Negative (App (Id n) _)
-    | n == typName = Just (typName ++ " in negative position (applied)")
--- Arrow types: domain is contravariant (flipped), codomain is covariant
-checkPositive typName pol (Pi _ domain codomain) =
-    case checkPositive typName (flipPolarity pol) domain of
-        Just path -> Just ("in function domain: " ++ path)
-        Nothing -> checkPositive typName pol codomain
--- Type applications: check each argument in the current polarity
--- (conservative — a more precise check would look at variance of each param)
-checkPositive typName pol (App _ args) =
-    checkPositiveList typName pol args
-checkPositive typName pol (NTuple fields) =
-    checkPositiveList typName pol (Prelude.map snd fields)
-checkPositive typName pol (Telescope fields) =
-    checkPositiveList typName pol (Prelude.map snd fields)
-checkPositive _ _ _ = Nothing
+checkStrictPositive :: PositivitySignatures -> Set.Set Name -> Polarity
+                    -> Expr -> Maybe String
+checkStrictPositive signatures component = go
+  where
+    go polarity expression = case expression of
+      Id name
+        | Set.member name component && polarity == Negative ->
+            Just (name ++ " occurs in a function-negative position")
+        | otherwise -> Nothing
+      Pi _ domain codomain ->
+        firstProblem "in function domain: " (go (flipPolarity polarity) domain)
+          (go polarity codomain)
+      App (Id headName) arguments
+        | Set.member headName component ->
+            if polarity == Negative
+              then Just (headName ++ " is applied in a function-negative position")
+              else checkAppliedArguments polarity headName arguments
+        | otherwise -> checkAppliedArguments polarity headName arguments
+      App callee arguments
+        | containsComponent (callee : arguments) ->
+            Just "recursive occurrence appears under an unknown applied type constructor"
+        | otherwise -> Nothing
+      _ -> firstIn (Prelude.map (go polarity) (typeChildren expression))
 
-checkPositiveList :: Name -> Polarity -> [Expr] -> Maybe String
-checkPositiveList _ _ [] = Nothing
-checkPositiveList typName pol (e:es) =
-    case checkPositive typName pol e of
-        Just path -> Just path
-        Nothing -> checkPositiveList typName pol es
+    checkAppliedArguments polarity headName arguments = firstIn
+      [ if containsComponent [argument]
+          then if parameterSlotPositive signatures headName index
+            then go polarity argument
+            else Just ("recursive occurrence appears in uncertified parameter "
+              ++ show index ++ " of " ++ headName)
+          else Nothing
+      | (index, argument) <- zip [0..] arguments
+      ]
+
+    containsComponent expressions = any isComponent
+      [node | expression <- expressions, node <- typeTree expression]
+    isComponent (Id name) = Set.member name component
+    isComponent _ = False
+
+    firstProblem prefix (Just problem) _ = Just (prefix ++ problem)
+    firstProblem _ Nothing alternative = alternative
+    firstIn [] = Nothing
+    firstIn (Just problem : _) = Just problem
+    firstIn (Nothing : rest) = firstIn rest
 
 -- ============================================================================
 -- TERMINATION CHECKING (Pass 2.2)

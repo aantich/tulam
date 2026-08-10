@@ -571,6 +571,17 @@
       "features": ["data.gadt", "data.dependent-fields", "data.construction", "data.update-projection", "control.match", "static.bidirectional", "static.coverage"]
     },
     {
+      "id": "positive-recursive-scc",
+      "focusedPhase": 2,
+      "file": "tests/programs/P89_PositiveRecursiveScc.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 2},
+      "features": ["types.sum-product", "data.sum-fields", "data.construction", "control.match", "static.strict"]
+    },
+    {
       "id": "equality-index-refinement",
       "focusedPhase": 3,
       "file": "tests/programs/P47_Phase3_EqualityRefinement.tl",
@@ -618,7 +629,7 @@
       "expectation": "execute",
       "baseline": "pass",
       "targets": ["llvm"],
-      "assertions": {"llvm": 5},
+      "assertions": {"llvm": 6},
       "features": ["evidence.structure", "evidence.algebra-trait", "evidence.morphism-bridge", "evidence.extends-requires", "evidence.instances", "laws.syntax", "laws.semantics"]
     },
     {
@@ -821,6 +832,24 @@
       "baseline": "pass",
       "targets": ["frontend"],
       "features": ["data.dependent-fields", "static.strict"]
+    },
+    {
+      "id": "reject-non-positive-nested",
+      "file": "tests/programs/neg/neg_non_positive_nested.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "positivity|uncertified parameter",
+      "features": ["types.application", "data.dependent-fields", "static.strict"]
+    },
+    {
+      "id": "reject-non-positive-mutual",
+      "file": "tests/programs/neg/neg_non_positive_mutual.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "positivity|function-negative",
+      "features": ["types.sum-product", "data.dependent-fields", "static.strict"]
     },
     {
       "id": "reject-absurd-gadt-pattern",

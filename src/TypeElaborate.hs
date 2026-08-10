@@ -32,6 +32,7 @@ import Data.Maybe (mapMaybe, catMaybes, fromMaybe)
 import Control.Monad.Trans.State.Strict (get, modify)
 
 import Surface
+import Compiler.PlanningLambda (planningValueParams)
 import State
 import Compiler.SemanticType
 
@@ -518,7 +519,7 @@ elaborateOperands env elabEnv mLam l r =
 -- | Get the type of the i-th value parameter (skipping implicit params).
 getValParamType :: Lambda -> Int -> Maybe Expr
 getValParamType lam i =
-    let valParams = sourceValueParams (callableSignature lam)
+    let valParams = planningValueParams (callableSignature lam)
     in if i < length valParams
        then case typ (valParams !! i) of
            UNDEFINED -> Nothing
@@ -611,7 +612,7 @@ resolveReturnType _env lam args' =
                 then Just retType
                 else
                     -- Try to resolve type variables in the return type
-                    let valParams = sourceValueParams signature
+                    let valParams = planningValueParams signature
                         typeVarNames = HSet.fromList (map name implParams)
                         bindings = catMaybes
                             [ case typeOfExpr arg of
@@ -631,19 +632,6 @@ callableSignature :: Lambda -> Lambda
 callableSignature lambda = case lamType lambda of
     Function signature -> signature
     _ -> lambda
-
--- Checked planning lambdas materialize one leading runtime evidence binder for
--- each `requires` clause. Those binders are not part of the source call
--- telescope and must not shift top-down argument typing.
-sourceValueParams :: Lambda -> [Var]
-sourceValueParams lambda = Prelude.drop evidenceCount valueParameters
-  where
-    valueParameters = filter (not . isImplicitVar) (params lambda)
-    evidenceCount = Prelude.length (Prelude.takeWhile isEvidenceParameter
-      (Prelude.take (Prelude.length (lamRequires lambda)) valueParameters))
-    isEvidenceParameter parameter =
-      Prelude.take 9 (name parameter) == "evidence_"
-        || typ parameter `Prelude.elem` lamRequires lambda
 
 -- ============================================================================
 -- Pattern Type Extraction (for CaseOf)

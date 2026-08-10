@@ -2128,6 +2128,16 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
       result `shouldBe` Left (LowerError
         "unknown direct callee 'undeclared' reached native LIR lowering; lifted scope='bad_'; lexical bindings=[]")
 
+    it "rejects an incompatible call operand instead of preserving its type" $ do
+      let badLam = CLMLam [] (CLMAPP (CLMID "__bad_abi")
+            [CLMLIT (LInt 1)])
+          funcMap = Map.singleton "bad" ("tulam_bad", [], LTVoid)
+          externs = Map.singleton "__bad_abi"
+            (ExternInfo [LTVoid] LTVoid (EKRuntimeCall "bad_abi") [False] False)
+      result <- lowerFunction "bad" badLam funcMap externs HSet.empty Map.empty
+      result `shouldBe` Left (LowerError
+        "cannot coerce operand from LTInt64 to LTVoid")
+
     it "rejects unresolved global values instead of guessing a pointer ABI" $ do
       let badLam = CLMLam [] (CLMID "undeclared")
           funcMap = Map.singleton "bad" ("tulam_bad", [], LTPtr)

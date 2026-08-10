@@ -1251,7 +1251,7 @@ getAllParentsWithTags name env = go [(name, Nothing)] []
   where
     go [] visited = visited
     go ((n, tag):ns) visited
-      | n `Prelude.elem` Prelude.map fst visited = go ns visited
+      | (n, tag) `Prelude.elem` visited = go ns visited
       | otherwise = case Map.lookup n (structInheritance env) of
           Nothing      -> go ns (visited ++ [(n, tag)])
           Just parents -> go (parents ++ ns) (visited ++ [(n, tag)])
@@ -1824,7 +1824,10 @@ runRegisteredPass ident action = case lookupPass ident of
       { tcErrorCount = tcErrorCount state + 1
       , compilationBlocked = Just ("unregistered compiler pass: " ++ unPassId ident)
       })
-    action
+    -- An unregistered pass is a compiler-programming error. Preserve the
+    -- structured blocked state for diagnostics, but never execute unknown
+    -- work. The poison result makes accidental consumption fail immediately.
+    pure (error ("unregistered compiler pass result: " ++ unPassId ident))
   Just descriptor -> do
     flags <- currentFlags <$> get
     when (verbosity flags >= Trace) $

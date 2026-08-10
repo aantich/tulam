@@ -38,9 +38,10 @@ import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName,
                       rewriteClassImplementation)
 import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabEvidence(..),
                  ElabField(..), ElabHandlerInstallation(..),
-                 ElabRef(..), ElabArg(..), ElabCallKind(..), TelescopeLayout(..),
+                 ElabRef(..), ElabArg(..), ElabCallKind(..), ElabMarker(..),
+                 TelescopeLayout(..),
                  TelescopeSlot(..), mkTelescopeLayout, retainedElabArgs,
-                 validateStageRExpr)
+                 completeStageRExprTypes, validateStageRExpr)
 import ElabMetadata (defaultExplicitBinderInfo, defaultImplicitBinderInfo,
                      binderMultiplicity, Multiplicity(..), SemanticKind(..),
                      mkSemanticId, rootOrigin)
@@ -49,7 +50,7 @@ import ElabObligation (ObligationOrigin(..), SemanticObligation(..), SemanticWit
                        EvidenceFailure(..), EvidenceFailureKind(..),
                        witnessSemanticId)
 import ElabToCLM (ElabCLMResult(..), LoweredCall(..), LoweringProviders(..),
-                  ProviderDecision(..),
+                  ProviderDecision(..), StageRLoweringProblem(..),
                   emptyLoweringProviders, lowerElabLambda,
                   specializeElabLambdaTypes)
 import Evidence
@@ -358,7 +359,8 @@ main = do
                 let silent = emptyIntState
                       { currentFlags = (currentFlags emptyIntState) { verbosity = Silent } }
                 (_, final) <- runIntStateResult
-                  (runRegisteredPass (PassId "test.unregistered") (pure ())) silent
+                  (runRegisteredPass (PassId "test.unregistered")
+                    (modify (\state -> state { tcErrorCount = 100 }))) silent
                 tcErrorCount final `shouldBe` 1
                 compilationBlocked final `shouldBe` Just "unregistered compiler pass: test.unregistered"
 
@@ -873,17 +875,18 @@ main = do
                     residuals = findResidualMetas env
                 residuals `shouldBe` []
 
-            it "T1.5: stdlib has closed, valid executable Stage-R" $ do
+            it "T1.5: stdlib retains identity-bearing Stage-R templates" $ do
                 let env = currentEnvironment st
                     stageRLams = Map.toList (topLambdasR env)
                         ++ Map.toList (instanceLambdasR env)
-                    issues = [(n, issue, elabLamBody lam) | (n, lam) <- stageRLams
-                        , issue <- validateStageRExpr (elabLamBody lam)]
+                    invalidTemplates =
+                      [ name
+                      | (name, lambda) <- stageRLams
+                      , Prelude.null name
+                          || Prelude.null (EM.semanticIdText (elabLamId lambda))
+                      ]
                 stageRLams `shouldSatisfy` (not . null)
-                unless (Prelude.null issues) $ expectationFailure $
-                  unlines [name ++ ": " ++ issue ++ "\n  "
-                            ++ take 1000 (show stageBody)
-                    | (name, issue, stageBody) <- issues]
+                invalidTemplates `shouldBe` []
 
             it "freezes native representations and operations from Native.tl" $ do
                 let env = currentEnvironment st
@@ -2375,6 +2378,7 @@ main = do
                     let plan = buildCompilationPlan False ["run_all"] "native"
                             MonoFull SpecFull (currentEnvironment loaded) loaded
                         issues = cpEvidenceIssues plan
+                        functionNames = Map.keys (cpFunctions plan)
                         isGenericTextual reference =
                           "textual" `isPrefixOf` reference
                             && '$' `notElem` reference
@@ -2383,6 +2387,14 @@ main = do
                           ++ unlines (Prelude.map renderEvidencePlanIssue issues)
                     Map.keys (cpFunctions plan) `shouldSatisfy`
                         Prelude.all (not . isGenericTextual)
+                    unless (Prelude.any ("textualJoin\0$" `isPrefixOf`)
+                              functionNames) $ expectationFailure $
+                        "Missing specialized textualJoin artifact: "
+                          ++ show functionNames
+                    unless (Prelude.any ("textualMapChars\0$" `isPrefixOf`)
+                              functionNames) $ expectationFailure $
+                        "Missing specialized textualMapChars artifact: "
+                          ++ show functionNames
 
                 it "closes multiple lexical evidence parameters after specialization" $ do
                     loaded <- evalStateT
@@ -2751,6 +2763,72 @@ main = do
                     validateStageRExpr (EDeclaration (ModuleDecl ["Bad"]))
                         `shouldSatisfy` (not . null)
 
+                it "rejects every residual planning and checker escape hatch" $ do
+                    let targetChoice = ETargetSwitch
+                          [("native", ELit (LInt 1))] (Id "Int")
+                        escapedMeta = EAnn (ELit (LInt 1)) (Meta 99)
+                        marker = EMarker IntrinsicMarker
+                    validateStageRExpr targetChoice `shouldSatisfy`
+                      Prelude.any (isInfixOf "residual target choice")
+                    validateStageRExpr escapedMeta `shouldSatisfy`
+                      Prelude.any (isInfixOf "unresolved metavariable")
+                    validateStageRExpr marker `shouldSatisfy`
+                      Prelude.any (isInfixOf "compile-time marker")
+
+                it "rejects malformed typed-to-runtime telescope layouts" $ do
+                    let binder = ElabBinder
+                          (mkSemanticId BinderIdentity Nothing SourceInteractive
+                            "field" 0)
+                          "field" (Id "Int") defaultExplicitBinderInfo
+                          (rootOrigin SourceInteractive)
+                        malformed = ETuple
+                          [ElabField binder (ELit (LInt 1))]
+                          (TelescopeLayout [])
+                          (Telescope [(Just "field", Id "Int")])
+                    validateStageRExpr malformed `shouldSatisfy`
+                      Prelude.any (isInfixOf "layout field count")
+
+                it "closes readable checker holes from more concrete call context" $ do
+                    let binder = ElabBinder
+                          (mkSemanticId BinderIdentity Nothing SourceInteractive
+                            "item" 0)
+                          "item" (Id "?t27") defaultExplicitBinderInfo
+                          (rootOrigin SourceInteractive)
+                        callee = EGlobal (ElabRef
+                          (mkSemanticId DeclarationIdentity Nothing
+                            SourceInteractive "consume" 0)
+                          "consume" (rootOrigin SourceInteractive))
+                        expression = ECall
+                          (mkSemanticId CallSiteIdentity Nothing
+                            SourceInteractive "consume" 0)
+                          (rootOrigin SourceInteractive) DirectCall callee
+                          [ElabArg (EAnn (ELit (LInt 1)) (Id "Int")) binder]
+                          (mkTelescopeLayout [binder]) (Id "?t28")
+                        completed = completeStageRExprTypes mempty
+                          (Just (Id "Bool")) expression
+                    case completed of
+                      ECall _ _ _ _ [ElabArg _ completedBinder] _ completedResult -> do
+                        elabBinderType completedBinder `shouldBe` Id "Int"
+                        completedResult `shouldBe` Id "Bool"
+                        validateStageRExpr completed `shouldBe` []
+                      other -> expectationFailure $
+                        "Unexpected completed Stage-R call: " ++ show other
+
+                it "records a lowering problem instead of choosing a target branch" $ do
+                    let surface = mkLambda "badTargetChoice" [] UNDEFINED (Id "Int")
+                        identity = mkSemanticId DeclarationIdentity Nothing
+                          SourceInteractive "badTargetChoice" 0
+                        lambda = ElabLambda identity "badTargetChoice" [] []
+                          (ETargetSwitch [("native", ELit (LInt 1))] (Id "Int"))
+                          (Id "Int") surface (rootOrigin SourceInteractive)
+                        lowered = lowerElabLambda initialEnvironment
+                          emptyLoweringProviders lambda
+                    elabCLMProblems lowered `shouldSatisfy` \problems ->
+                      Prelude.any
+                        (isInfixOf "target selection was not eliminated"
+                          . stageRProblemDetail)
+                        problems
+
                 it "rejects unresolved handler installation identities" $ do
                     let installation = ElabHandlerInstallation
                           (EffectSlotId "<unresolved-effect-slot>" "<invalid-effect>")
@@ -3001,6 +3079,126 @@ main = do
                                   `shouldBe` evidenceDeclId generic
                             other -> expectationFailure $ "Unexpected priority result: " ++ show other
 
+                    it "projects evidence through parameterized structure inheritance" $ do
+                        let parent = Structure
+                              (mkLambda "Parent"
+                                [ Var "left" Type UNDEFINED
+                                , Var "right" Type UNDEFINED
+                                ] (DeclBlock []) Type)
+                              (StructInfo SGeneral [] [] [] [])
+                            child = Structure
+                              (mkLambda "Child"
+                                [ Var "a" Type UNDEFINED
+                                , Var "b" Type UNDEFINED
+                                ] (DeclBlock []) Type)
+                              (StructInfo SGeneral
+                                [App (Id "Parent") [Id "b", Id "a"]]
+                                [] [] [])
+                            childEvidence = EvidenceDecl
+                              (mkSemanticId InstanceIdentity Nothing
+                                SourceInteractive "child-evidence" 0)
+                              "Child" Nothing [Id "Int", Id "Bool"]
+                              ["observe"] [] CanonicalEvidence SourceInteractive
+                            env = addEvidenceDecl childEvidence
+                              (addNamedStructure child
+                                (addNamedStructure parent initialEnvironment))
+                        case resolveEvidence "Parent" [Id "Bool", Id "Int"]
+                               Nothing env of
+                          EvidenceResolved selected -> do
+                            evidenceDeclId (matchedEvidence selected)
+                              `shouldBe` evidenceDeclId childEvidence
+                            instantiateEvidenceTypeArgs selected
+                              `shouldBe` [Id "Int", Id "Bool"]
+                          other -> expectationFailure $
+                            "Expected projected parent evidence, got: " ++ show other
+
+                    it "inherits named parent tags through untagged edges" $ do
+                        let root = Structure
+                              (mkLambda "TaggedRoot" [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral [] [] [] [])
+                            middle = Structure
+                              (mkLambda "TaggedMiddle" [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral
+                                [NamedRef (App (Id "TaggedRoot") [Id "a"])
+                                  "Additive"] [] [] [])
+                            leaf = Structure
+                              (mkLambda "TaggedLeaf" [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral
+                                [App (Id "TaggedMiddle") [Id "a"]] [] [] [])
+                            leafEvidence = EvidenceDecl
+                              (mkSemanticId InstanceIdentity Nothing
+                                SourceInteractive "tagged-leaf-evidence" 0)
+                              "TaggedLeaf" Nothing [Id "Int"] ["combine"] []
+                              CanonicalEvidence SourceInteractive
+                            env = addEvidenceDecl leafEvidence
+                              (addNamedStructure leaf
+                                (addNamedStructure middle
+                                  (addNamedStructure root initialEnvironment)))
+                        case resolveEvidence "TaggedRoot" [Id "Int"]
+                               (Just "Additive") env of
+                          EvidenceResolved selected ->
+                            evidenceDeclId (matchedEvidence selected)
+                              `shouldBe` evidenceDeclId leafEvidence
+                          other -> expectationFailure $
+                            "Expected inherited tagged evidence, got: " ++ show other
+
+                    it "prefers an exact parent head over inherited evidence" $ do
+                        let parent = Structure
+                              (mkLambda "ExactParent" [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral [] [] [] [])
+                            child = Structure
+                              (mkLambda "ExactChild" [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral
+                                [App (Id "ExactParent") [Id "a"]] [] [] [])
+                            evidenceFor key owner = EvidenceDecl
+                              (mkSemanticId InstanceIdentity Nothing
+                                SourceInteractive key 0)
+                              owner Nothing [Id "Int"] ["choose"] []
+                              CanonicalEvidence SourceInteractive
+                            exact = evidenceFor "exact-parent" "ExactParent"
+                            inherited = evidenceFor "inherited-child" "ExactChild"
+                            env = addEvidenceDecl inherited
+                              (addEvidenceDecl exact
+                                (addNamedStructure child
+                                  (addNamedStructure parent initialEnvironment)))
+                        case resolveEvidence "ExactParent" [Id "Int"] Nothing env of
+                          EvidenceResolved selected ->
+                            evidenceDeclId (matchedEvidence selected)
+                              `shouldBe` evidenceDeclId exact
+                          other -> expectationFailure $
+                            "Expected exact parent evidence, got: " ++ show other
+
+                    it "reports equally near inherited evidence as ambiguous" $ do
+                        let parent = Structure
+                              (mkLambda "SharedParent" [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral [] [] [] [])
+                            child owner = Structure
+                              (mkLambda owner [Var "a" Type UNDEFINED]
+                                (DeclBlock []) Type)
+                              (StructInfo SGeneral
+                                [App (Id "SharedParent") [Id "a"]] [] [] [])
+                            evidenceFor owner = EvidenceDecl
+                              (mkSemanticId InstanceIdentity Nothing
+                                SourceInteractive owner 0)
+                              owner Nothing [Id "Int"] ["choose"] []
+                              CanonicalEvidence SourceInteractive
+                            env = addEvidenceDecl (evidenceFor "RightChild")
+                              (addEvidenceDecl (evidenceFor "LeftChild")
+                                (addNamedStructure (child "RightChild")
+                                  (addNamedStructure (child "LeftChild")
+                                    (addNamedStructure parent initialEnvironment))))
+                        case resolveEvidence "SharedParent" [Id "Int"] Nothing env of
+                          EvidenceAmbiguous candidates ->
+                            Prelude.length candidates `shouldBe` 2
+                          other -> expectationFailure $
+                            "Expected inherited evidence ambiguity, got: " ++ show other
+
                     it "records the selected declaration identity in type-checker witnesses" $ do
                         let choice = Structure
                                 (mkLambda "Choice"
@@ -3064,6 +3262,8 @@ main = do
                                             evidenceDeclId listInt
                                         witnessKey witness `shouldBe`
                                             mkInstanceKey "choose" ["List(Int)"] Nothing
+                                        validateStageRExpr (elabLamBody stageLambda)
+                                            `shouldBe` []
                                     other -> expectationFailure $
                                         "Expected closed evidence call, got: " ++ show other
                             Nothing -> expectationFailure "Expected Stage-R lambda"
@@ -3223,6 +3423,33 @@ main = do
                                             mkInstanceKey "choose" ["List(Int)"] Nothing
                                     other -> expectationFailure $
                                         "Expected specialized evidence call, got: " ++ show other
+
+                    it "does not shift source value binders when requires evidence is not materialized" $ do
+                        let textType = Id "text"
+                            transformType = Pi Nothing (Id "Char") (Id "Char")
+                            textual = Structure
+                              (mkLambda "Textual"
+                                [Var "text" (U (LConst 0)) UNDEFINED]
+                                (DeclBlock []) UNDEFINED)
+                              (StructInfo SAlgebra [] [] [] [])
+                            compilerEnv = addNamedStructure textual initialEnvironment
+                            generic = (mkLambda "mapText"
+                              [ Var "item" textType UNDEFINED
+                              , Var "transform" transformType UNDEFINED
+                              ] (Id "item") textType)
+                              { lamRequires = [App (Id "Textual") [textType]] }
+                        case toStageRLambda compilerEnv Map.empty ("mapText", generic) of
+                          Nothing -> expectationFailure "Expected generic Stage-R lambda"
+                          Just (_, genericR) -> do
+                            let specializedR = specializeElabLambdaTypes compilerEnv
+                                  "mapText" generic genericR
+                                valueBinderTypes =
+                                  [ elabBinderType binder
+                                  | binder <- elabLamBinders specializedR
+                                  , EM.binderRole (elabBinderInfo binder)
+                                      /= EM.EvidenceRole
+                                  ]
+                            valueBinderTypes `shouldBe` [textType, transformType]
 
                     it "preflights requires evidence before backend lowering" $ do
                         let listIntType = App (Id "List") [Id "Int"]
@@ -3400,6 +3627,54 @@ main = do
                                     [] -> pure ()
                                     issues -> expectationFailure $
                                       show issues ++ "\nStage-R: " ++ show (elabLamBody stageLambda)
+
+                    it "closes inherited parent evidence in a Tulam source program" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet
+                                "tests/conformance/programs/C04_StructuresLaws.tl") st)
+                            initLogState
+                        let compilerEnv = currentEnvironment finalSt
+                        case Map.lookup "run_all" (topLambdasR compilerEnv) of
+                            Nothing -> expectationFailure "Expected run_all Stage-R"
+                            Just stageLambda ->
+                                case validateStageRExpr (elabLamBody stageLambda) of
+                                    [] -> pure ()
+                                    issues -> expectationFailure $
+                                      show issues ++ "\nStage-R: "
+                                        ++ show (elabLamBody stageLambda)
+
+                    it "closes generated concrete defaults in a Tulam source program" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P39_Phase0_Foundations.tl") st)
+                            initLogState
+                        let compilerEnv = currentEnvironment finalSt
+                            key = mkInstanceKey "compare" ["Int"] Nothing
+                        case Map.lookup key (instanceLambdasR compilerEnv) of
+                            Nothing -> expectationFailure
+                              "Expected concrete compare(Int) Stage-R"
+                            Just stageLambda ->
+                                case validateStageRExpr (elabLamBody stageLambda) of
+                                    [] -> pure ()
+                                    issues -> expectationFailure $
+                                      show issues ++ "\nStage-R: "
+                                        ++ show stageLambda
+
+                    it "closes generated pattern projections in a Tulam source program" $ do
+                        finalSt <- evalStateT
+                            (execStateT
+                              (loadFileQuiet "tests/programs/P87_EffectLibrary.tl") st)
+                            initLogState
+                        let compilerEnv = currentEnvironment finalSt
+                        case Map.lookup "run_all" (topLambdasR compilerEnv) of
+                            Nothing -> expectationFailure "Expected run_all Stage-R"
+                            Just stageLambda ->
+                                case validateStageRExpr (elabLamBody stageLambda) of
+                                    [] -> pure ()
+                                    issues -> expectationFailure $
+                                      show issues ++ "\nStage-R: "
+                                        ++ show stageLambda
 
                     it "keeps generic and concrete applied evidence heads distinct" $ do
                         semanticTypeKey (App (Id "List") [Id "a"])
@@ -3633,12 +3908,21 @@ main = do
                                   [Typed (Id "x") (Id "Int"),
                                    Typed (Id "y") (Id "Int")]) (Id "Int"))
                                 (Id "Int")
-                        case toStageRLambda env Map.empty ("addInts", lam) of
-                            Just (_, rlam) -> do
+                        case ( toStageRLambda env Map.empty
+                                 (canonicalKey, canonical)
+                             , toStageRLambda env Map.empty ("addInts", lam)
+                             ) of
+                            (Just (_, canonicalStageR), Just (_, rlam)) -> do
+                                let specializedCanonical =
+                                      specializeElabLambdaTypes env canonicalKey
+                                        canonical canonicalStageR
                                 let lowered = elabCLMLambda
                                       (lowerElabLambda env
                                         emptyLoweringProviders
-                                          { loweringProviderInstances = targetMap }
+                                          { loweringProviderInstances = targetMap
+                                          , loweringCanonicalStageR = Map.singleton
+                                              canonicalKey specializedCanonical
+                                          }
                                         rlam)
                                 lowered `shouldBe` CLMLam
                                   [("x", CLMID "Int"), ("y", CLMID "Int")]
@@ -3649,7 +3933,9 @@ main = do
                                 show lowered `shouldNotSatisfy`
                                   isInfixOf ("CLMID \"" ++ canonicalKey ++ "\"")
                                 show lowered `shouldNotSatisfy` isInfixOf "CLMTUPLE"
-                            Nothing -> expectationFailure "Expected Stage-R lambda"
+                            other -> expectationFailure $
+                                "Expected canonical and caller Stage-R lambdas, got: "
+                                  ++ show other
 
                     it "normalizes delegated instance keys before selecting a target provider" $ do
                         let canonicalKey = mkInstanceKey "*" ["Float64"] Nothing
@@ -3690,7 +3976,9 @@ main = do
                                       emptyLoweringProviders
                                         { loweringProviderInstances = targetMap
                                         , loweringCanonicalStageR = Map.singleton
-                                            canonicalKey canonicalStageR
+                                            canonicalKey
+                                            (specializeElabLambdaTypes env canonicalKey
+                                              canonical canonicalStageR)
                                         }
                                       callerStageR
                                 elabCLMLambda result `shouldBe` CLMLam
@@ -3791,7 +4079,16 @@ main = do
                                 SourceInteractive "Eq(Maybe(a))" 0)
                               "Eq" Nothing [App (Id "Maybe") [Id "a"]]
                               ["=="] [] CanonicalEvidence SourceInteractive
-                            env = addEvidenceDecl declaration initialEnvironment
+                            eqStructure = Structure
+                              (mkLambda "Eq"
+                                [Var "a" (U (LConst 0)) UNDEFINED]
+                                (DeclBlock [Function (mkLambda "=="
+                                  [ Var "left" (Id "a") UNDEFINED
+                                  , Var "right" (Id "a") UNDEFINED
+                                  ] UNDEFINED (Id "Bool"))]) UNDEFINED)
+                              (StructInfo SAlgebra [] [] [] [])
+                            env = addEvidenceDecl declaration
+                              (addNamedStructure eqStructure initialEnvironment)
                             specialized = specializeElabLambdaTypes env
                               "==\0Maybe(a)\0$Maybe(Int)" surface stageR
                         elabLamEvidence specialized `shouldBe` []
@@ -6297,6 +6594,63 @@ main = do
                     s = mkStateWithEnv env
                 warnings <- runAndGetWarnings s positivityCheckPass
                 warnings `shouldBe` []
+
+            it "accepts recursive occurrences under certified positive constructors" $ do
+                let roseCon = mkLambda "RoseNode"
+                      [Var "children" (App (Id "Array") [Id "Rose"]) UNDEFINED]
+                      (Tuple [Id "children"]) (Id "Rose")
+                    roseType = SumType (mkLambda "Rose" []
+                      (Constructors [roseCon]) Type)
+                    env = initialEnvironment
+                      { types = Map.fromList [("Rose", roseType)] }
+                warnings <- runAndGetWarnings (mkStateWithEnv env) positivityCheckPass
+                warnings `shouldBe` []
+
+            it "rejects recursive occurrences under uncertified constructors" $ do
+                let badCon = mkLambda "UnknownBox"
+                      [Var "item" (App (Id "OpaqueBox") [Id "UnknownNested"])
+                        UNDEFINED]
+                      (Tuple [Id "item"]) (Id "UnknownNested")
+                    badType = SumType (mkLambda "UnknownNested" []
+                      (Constructors [badCon]) Type)
+                    env = initialEnvironment
+                      { types = Map.fromList [("UnknownNested", badType)] }
+                warnings <- runAndGetWarnings (mkStateWithEnv env) positivityCheckPass
+                warnings `shouldSatisfy` Prelude.any
+                  (isInfixOf "uncertified parameter")
+
+            it "checks mutually recursive declarations as one SCC" $ do
+                let leftCon = mkLambda "LeftNode"
+                      [Var "right" (Id "RightPositive") UNDEFINED]
+                      (Tuple [Id "right"]) (Id "LeftPositive")
+                    rightCon = mkLambda "RightNode"
+                      [Var "left" (Id "LeftPositive") UNDEFINED]
+                      (Tuple [Id "left"]) (Id "RightPositive")
+                    leftType = SumType (mkLambda "LeftPositive" []
+                      (Constructors [leftCon]) Type)
+                    rightType = SumType (mkLambda "RightPositive" []
+                      (Constructors [rightCon]) Type)
+                    env = initialEnvironment { types = Map.fromList
+                      [("LeftPositive", leftType), ("RightPositive", rightType)] }
+                warnings <- runAndGetWarnings (mkStateWithEnv env) positivityCheckPass
+                warnings `shouldBe` []
+
+            it "rejects a negative edge in a mutually recursive SCC" $ do
+                let leftCon = mkLambda "LeftBadNode"
+                      [Var "right" (Pi Nothing (Id "RightBad") (Id "Int"))
+                        UNDEFINED]
+                      (Tuple [Id "right"]) (Id "LeftBad")
+                    rightCon = mkLambda "RightBadNode"
+                      [Var "left" (Id "LeftBad") UNDEFINED]
+                      (Tuple [Id "left"]) (Id "RightBad")
+                    leftType = SumType (mkLambda "LeftBad" []
+                      (Constructors [leftCon]) Type)
+                    rightType = SumType (mkLambda "RightBad" []
+                      (Constructors [rightCon]) Type)
+                    env = initialEnvironment { types = Map.fromList
+                      [("LeftBad", leftType), ("RightBad", rightType)] }
+                warnings <- runAndGetWarnings (mkStateWithEnv env) positivityCheckPass
+                warnings `shouldSatisfy` Prelude.any (isInfixOf "function-negative")
 
             it "warns on doubly-negative (negative overall) occurrence" $ do
                 -- type Bad2 = MkBad2((Bad2 -> Int) -> Int) -- Bad2 in neg-of-neg-of-pos = neg

@@ -205,7 +205,7 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
           [ lower (elabFieldValue field)
           | field <- retainedElabFields fields layout
           ]
-    lower (EExistentialPack _ _ payload _ retTy) = annotate retTy (lower payload)
+    lower (EExistentialPack _ _ _ payload _ retTy) = annotate retTy (lower payload)
     lower (EExistentialUnpack _ payloadBinder package bodyExpr _ retTy) = annotate retTy $
         LetIn [(Var (elabBinderName payloadBinder) (elabBinderType payloadBinder) UNDEFINED,
                 lower package)] (lower bodyExpr)

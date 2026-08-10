@@ -24,6 +24,10 @@ import Util.PrettyPrinting (ppr)
 data EvidenceMatch = EvidenceMatch
   { matchedEvidence :: EvidenceDecl
   , evidenceSubstitution :: HashMap Name Expr
+  -- The declaration head after projection through structure inheritance.
+  -- This can differ from 'evidenceTypeArgs' for a multi-parameter parent.
+  , evidenceMatchedHeadTypes :: [Expr]
+  , evidenceProjectionDepth :: Int
   } deriving (Show, Eq)
 
 data EvidenceResolution
@@ -39,7 +43,7 @@ data EvidenceResolution
 resolveEvidence :: Name -> [Expr] -> Maybe Name -> Environment
                 -> EvidenceResolution
 resolveEvidence structureName requestedTypes requestedTag env =
-  case mostSpecific bestOrigin of
+  case mostSpecific bestProjection of
     [selected] -> EvidenceResolved selected
     [] -> EvidenceMissing
     candidates -> EvidenceAmbiguous (sortMatches candidates)
@@ -50,6 +54,10 @@ resolveEvidence structureName requestedTypes requestedTag env =
       _ -> let best = minimum (Prelude.map (originRank . evidenceOrigin . matchedEvidence) matches)
            in Prelude.filter
                 ((== best) . originRank . evidenceOrigin . matchedEvidence) matches
+    bestProjection = case bestOrigin of
+      [] -> []
+      _ -> let best = minimum (Prelude.map evidenceProjectionDepth bestOrigin)
+           in Prelude.filter ((== best) . evidenceProjectionDepth) bestOrigin
 
 resolveEvidenceNames :: Name -> [Name] -> Maybe Name -> Environment
                      -> EvidenceResolution
@@ -60,14 +68,64 @@ matchingEvidence :: Name -> [Expr] -> Maybe Name -> Environment
                  -> [EvidenceMatch]
 matchingEvidence structureName requestedTypes requestedTag env =
   sortMatches $ deduplicate
-    [ EvidenceMatch declaration substitution
+    [ EvidenceMatch declaration substitution projectedTypes depth
     | declaration <- Prelude.concat (Map.elems (evidenceDecls env))
-    , evidenceStructure declaration == structureName
-    , evidenceTag declaration == requestedTag
     , not (isTargetOrigin (evidenceOrigin declaration))
+    , (projectedStructure, projectedTag, projectedTypes, depth) <-
+        projectEvidenceHeads env declaration
+    , projectedStructure == structureName
+    , projectedTag == requestedTag
     , Just substitution <-
-        [matchTypeLists (evidenceTypeArgs declaration) requestedTypes]
+        [matchTypeLists projectedTypes requestedTypes]
     ]
+
+-- | Project an instance declaration through the complete, parameterized
+-- structure-inheritance graph. An instance of @Child(args)@ is usable as each
+-- declared parent after substituting @args@ into the parent's application.
+-- Tags are inherited until an edge explicitly selects another named parent.
+-- Keeping every distinct projection makes incoherent diamonds observable.
+projectEvidenceHeads :: Environment -> EvidenceDecl
+                     -> [(Name, Maybe Name, [Expr], Int)]
+projectEvidenceHeads env declaration =
+  go [] (evidenceStructure declaration) (evidenceTag declaration)
+    (evidenceTypeArgs declaration) 0
+  where
+    go visited structureName currentTag currentTypes depth
+      | key `Prelude.elem` visited = []
+      | otherwise = (structureName, currentTag, currentTypes, depth) :
+          case lookupType structureName env of
+            Just (Structure structureLambda structureInfo) ->
+              let substitution = Map.fromList (Prelude.zip
+                    (Prelude.map name (params structureLambda)) currentTypes)
+              in Prelude.concat
+                  [ let (parentRef, explicitTag) = splitNamedParent parentExpr
+                        (parentName, parentTypes) = splitParentApplication parentRef
+                        projectedTypes = Prelude.map
+                          (applyTypeSubstitution substitution) parentTypes
+                        projectedTag = case explicitTag of
+                          Just tag -> Just tag
+                          Nothing -> currentTag
+                    in if Prelude.null parentName
+                        then []
+                        else go (key : visited) parentName projectedTag
+                          projectedTypes (depth + 1)
+                  | parentExpr <- structExtends structureInfo
+                  ]
+            _ -> []
+      where
+        key = (structureName, currentTag,
+          Prelude.map semanticTypeKey currentTypes)
+
+    splitNamedParent expression = case expression of
+      NamedRef inner tag -> (inner, Just tag)
+      other -> (other, Nothing)
+
+    splitParentApplication expression = case expression of
+      App (Id parentName) parentTypes -> (parentName, parentTypes)
+      Id parentName -> (parentName, [])
+      Typed inner _ -> splitParentApplication inner
+      LevelConstrained _ inner -> splitParentApplication inner
+      _ -> ("", [])
 
 instantiateEvidenceTypeArgs :: EvidenceMatch -> [Expr]
 instantiateEvidenceTypeArgs match =
@@ -180,10 +238,14 @@ mostSpecific matches =
   , not (Prelude.any
       (\other -> evidenceDeclId (matchedEvidence other)
           /= evidenceDeclId (matchedEvidence candidate)
-        && strictlyMoreSpecific (matchedEvidence other)
-             (matchedEvidence candidate))
+        && patternsStrictlyMoreSpecific (evidenceMatchedHeadTypes other)
+             (evidenceMatchedHeadTypes candidate))
       matches)
   ]
+
+patternsStrictlyMoreSpecific :: [Expr] -> [Expr] -> Bool
+patternsStrictlyMoreSpecific specific general =
+  patternsSubsume general specific && not (patternsSubsume specific general)
 
 strictlyMoreSpecific :: EvidenceDecl -> EvidenceDecl -> Bool
 strictlyMoreSpecific specific general =
@@ -473,9 +535,12 @@ isTargetOrigin _ = False
 deduplicate :: [EvidenceMatch] -> [EvidenceMatch]
 deduplicate = nubBy
   (\left right -> evidenceDeclId (matchedEvidence left)
-      == evidenceDeclId (matchedEvidence right))
+      == evidenceDeclId (matchedEvidence right)
+    && evidenceMatchedHeadTypes left == evidenceMatchedHeadTypes right)
 
 sortMatches :: [EvidenceMatch] -> [EvidenceMatch]
 sortMatches = sortOn
   (\match -> (evidenceHeadText (matchedEvidence match),
+      evidenceProjectionDepth match,
+      show (evidenceMatchedHeadTypes match),
       show (evidenceDeclId (matchedEvidence match))))

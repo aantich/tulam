@@ -36,6 +36,18 @@ instance C04Twice(Int) = {
     function c04_twice(item:Int) = item
 };
 
+type C04InheritedCarrier = C04InheritedValue * payload:Int;
+
+// No C04Identity(C04InheritedCarrier) declaration exists. The C04Twice
+// evidence must provide its inherited C04Identity contract canonically.
+instance C04Twice(C04InheritedCarrier) = {
+    function c04_identity(item:C04InheritedCarrier) = item;
+    function c04_twice(item:C04InheritedCarrier) = item
+};
+
+function c04_inherited_value(item:C04InheritedCarrier) : Int = match
+    | C04InheritedValue(payload) -> payload;
+
 instance C04Forward(Int, String) as decimal = {
     function c04_forward(item:Int) = show(item)
 };
@@ -59,6 +71,8 @@ function run_all() : Eff { console:Console } Unit = action {
     c04_assert("general structure", c04_name(9) == "9");
     c04_assert("algebra instance", c04_identity(7) == 7);
     c04_assert("trait alias", c04_twice(6) == 6);
+    c04_assert("inherited evidence projection",
+        c04_inherited_value(c04_identity(C04InheritedValue(13))) == 13);
     c04_assert("named morphism instance", c04_forward[decimal](12) == "12");
     c04_assert("bridge alias", c04_backward("ignored") == 42);
 };

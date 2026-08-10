@@ -234,6 +234,13 @@ Snapshot refreshed on 2026-08-09 from the current worktree.
   artifact infrastructure remain designs rather than implemented language
   facilities. The lightweight project, dependency, and lockfile foundation is
   implemented in Phase 6.
+- The compiler does not yet have a lossless recoverable syntax tree, exact
+  revisioned ranges for every source node, a resolved occurrence/scope index,
+  or one source-indexed typed elaboration database. Stage-R is closed for
+  artifacts, but compatibility annotation, elaboration, completion, and
+  parallel environment views still duplicate facts. The mandatory Semantic
+  Front-End Foundation Gate is specified in
+  [SemanticFrontendImplementationPlan.md](SemanticFrontendImplementationPlan.md).
 - Fourteen catalogued implementation gaps remain: three owned by Phase 8, three
   by Phase 9, one by Phase 10, two by Phase 12, three by Phase 13, and two by
   Phase 14. No catalogued Phase 7 gap remains. These rows are only the currently
@@ -283,7 +290,9 @@ The phase order follows these dependencies:
    target planning;
 5. implement target abstraction before a specific accelerator provider;
 6. establish memory/runtime correctness before broad concurrency;
-7. optimize only behind semantic and differential tests.
+7. establish one source-indexed typed elaboration database and strict module
+   seal before adding new semantic dimensions;
+8. optimize only behind semantic and differential tests.
 
 Phases may overlap only where their acceptance gates do not depend on one
 another. Documentation and conformance tests advance with every phase.
@@ -373,13 +382,44 @@ interactive expressions through the canonical artifact pipeline.
 | 5 | Normative effect rows and deep handlers | 4 |
 | 6 | Lightweight project, dependency, profile, and lockfile foundation | 5 |
 | 7 | Canonical compiled REPL plus runtime and backend semantic parity | 5, 6 |
-| 8 | Full explicit laziness | 7 |
+| SF | Semantic front-end foundation: lossless source, HIR, elaboration database, strict seal, and compiler services | 7 |
+| 8 | Full explicit laziness | SF |
 | 9 | Abstract target surface and static planning | 4, 5, 6, 8 |
 | 10 | Dynamic target discovery, transfer, fallback, and isolation | 9 |
 | 11 | High-performance compute and accelerator providers | 9, 10 |
 | 12 | OOP and foreign-platform target providers | 7, 9 |
 | 13 | Structured concurrency, channels, actors, and STM | 8, 10 |
 | 14 | Separate compilation, artifacts, tooling, and stabilization | all public semantics |
+
+### 4.1 Mandatory Semantic Front-End Foundation Gate
+
+**Status: planned; implementation has not started.**
+
+Before Phase 8 or another new semantic dimension begins, complete the strict
+foundation stages SF0 through SF7 in
+[SemanticFrontendImplementationPlan.md](SemanticFrontendImplementationPlan.md):
+
+1. immutable document revisions, exact UTF-8 byte ranges, and coordinate
+   conversion;
+2. one lossless CST grammar with strict and recovering policies;
+3. source-shaped HIR, semantic IDs, scopes, and occurrence indexes;
+4. one source-indexed typed elaboration database produced by the existing
+   checker kernel;
+5. one opaque `CheckedModule` seal as the only input to mechanical Stage-R
+   projection;
+6. deletion of duplicate annotation, reconstruction, fallback, and Stage-R
+   repair paths.
+
+SF8 compiler-service queries follows immediately to prove that batch
+compilation and tooling consume the same facts. SF9 adds declaration-level
+invalidation before Phase 14 productizes serialized interfaces and the LSP
+process. The dedicated plan defines deliverables, deletion criteria, tests,
+performance budgets, and risks; this document remains the status and ordering
+authority.
+
+This gate changes compiler representation and ownership only. It authorizes no
+surface-language change. Existing strict behavior and every Tulam acceptance
+program remain parity requirements throughout migration.
 
 ## 5. Phase 0: Restore and Freeze the Baseline
 
@@ -1215,7 +1255,8 @@ and sanitizer gates.
 5. Extend the Phase 6 manifest boundary with external content-addressed package
    resolution, complete lockfiles, publication/store tooling, and reproducible
    transitive dependency acquisition.
-6. Build language-server queries from the typed elaboration database.
+6. Productize the LSP process, workspace index, and protocol adapters over the
+   already implemented compiler-service queries and typed elaboration database.
 7. Add formatter, documentation generator, profiler, target-plan inspector, and
    conformance runner.
 8. Run fuzzing, differential testing, ABI compatibility, long-running memory,
@@ -1370,22 +1411,26 @@ The initial stabilization order is:
 ## 21. Immediate Next Work
 
 Phases 0 through 7F are complete for the current LLVM native reference scope.
-The approved optimization tranche is complete. The immediate work is the
-standard-library stabilization sequence above. The `Base` facade/provider split
-and portable String/UTF-8 redesign are complete; incomplete stable effects are
-next. Later compiler phases remain paused while this release surface is made
-truthful.
+The approved optimization tranche, `Base` facade/provider split, and portable
+String/UTF-8 redesign are complete. The immediate next work is the mandatory
+Semantic Front-End Foundation Gate defined in
+[SemanticFrontendImplementationPlan.md](SemanticFrontendImplementationPlan.md).
+Feature expansion and remaining standard-library semantic work pause while the
+compiler gains one exact source model, resolved HIR, typed elaboration database,
+strict module seal, and mechanical Stage-R projection.
 
-After that stabilization:
+After that foundation:
 
-1. review and approve the complete Phase 8 explicit-laziness design and planned
+1. resume the standard-library stabilization sequence, including incomplete
+   stable effects, over the canonical semantic database;
+2. review and approve the complete Phase 8 explicit-laziness design and planned
    Tulam matrix before implementing it;
-2. separately decide whether a constrained .NET provider/class-ABI proof should
+3. separately decide whether a constrained .NET provider/class-ABI proof should
    precede Phase 8; it must consume the same closed RuntimeCore artifact and
    declarative provider contract rather than introduce another pipeline;
-3. continue later with the Phase 9 abstract target graph and direct `SemanticId`
+4. continue later with the Phase 9 abstract target graph and direct `SemanticId`
    provider keys, retaining correctness and `--fp-contract=off` as the baseline;
-4. before each later phase, approve its complete planned positive/negative
+5. before each later phase, approve its complete planned positive/negative
    Tulam matrix and preserve the canonical RuntimeCore/provider boundary.
 
 The complete surface-language conformance catalog is the main acceptance gate

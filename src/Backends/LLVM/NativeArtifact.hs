@@ -288,7 +288,8 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
               [ RuntimeCoreProblem RuntimeCoreInvariant
                   (stageRProblemName loweringProblem)
                   "provider did not close over Stage-R"
-                  (show (stageRProblemSource loweringProblem))
+                  (stageRProblemDetail loweringProblem ++ " ("
+                    ++ show (stageRProblemSource loweringProblem) ++ ")")
               | loweringProblem <- loweringProblems
               ]
 
