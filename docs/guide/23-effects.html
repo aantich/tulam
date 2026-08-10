@@ -180,7 +180,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <span id="cb2-2"><a href="#cb2-2" aria-hidden="true" tabindex="-1"></a>    name <span class="op">&lt;-</span> <span class="fu">readLine</span>();</span>
 <span id="cb2-3"><a href="#cb2-3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(<span class="fu">concat</span>(<span class="st">&quot;Hello, &quot;</span>, name))</span>
 <span id="cb2-4"><a href="#cb2-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
-<p>The row label <code>console</code> identifies one installation requirement. Effects may be inferred when omitted, but exported declarations should normally state their contract.</p>
+<p>The row label <code>console</code> identifies one installation requirement. It does not construct a handler or name a runtime string. A caller later satisfies the requirement with a lexical <code>handle</code> expression, or the target/deployment selects a coherent default handler. Effects may be inferred when omitted, but exported declarations should normally state their contract.</p>
 <h2 id="open-effect-rows">Open effect rows</h2>
 <div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">twice</span>(f:a <span class="op">-&gt;</span> <span class="bu">Eff</span> { <span class="op">|</span> e } a, item:a)</span>
 <span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    : <span class="bu">Eff</span> { <span class="op">|</span> e } a <span class="op">=</span> <span class="op">...</span>;</span></code></pre></div>
@@ -194,16 +194,25 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>    a <span class="op">==</span> b</span>
 <span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
 <p>Resolution is static. If the left side names an ordinary lexical value, normal field or method resolution takes precedence; operation dispatch never becomes dynamic string lookup.</p>
+<p>Labels also select independent installations of the same contract:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">function</span> <span class="fu">conversation</span>()</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    : <span class="bu">Eff</span> { input:<span class="dt">Console</span>, output:<span class="dt">Console</span> } <span class="dt">Unit</span> <span class="op">=</span> <span class="op">...</span>;</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> <span class="fu">conversation</span>() with {</span>
+<span id="cb5-5"><a href="#cb5-5" aria-hidden="true" tabindex="-1"></a>    input <span class="op">=</span> <span class="dt">TerminalInput</span>,</span>
+<span id="cb5-6"><a href="#cb5-6" aria-hidden="true" tabindex="-1"></a>    output <span class="op">=</span> <span class="dt">BufferedOutput</span>(<span class="st">&quot;conversation.log&quot;</span>)</span>
+<span id="cb5-7"><a href="#cb5-7" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<p>Each field names one exact row slot. The grouped form is one ordered, flat installation telescope, not a runtime record. Its fields install left-to-right, outermost-to-innermost. The shorter <code>handle computation with Handler</code> form is accepted only when the handler contract matches exactly one row slot.</p>
 <h2 id="purity">Purity</h2>
 <p><code>Eff {} a</code> is observationally pure and can usually be written <code>a</code>. Handling an effect can remove its row label, while effects used by the handler are added to the result.</p>
 <h2 id="resumption-bounds">Resumption bounds</h2>
 <p>Effects are affine by default: an operation continuation may be resumed zero or one time. Multi-shot behavior requests ordinary <code>Resumption(Many)</code> evidence and requires suitable target support.</p>
 <h2 id="current-implementation">Current implementation</h2>
-<p>Effect rows, qualified operations, deep lexical handlers, return/finalization clauses, default providers, mutation providers, and representative resumptions have native coverage. Lexical handlers across recursive calls remain a named backend gap.</p>
+<p>Effect rows, qualified operations and operation values, exact labelled and grouped installations, deep lexical handlers, return/finalization clauses, default providers, mutation providers, and representative resumptions have native coverage. Lexical handlers across recursive calls remain a named backend gap.</p>
 <h2 id="common-mistakes">Common mistakes</h2>
 <p>Do not erase an open row tail in higher-order code, assume a default handler makes an effect pure, or qualify an operation by a value name that already has ordinary field meaning. Ambiguous operation identity is a static error.</p>
 <h2 id="recap">Recap</h2>
-<p>An effect row states which installations a computation requires. Labels make installations distinct, open tails preserve unknown capabilities, and handlers transform rows explicitly.</p>
+<p>An effect row states which installations a computation requires. Labels give requirements stable identities and qualify ambiguous operations, open tails preserve unknown capabilities, and handlers transform rows explicitly.</p>
 <p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#13-effects-and-handlers">Language Reference §13.1–13.2</a>.</p>
     <nav class="docs-chapter-nav" aria-label="Chapter navigation">
       <a class="previous" href="22-standard-library.html"><span>Previous</span><strong>The standard library's abstraction vocabulary</strong></a>

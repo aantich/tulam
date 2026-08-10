@@ -23,6 +23,11 @@ function f29_scoped() : Eff { step:F29Step } Int = action {
     f29_step(inner)
 };
 
+function f29_nested() : Eff { step:F29Step } Int = action {
+    inner <- handle f29_twice() with F29AddTen;
+    f29_step(inner)
+};
+
 function f29_assert(name:String, condition:Bool)
     : Eff { console:Console } Unit = action {
     if condition
@@ -32,7 +37,7 @@ function f29_assert(name:String, condition:Bool)
 
 function run_all() : Eff { console:Console } Unit = action {
     f29_assert("nearest lexical handler wins",
-        (handle (handle f29_step(1) with F29AddTen) with F29AddOne) == 11);
+        (handle f29_nested() with F29AddOne) == 22);
     f29_assert("outer handler is restored",
         (handle f29_scoped() with F29AddOne) == 12);
     f29_assert("resume reinstalls handler deeply",

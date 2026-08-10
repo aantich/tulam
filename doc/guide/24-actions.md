@@ -50,6 +50,35 @@ Actions elaborate into typed sequencing/bind operations while preserving effect
 rows and handler scope. The surface block is convenient notation, not a second
 imperative runtime.
 
+## Concise pipelines
+
+When each step simply consumes the previous result, the generic `|>` operator
+can express the same data flow without introducing a name:
+
+```tulam
+readLine() |> putStrLn
+```
+
+This is equivalent to:
+
+```tulam
+action {
+    line <- readLine();
+    putStrLn(line)
+}
+```
+
+For a custom continuation, pass a lambda:
+
+```tulam
+readLine() |> fn(line) = putStrLn(line)
+```
+
+`|>` is forward function application, not the `Monad` algebra's `>>=`. Tulam
+keeps ordinary monadic values and direct-style `Eff` computations distinct.
+Use an action when several bindings, discarded statements, branches, or
+handler scopes make the sequence clearer.
+
 ## Returning values
 
 ```tulam
@@ -80,5 +109,6 @@ last expression determines the action result.
 
 Actions are typed sequencing notation. They make evaluation order readable
 while preserving effects, lexical scope, and the ordinary expression result.
+For a straight unary flow, `|>` is the compact expression-oriented form.
 
 Normative details: [Language Reference §14](../LanguageReference.md#14-actions).

@@ -290,10 +290,15 @@ elaborateExpr env elabEnv mExpected expr = case expr of
             e' = elaborateExpr env elabEnv mExpected e
         in wrapTypedWithFallback mExpected (IfThenElse c' t' e') (typeOfExpr t')
 
-    -- Action blocks return Unit
+    -- The checker owns action-row composition. A declared/checked computation
+    -- type is authoritative here; without one this annotation-only pass can
+    -- recover the value result but must not invent a pure effect row.
     ActionBlock stmts ->
         let stmts' = map (elaborateActionStmt env elabEnv) stmts
-        in Typed (ActionBlock stmts') (Id "Unit")
+            resultType = case mExpected >>= concreteType of
+                Just expected -> Just expected
+                Nothing -> Just (Id "Unit")
+        in wrapTyped (ActionBlock stmts') resultType
 
     -- Binary operators: elaborate children, look up operator return type.
     -- BinaryOp is desugared to App in afterparserPass, but may appear in
@@ -373,11 +378,14 @@ elaborateExpr env elabEnv mExpected expr = case expr of
     RecordPattern nm fields ->
         RecordPattern nm (map (\(n, e) -> (n, elaborateExpr env elabEnv Nothing e)) fields)
 
-    -- HandleWith: elaborate both, result type is the computation's type
+    -- Handler result/effect transformation is a checking operation. Preserve
+    -- checked top-down context instead of assuming that handling leaves the
+    -- computation type unchanged.
     HandleWith c h ->
         let c' = elaborateExpr env elabEnv Nothing c
-            h' = elaborateExpr env elabEnv Nothing h
-        in wrapTyped (HandleWith c' h') (typeOfExpr c')
+            h' = [(label, elaborateExpr env elabEnv Nothing handler) |
+                    (label, handler) <- h]
+        in wrapTyped (HandleWith c' h') (mExpected >>= concreteType)
 
     -- UnaryOp: elaborate operand, look up operator
     UnaryOp op e ->

@@ -20,6 +20,7 @@ module CompileDriver
     , buildCompilationPlan
     , buildCompilationPlanWithRoots
     , computeReachableSet
+    , collectTargetProviderRoots
     , collectSurfaceRefs
     , collectLambdaRefs
     , collectStageRArtifactRefs
@@ -48,6 +49,7 @@ import ElabToCLM (specializeElabLambdaTypes)
 import Logs (SourceInfo)
 import Monomorphize (monomorphizeLambdas, buildHandlerOpsMap)
 import Specialize (specializeLambdas)
+import TypeCheck (toStageRLambda)
 
 -- | A compilation plan: the minimal set of functions, instances, externs,
 -- and types needed to compile the given entry points.
@@ -398,8 +400,9 @@ rewriteStageRFunctionCalls plannedFunctions lambda = lambda
         [(fieldName, rewrite value) | (fieldName, value) <- fields] ty
       ERecordPattern recordName fields -> ERecordPattern recordName
         [(fieldName, rewrite value) | (fieldName, value) <- fields]
-      EHandleWith bodyExpr handler ty -> EHandleWith (rewrite bodyExpr)
-        (rewrite handler) ty
+      EHandleWith bodyExpr handlers ty -> EHandleWith (rewrite bodyExpr)
+        [installation { elabHandlerValue = rewrite
+            (elabHandlerValue installation) } | installation <- handlers] ty
       EActionBlock statements ty -> EActionBlock
         (Prelude.map rewriteStatement statements) ty
       ETargetSwitch branches ty -> ETargetSwitch
@@ -612,6 +615,45 @@ computeReachableSet entryPoints targetName monoLevel env =
 
     notVisited funcs insts n = not (HSet.member n funcs) && not (HSet.member n insts)
 
+-- | Checked declarations referenced by a target provider implementation must
+-- enter the same reachability, specialization, evidence, and Stage-R closure
+-- machinery as ordinary source functions. Provider operation identities are
+-- deliberately excluded: calls to those remain semantic effect requests and
+-- are discharged by 'EffectLowering', not compiled as helper functions.
+--
+-- Surface references make planning conservative before specialization, while
+-- Stage-R references preserve the resolved declaration identities that are
+-- authoritative at the executable boundary. Neither representation supplies
+-- executable meaning here; the resulting roots still have to cross the normal
+-- closed Stage-R artifact pipeline.
+collectTargetProviderRoots :: Name -> Environment -> [Name]
+collectTargetProviderRoots targetName env = nub
+    [ referencedName
+    | operation <- providerOperations
+    , referencedName <- operationReferences operation
+    , HSet.member referencedName checkedDeclarationNames
+    , not (HSet.member referencedName providerOperationNames)
+    ]
+  where
+    providerOperations =
+      [ operation
+      | (_handlerName, (_effectName, _parameters, members)) <-
+          maybe [] Map.toList (Map.lookup targetName (targetHandlers env))
+      , Function operation <- members
+      ]
+    providerOperationNames = HSet.fromList (Prelude.map lamName providerOperations)
+    checkedDeclarations = Map.union
+      (topLambdasByRep ElabLambdaRep env)
+      (instanceLambdasByRep ElabLambdaRep env)
+    checkedDeclarationNames = HSet.fromList (Map.keys checkedDeclarations)
+
+    operationReferences operation =
+      collectLambdaRefs env operation ++ case toStageRLambda env Map.empty
+          (lamName operation, operation) of
+        Nothing -> []
+        Just (_, stageRLambda) ->
+          collectStageRArtifactRefs checkedDeclarations stageRLambda
+
 -- | Recompute the executable closure after monomorphization has replaced
 -- candidate semantic calls with concrete function/instance keys.
 pruneCompilationClosure :: Environment -> [Name] -> HashMap Name Lambda
@@ -679,7 +721,8 @@ collectStageRArtifactRefs planned lam = nub (go (elabLamBody lam))
       ERecordUpdate base fields _ -> go base
         ++ Prelude.concatMap (go . snd) fields
       ERecordPattern _ fields -> Prelude.concatMap (go . snd) fields
-      EHandleWith bodyExpr handlerExpr _ -> go bodyExpr ++ go handlerExpr
+      EHandleWith bodyExpr handlers _ -> go bodyExpr
+        ++ Prelude.concatMap (go . elabHandlerValue) handlers
       EActionBlock statements _ -> Prelude.concatMap goStatement statements
       ETargetSwitch branches _ -> Prelude.concatMap (go . snd) branches
       EOverrideCall headExpr overrides arguments _ _ -> go headExpr
@@ -761,8 +804,8 @@ collectSurfaceRefsWithScope env = go
     go scope (RecordConstruct _ fields) = concatMap (go scope . snd) fields
     go scope (RecordUpdate base fields) = go scope base ++ concatMap (go scope . snd) fields
     go scope (RecordPattern _ fields) = concatMap (go scope . snd) fields
-    go scope (HandleWith computation handler) =
-        go scope computation ++ go scope handler
+    go scope (HandleWith computation handlers) =
+        go scope computation ++ Prelude.concatMap (go scope . snd) handlers
     go scope (OverrideApp function overrides arguments) =
         go scope function ++ concatMap (go scope . snd) overrides
           ++ concatMap (go scope) arguments
@@ -1071,7 +1114,8 @@ collectStageRInstanceRefs targetName env lam = nub (go (elabLamBody lam))
     go (ERecordConstruct _ fields _) = Prelude.concatMap (go . snd) fields
     go (ERecordUpdate base fields _) = go base ++ Prelude.concatMap (go . snd) fields
     go (ERecordPattern _ fields) = Prelude.concatMap (go . snd) fields
-    go (EHandleWith bodyExpr handlerExpr _) = go bodyExpr ++ go handlerExpr
+    go (EHandleWith bodyExpr handlers _) = go bodyExpr
+      ++ Prelude.concatMap (go . elabHandlerValue) handlers
     go (EActionBlock statements _) = Prelude.concatMap goStatement statements
     go (ETargetSwitch branches _) = Prelude.concatMap (go . snd) branches
     go (EOverrideCall headExpr overrides arguments _ _) =
@@ -1212,8 +1256,9 @@ collectEvidenceIssuesR targetName env owner lam = go (elabLamBody lam)
         ++ Prelude.concatMap (collectLexicalBinders . snd) fields
       ERecordPattern _ fields ->
         Prelude.concatMap (collectLexicalBinders . snd) fields
-      EHandleWith value handler _ ->
-        collectLexicalBinders value ++ collectLexicalBinders handler
+      EHandleWith value handlers _ ->
+        collectLexicalBinders value
+          ++ Prelude.concatMap (collectLexicalBinders . elabHandlerValue) handlers
       EActionBlock statements _ -> Prelude.concatMap statementBinders statements
       ETargetSwitch branches _ ->
         Prelude.concatMap (collectLexicalBinders . snd) branches
@@ -1334,7 +1379,8 @@ collectEvidenceIssuesR targetName env owner lam = go (elabLamBody lam)
       ERecordConstruct _ fields _ -> Prelude.concatMap (go . snd) fields
       ERecordUpdate value fields _ -> go value ++ Prelude.concatMap (go . snd) fields
       ERecordPattern _ fields -> Prelude.concatMap (go . snd) fields
-      EHandleWith value handler _ -> go value ++ go handler
+      EHandleWith value handlers _ -> go value
+        ++ Prelude.concatMap (go . elabHandlerValue) handlers
       EActionBlock statements _ -> Prelude.concatMap goStatement statements
       ETargetSwitch branches _ -> Prelude.concatMap (go . snd) branches
       EOverrideCall headExpr overrides arguments _ _ ->
@@ -1395,7 +1441,8 @@ collectUnresolvedCallsR targetName env lam = go (elabLamBody lam)
     go (ERecordConstruct _ fields _) = concatMap (go . snd) fields
     go (ERecordUpdate base fields _) = go base ++ concatMap (go . snd) fields
     go (ERecordPattern _ fields) = concatMap (go . snd) fields
-    go (EHandleWith e handler _) = go e ++ go handler
+    go (EHandleWith e handlers _) = go e
+      ++ concatMap (go . elabHandlerValue) handlers
     go (EActionBlock stmts _) = concatMap goActionStmt stmts
     go (ETargetSwitch branches _) = concatMap (go . snd) branches
     go (EOverrideCall f overrides args _ _) =

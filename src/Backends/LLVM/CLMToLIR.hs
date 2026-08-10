@@ -39,16 +39,22 @@ import Data.HashMap.Strict (HashMap)
 import Data.Hashable (Hashable)
 import qualified Data.HashSet as HSet
 import Control.Monad (forM, forM_, void, when, zipWithM)
-import Data.List (find, foldl', nub, partition)
+import Data.List (find, foldl', nub, nubBy, partition)
 import Data.Char (isLower)
 import Control.Monad.Trans.State.Strict
 import Control.Monad.Trans.Except
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
-import Surface (Name, Var(..), Expr(..), ConsTag(..), Literal(..))
+import Surface
+  ( Name, Var(..), Expr(..), ConsTag(..), Literal(..), litTypeName )
 import Logs (SourceInfo(..))
 import CLM
 import Backends.LLVM.LIR
+import Compiler.TargetProvider
+  ( SemanticTypeId(..)
+  , literalEqualityOperationId
+  , unProviderOperationId
+  )
 import GHC.Generics (Generic)
 
 -- ============================================================================
@@ -75,7 +81,7 @@ data ExternInfo = ExternInfo
 data ExternKind
   = EKInline String           -- ^ Inline LLVM instruction (e.g. "add", "icmp eq")
   | EKLLVMIntrinsic String    -- ^ LLVM intrinsic call (e.g. "llvm.sqrt.f64")
-  | EKRuntimeCall             -- ^ C runtime function call (extern name = symbol name)
+  | EKRuntimeCall Name        -- ^ C runtime function call and exact target symbol
   | EKContiguous ContiguousOperation Name
       -- ^ Representation-polymorphic contiguous operation and the canonical
       -- container type named by its checked declarative schema.
@@ -198,7 +204,7 @@ buildExternMapWithOwnership valueType returnType parameterChecked resultChecked
       pure (funcName, ExternInfo parameterTypes result kind
         parameterChecks resultCheck)
 
-    externKind _ _ _ _ _ Nothing = Right EKRuntimeCall
+    externKind funcName _ _ _ _ Nothing = Right (EKRuntimeCall funcName)
     externKind funcName sourceParameters sourceResult parameterTypes
         resultStorage (Just ("inline", instruction))
       | Just operation <- contiguousOperation instruction =
@@ -346,7 +352,7 @@ resolveExtern externMap funcName =
         _ -> error "validated zero extend received the wrong arity"
       EKInline instr    -> llvmInstrBuilder instr (length (eiParamTypes info))
       EKLLVMIntrinsic n -> Just $ \ops -> LCall n ops (eiRetType info)
-      EKRuntimeCall     -> Just $ \ops -> LCall funcName ops (eiRetType info)
+      EKRuntimeCall symbol -> Just $ \ops -> LCall symbol ops (eiRetType info)
       EKContiguous _ _  -> Nothing
 
 -- | Map LLVM instruction name + arity to LIR constructor.
@@ -404,16 +410,19 @@ llvmInstrBuilder _ _           = Nothing
 -- Inline externs don't need declarations (they're expanded in place).
 -- LLVM intrinsics and runtime calls need `declare` statements.
 externDeclarations :: ExternMap -> [LFunction]
-externDeclarations = map mkExtern . filter needsDecl . Map.toList
+externDeclarations = nubBy sameSymbol
+  . map mkExtern . filter needsDecl . Map.toList
   where
+    sameSymbol left right = lfuncName left == lfuncName right
     needsDecl (_, info) = case eiKind info of
       EKInline _        -> False   -- inlined at call site
       EKContiguous _ _  -> False   -- specialized at the reachable call site
       EKLLVMIntrinsic _ -> True    -- needs declare @llvm.sqrt.f64(...)
-      EKRuntimeCall     -> True    -- needs declare @__show_i64(...)
+      EKRuntimeCall _   -> True    -- needs a declaration for its target symbol
     mkExtern (name, info) =
       let symName = case eiKind info of
             EKLLVMIntrinsic n -> n   -- use the LLVM intrinsic name
+            EKRuntimeCall n   -> n
             _                 -> name -- use the extern function name
           params = [("", ty) | ty <- eiParamTypes info]
       in LFunction symName params (eiRetType info) [] True []
@@ -1656,10 +1665,33 @@ lowerOneCheck (CLMCheckTag (ConsTag consName tagVal) scrutExpr) = do
 lowerOneCheck (CLMCheckLit lit scrutExpr) = do
   scrut <- lowerExpr scrutExpr
   litOp <- lowerExpr (CLMLIT lit)
-  let ty = operandType litOp
-  if isFloatType ty
-    then emitFresh "eq_" LTBool (LFCmpEq scrut litOp)
-    else emitFresh "eq_" LTBool (LICmpEq scrut litOp)
+  externMap <- getsS lsExternMap
+  case litTypeName lit of
+    Just typeName ->
+      let operationName = unProviderOperationId
+            (literalEqualityOperationId (SemanticTypeId typeName))
+      in case Map.lookup operationName externMap of
+          Just info
+            | [leftType, rightType] <- eiParamTypes info
+            , Just buildOperation <- resolveExtern externMap operationName -> do
+                left <- coerceArg scrut leftType
+                right <- coerceArg litOp rightType
+                emitFresh "literal_eq_" (eiRetType info)
+                  (buildOperation [left, right])
+          _ -> lowerPrimitiveLiteralEquality typeName scrut litOp
+    Nothing -> lowerPrimitiveLiteralEquality "<unknown>" scrut litOp
+  where
+    lowerPrimitiveLiteralEquality typeName scrut litOp = do
+      let literalType = operandType litOp
+      comparable <- coerceArg scrut literalType
+      if operandType comparable /= literalType
+        then throwL ("literal pattern for " ++ typeName
+          ++ " has no declarative equality operation and incompatible "
+          ++ "storage operands " ++ show (operandType scrut) ++ " and "
+          ++ show literalType)
+        else if isFloatType literalType
+          then emitFresh "eq_" LTBool (LFCmpEq comparable litOp)
+          else emitFresh "eq_" LTBool (LICmpEq comparable litOp)
 
 -- ============================================================================
 -- Function lowering

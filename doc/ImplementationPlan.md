@@ -34,6 +34,17 @@ editing the contract or establishing behavior and request explicit approval.
 Once approved, update the language reference and all dependent artifacts in the
 authority order defined by `DesignIndex.md`.
 
+### 1.2 Generality and root-cause gate
+
+A concrete failure is a reproducer, not the scope of the correction. Every
+implementation change must identify the owning general invariant and repair it
+at that boundary. Name-, benchmark-, target-, or fixture-specific exceptions
+are prohibited when the behavior belongs to a shared mechanism such as
+role-directed scheme closure, unification, elaboration, RuntimeCore lowering,
+ownership, or provider selection. Acceptance must retain the motivating Tulam
+program and add independent cross-feature coverage that would fail under the
+same broken invariant.
+
 ## 2. Verified Baseline
 
 Snapshot refreshed on 2026-08-09 from the current worktree.
@@ -238,14 +249,14 @@ diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 183 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 197 rows | primary acceptance inventory: 120 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
+| `tests/run_conformance.sh` | 193 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 207 rows | primary acceptance inventory: 122 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 803/803 passing | includes source-level negative rejection, Unicode/String compile-time parity, semantic descriptors/reflection/derivation, closed Stage-R, result-directed specialization, structured evidence witnesses, law/repr validation, class-method effect projection, SCC-selective recursive effect lowering, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, NativeCore ownership/reuse, owned and borrowed pointer-join analysis, local and joined immediate aggregate scalar replacement, physical owned-field and mutable-edge transfer, LIR ownership verification, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
+| `stack test` | 815/815 passing | includes source-level negative rejection, Unicode/String compile-time parity, semantic descriptors/reflection/derivation, closed Stage-R, result-directed specialization, structured evidence witnesses, law/repr validation, class-method effect projection, SCC-selective recursive effect lowering, exact effect-slot preservation through Stage-R, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, typed runtime-boundary diagnostics, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, NativeCore ownership/reuse, owned and borrowed pointer-join analysis, local and joined immediate aggregate scalar replacement, physical owned-field and mutable-edge transfer, LIR ownership verification, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
 | `tests/run_repl.sh` | 6/6 scenarios passing | persistent/project sessions, rollback, n-ary data, classes/evidence/repr/effects, complete registered native trace, optimization equivalence, AOT startup fallback, worker crash recovery, and SIGINT recovery |
 | `tests/run_release_bundle.sh` | passing | stages and relocates the compiler/toolchain, audits dependencies, and proves clean-environment ORC plus AOT execution without host LLVM tools or an SDK |
 | `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | all 54 focused Phase 0-7 Tulam programs pass; 342/342 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | passing | all 56 focused Phase 0-7 Tulam programs pass; 359/359 assertions on LLVM native |
 | `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
 | `tests/run_memory.sh` | 17/17 passing in normal and ASan/UBSan builds | compact descriptors, exact reuse, bounded release, cycle collection, barriers, publication, acyclic specialization, owned-edge transfer/rebinding, profiles, indexes, and counters pass the native runtime gate |
@@ -688,16 +699,17 @@ the Phase 5 surface contract.
 - direct known handlers have benchmarked near-direct-call lowering;
 - cleanup and exception behavior is differential-tested.
 
-The catalog records this completed gate in `completedPhaseGates`: 27 positive
-Tulam programs containing 77 LLVM assertions execute and 25 negative programs
-reject for their specified effect diagnostic. Twenty-two enforced coverage
+The catalog records this completed gate in `completedPhaseGates`: 33 positive
+Tulam programs containing 109 LLVM assertions execute and 29 negative programs
+reject for their specified effect diagnostic. Twenty-five enforced coverage
 areas exercise closed/open row algebra, normalization,
 subsumption and residuals, handler completeness and typing, parameterization,
 lexical/deep scope, all four resumption modes, escape analysis, handler result
 and effect transformation, defaults, action order, unhandled effects,
-exceptions, and class/effect composition. Every positive case has a nonzero
-assertion count, every Phase 5 known gap belongs to the gate, and every gate
-case belongs to a named coverage area.
+exceptions, class/effect composition, exact label-specific installation,
+ordered grouped installation, and installation lifecycle scope. Every positive
+case has a nonzero assertion count, every Phase 5 known gap belongs to the gate,
+and every gate case belongs to a named coverage area.
 
 Interactions whose other half is owned by a later phase are registered as
 deferred obligations rather than misreported as covered. Effects with laziness
@@ -705,12 +717,13 @@ are owned by Phase 8, target-handler equivalence by Phases 9/12, and async/STM
 by Phases 11/13. The formerly blocked Phase 5 contracts are approved: handlers
 have contextual identity-by-default `return` clauses, optional contextual deep
 `finally` clauses for language-observable unwinding, and row-label-qualified
-operation calls for otherwise ambiguous operation identities. These contracts
-are covered by positive and negative Tulam programs and implemented in
-target-neutral Stage-R before backend-specific lowering. The only deferred
-recursive lexical-handler case is explicitly owned by Phase 7; laziness,
-target equivalence, and async/STM interactions remain owned by their later
-phases.
+operation calls and values for otherwise ambiguous operation identities, exact
+label-specific handler installation, and ordered flat installation telescopes.
+These contracts are covered by positive and negative Tulam programs and
+implemented in target-neutral Stage-R before backend-specific lowering.
+Phase 7B completed the formerly deferred recursive lexical-handler case through
+artifact-local CPS workers. Laziness, target equivalence, and async/STM
+interactions remain owned by their later phases.
 
 ## 11. Phase 6: Lightweight Project Foundation
 

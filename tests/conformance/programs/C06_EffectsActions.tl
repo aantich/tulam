@@ -34,5 +34,7 @@ function run_all() : Eff { console:Console } Unit = action {
     c06_assert("standard silent handler", (handle readLine() with SilentConsole) == "");
     c06_assert("lexical handler override",
         (handle putStrLn("hidden") with SilentConsole) == Unit);
+    c06_assert("forward application sequences effects",
+        (handle (readLine() |> putStrLn) with SilentConsole) == Unit);
     c06_named();
 };

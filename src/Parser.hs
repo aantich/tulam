@@ -846,7 +846,12 @@ pHandleExpr = do
     e <- pExpr
     reserved "with"
     h <- pExpr
-    return $ HandleWith e h
+    return $ case h of
+      NTuple fields
+        | not (Prelude.null fields)
+        , Prelude.all (maybe False (const True) . fst) fields ->
+            HandleWith e fields
+      _ -> HandleWith e [(Nothing, h)]
 
 -- ACTIONS =====================================================
 pBinding :: Parser Expr

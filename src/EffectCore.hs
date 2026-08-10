@@ -3,8 +3,10 @@
 module EffectCore
   ( ResumptionMode(..)
   , EffectOperationId(..)
+  , EffectSlotId(..)
   , EffectRequest(..)
   , effectOperationKey
+  , effectSlotId
   , effectTypeHead
   , resumptionModeFromRequirements
   ) where
@@ -35,10 +37,28 @@ instance Hashable EffectOperationId where
     salt `hashWithSalt` operationEffect operation
          `hashWithSalt` operationName operation
 
+-- | Checked identity of one effect-row installation requirement. Source labels
+-- are resolved together with their contract before Stage-R; downstream passes
+-- compare this identity rather than independently selecting by contract.
+data EffectSlotId = EffectSlotId
+  { slotLabel :: Name
+  , slotEffect :: Name
+  } deriving (Show, Eq, Ord, Generic)
+
+instance Binary EffectSlotId
+instance Hashable EffectSlotId where
+  hashWithSalt salt slot =
+    salt `hashWithSalt` slotLabel slot
+         `hashWithSalt` slotEffect slot
+
+effectSlotId :: Name -> Expr -> Maybe EffectSlotId
+effectSlotId label effectTy = EffectSlotId label <$> effectTypeHead effectTy
+
 -- | Fully resolved target-independent operation identity. The row label keeps
 -- distinct installations of the same parameterized effect separate.
 data EffectRequest = EffectRequest
   { requestOperation :: EffectOperationId
+  , requestSlot :: EffectSlotId
   , requestRowLabel :: Name
   , requestEffectType :: Expr
   , requestResultType :: Expr

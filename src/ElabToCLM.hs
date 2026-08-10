@@ -25,6 +25,7 @@ import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
 import Data.List (find, intercalate, nub, sortOn)
 import Data.Maybe (catMaybes, fromMaybe, mapMaybe)
+import qualified Data.Char
 import qualified Data.Set as Set
 import Data.Set (Set)
 
@@ -36,7 +37,9 @@ import Evidence
 import EffectCore
   ( EffectRequest(..)
   , EffectOperationId(..)
+  , EffectSlotId(..)
   , ResumptionMode(..)
+  , effectSlotId
   , effectTypeHead
   )
 import ClassNames (staticMethodImplementationName)
@@ -114,6 +117,7 @@ data LowerContext = LowerContext
   , lowerCanonicalStageRMap :: HashMap Name ElabLambda
   , lowerBinderTypes :: HashMap Name Expr
   , lowerCurrentName :: Name
+  , lowerEffectSlots :: [(EffectSlotId, Expr)]
   }
 
 type LowerM = State LowerState
@@ -132,7 +136,7 @@ lowerElabLambda env providers =
 -- handler.
 lowerElabLambdaWithHandlers :: Environment
                             -> LoweringProviders
-                            -> [Name]
+                            -> [(EffectSlotId, Expr, Name)]
                             -> ElabLambda
                             -> ElabCLMResult
 lowerElabLambdaWithHandlers env providers defaultHandlerNames lam =
@@ -140,7 +144,7 @@ lowerElabLambdaWithHandlers env providers defaultHandlerNames lam =
 
 lowerElabLambdaWithHandlersInternal :: Environment
                                     -> LoweringProviders
-                                    -> [Name]
+                                    -> [(EffectSlotId, Expr, Name)]
                                     -> ElabLambda
                                     -> ElabCLMResult
 lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam =
@@ -152,24 +156,27 @@ lowerElabLambdaWithHandlersInternal env providers defaultHandlerNames lam =
         (loweringProviderHandlers providers)
         (loweringProviderExterns providers)
         (loweringCanonicalStageR providers)
-        binderTypes (elabLamName lam)
+        binderTypes (elabLamName lam) (effectSlotsFromType (elabLamType lam))
       scope = Set.fromList (Prelude.map elabBinderName binders)
       vars = Prelude.map (binderToCLMVar env) binders
       initial = emptyLowerState
       bodyExpr = stripAnn (elabLamBody lam)
       installDefaults loweredBody = foldM
-        (\current handlerName -> wrapHandlerCLM context scope current
-          (EGlobal (syntheticHandlerRef handlerName)))
+        (\current (slot, effectTy, handlerName) ->
+          wrapHandlerCLM context scope current (Just (slot, effectTy))
+            (EGlobal (syntheticHandlerRef handlerName)))
         loweredBody defaultHandlerNames
       action = case bodyExpr of
         ECase alternatives _ -> do
           cases <- mapM (lowerAlternative context scope) alternatives
-          CLMLamCases vars <$> mapM installDefaults cases
+          CLMLamCases vars <$> mapM
+            (installDefaults . contextualizeCLMEffectRequests context) cases
         EMarker IntrinsicMarker -> pure (CLMLam [] CLMPRIMCALL)
         EMarker DeriveMarker -> pure (CLMLam [] CLMPRIMCALL)
         _ -> do
           loweredBody <- lowerExpr context scope (elabLamBody lam)
-          CLMLam vars <$> installDefaults loweredBody
+          CLMLam vars <$> installDefaults
+            (contextualizeCLMEffectRequests context loweredBody)
       (lowered, finalState) = runState action initial
   in ElabCLMResult lowered
        (Prelude.reverse (lowerCalls finalState))
@@ -217,6 +224,9 @@ lowerExpr context scope expression = case expression of
       (CLMID (witnessEvidenceName witness))
   ELit literal -> lowerLiteral context scope literal
   EType _ -> pure CLMEMPTY
+  EAnn (EHandleWith bodyExpr installations _) valueType -> do
+    handled <- lowerHandle context scope bodyExpr installations valueType
+    pure (CLMTYPED handled (typeToCLM (lowerEnvironment context) valueType))
   EAnn inner valueType -> CLMTYPED
     <$> lowerExpr context scope inner
     <*> pure (typeToCLM (lowerEnvironment context) valueType)
@@ -276,8 +286,9 @@ lowerExpr context scope expression = case expression of
     lowerRecordUpdate context scope base fields resultTy
   ERecordPattern recordName fields ->
     lowerRecordConstruct context scope recordName fields
-  EHandleWith bodyExpr handlerExpr _ ->
-    lowerHandle context scope bodyExpr handlerExpr
+  EHandleWith bodyExpr installations resultType -> do
+    handled <- lowerHandle context scope bodyExpr installations resultType
+    pure (CLMTYPED handled (typeToCLM (lowerEnvironment context) resultType))
   EActionBlock statements _ -> lowerActionBlock context scope statements
   ETargetSwitch branches _ -> case branches of
     [] -> pure (CLMERR "[Stage-R -> CLM] empty target switch" SourceInteractive)
@@ -921,6 +932,9 @@ resolveProviderDispatch context seen expression = case expression of
             canonicalLambda <- lowerProviderLambda context providerKey specialized
             let applied = applyCLMLam canonicalLambda loweredArguments
             resolveProviderDispatch context (Set.insert providerKey seen) applied
+    | Just request <- providerEffectRequest context providerKey -> do
+        loweredArguments <- mapM (resolveProviderDispatch context seen) arguments
+        pure (CLMEFFECT request loweredArguments)
   CLMAPP headExpr arguments -> CLMAPP
     <$> resolveProviderDispatch context seen headExpr
     <*> mapM (resolveProviderDispatch context seen) arguments
@@ -992,9 +1006,10 @@ resolveProviderDispatch context seen expression = case expression of
     <*> mapM (resolveProviderDispatch context seen) arguments
   CLMNEW className arguments -> CLMNEW className <$>
     mapM (resolveProviderDispatch context seen) arguments
-  CLMEFFECT request arguments -> CLMEFFECT request <$>
+  CLMEFFECT request arguments -> CLMEFFECT (contextualizeHandlerRequest context request) <$>
     mapM (resolveProviderDispatch context seen) arguments
-  CLMREQUEST request arguments continuation -> CLMREQUEST request
+  CLMREQUEST request arguments continuation -> CLMREQUEST
+    (contextualizeHandlerRequest context request)
     <$> mapM (resolveProviderDispatch context seen) arguments
     <*> resolveProviderLambda context seen continuation
   CLMRESUME value -> CLMRESUME <$> resolveProviderDispatch context seen value
@@ -1034,38 +1049,114 @@ inheritedDefaultArtifact context functionName arguments = do
     stripSpecializationMarker ('$':rest) = rest
     stripSpecializationMarker typeName = typeName
 
--- Preserve an unambiguous non-parameterized effect call originating in a
--- checked target-refinement body as a target-neutral request. Same-name and
--- parameterized operations require the exact typed Stage-R identity.
+-- Recover an effect request from the exact checked slot context carried into
+-- lowering. This covers parameterized contracts and repeated operation names;
+-- the legacy fallback exists only for one unambiguous non-parameterized
+-- operation when no contextual slot was available.
 providerEffectRequest :: LowerContext -> Name -> Maybe EffectRequest
 providerEffectRequest context sourceName = do
-  operationId <- case Map.lookup sourceName
-      (effectOps (lowerEnvironment context)) of
-    Just [single] -> Just single
-    _ -> Nothing
-  declaration <- Map.lookup (operationEffect operationId)
-    (effectDecls (lowerEnvironment context))
-  if Prelude.null (effectParameters declaration)
-    then do
-      operation <- case [candidate | candidate <- effectOperations declaration,
-                                    lamName candidate == operationName operationId] of
-        [single] -> Just single
-        _ -> Nothing
-      pure EffectRequest
-        { requestOperation = operationId
-        , requestRowLabel = defaultEffectLabel (operationEffect operationId)
-        , requestEffectType = Id (operationEffect operationId)
-        , requestResultType = lamType operation
-        , requestResumption = effectResumptionMode declaration
-        }
-    else Nothing
+  operationIds <- Map.lookup sourceName (effectOps environment)
+  (operationId, slot, effectTy, declaration, operation) <-
+    case contextualCandidates operationIds of
+      [single] -> Just single
+      [] -> legacyCandidate operationIds
+      _ -> Nothing
+  pure EffectRequest
+    { requestOperation = operationId
+    , requestSlot = slot
+    , requestRowLabel = slotLabel slot
+    , requestEffectType = effectTy
+    , requestResultType = instantiateOperationResult declaration effectTy operation
+    , requestResumption = effectResumptionMode declaration
+    }
   where
+    environment = lowerEnvironment context
+
+    contextualCandidates operationIds =
+      [ (operationId, slot, effectTy, declaration, operation)
+      | operationId <- operationIds
+      , (slot, effectTy) <- lowerEffectSlots context
+      , slotEffect slot == operationEffect operationId
+      , effectTypeHead effectTy == Just (operationEffect operationId)
+      , Just declaration <- [Map.lookup (operationEffect operationId)
+          (effectDecls environment)]
+      , operation <- effectOperations declaration
+      , lamName operation == operationName operationId
+      ]
+
+    legacyCandidate [operationId] = do
+      declaration <- Map.lookup (operationEffect operationId)
+        (effectDecls environment)
+      if Prelude.null (effectParameters declaration)
+        then do
+          operation <- case [candidate | candidate <- effectOperations declaration,
+                                        lamName candidate == operationName operationId] of
+            [single] -> Just single
+            _ -> Nothing
+          let effectTy = Id (operationEffect operationId)
+              label = defaultEffectLabel (operationEffect operationId)
+          slot <- effectSlotId label effectTy
+          pure (operationId, slot, effectTy, declaration, operation)
+        else Nothing
+    legacyCandidate _ = Nothing
+
+    instantiateOperationResult declaration effectTy operation =
+      let effectArguments = case effectTy of
+            App (Id _) arguments -> arguments
+            _ -> []
+          substitutions = Prelude.zip
+            (Prelude.map name (effectParameters declaration)) effectArguments
+      in Prelude.foldl (\resultTy (binder, argument) ->
+           substTyVar binder argument resultTy) (lamType operation) substitutions
+
     defaultEffectLabel [] = "effect"
     defaultEffectLabel (first:rest) = lowerAscii first : rest
     lowerAscii character
       | character >= 'A' && character <= 'Z' =
           toEnum (fromEnum character + fromEnum 'a' - fromEnum 'A')
       | otherwise = character
+
+-- Handler declarations are reusable recipes, so an unqualified request in a
+-- recipe may initially carry its declaration-local default label.  Closing one
+-- installation over Stage-R retargets it only when the checked lexical context
+-- identifies one exact slot.  Qualified requests retain their selected label,
+-- and repeated compatible contracts never fall back to a guess.
+contextualizeHandlerRequest :: LowerContext -> EffectRequest -> EffectRequest
+contextualizeHandlerRequest context request =
+  case exactLabelCandidates of
+    [selected] -> select selected
+    [] -> case compatibleCandidates of
+      [selected] -> select selected
+      _ -> request
+    _ -> request
+  where
+    compatibleCandidates =
+      [ (slot, effectTy)
+      | (slot, effectTy) <- lowerEffectSlots context
+      , slotEffect slot == operationEffect (requestOperation request)
+      , effectTypeHead effectTy == effectTypeHead (requestEffectType request)
+      ]
+    exactLabelCandidates =
+      [ candidate
+      | candidate@(slot, _) <- compatibleCandidates
+      , slotLabel slot == requestRowLabel request
+      ]
+    select (slot, effectTy) = request
+      { requestSlot = slot
+      , requestRowLabel = slotLabel slot
+      , requestEffectType = effectTy
+      }
+
+contextualizeCLMEffectRequests :: LowerContext -> CLMExpr -> CLMExpr
+contextualizeCLMEffectRequests context = apply . traverseCLMExpr apply
+  where
+    apply expression = case expression of
+      CLMEFFECT request arguments ->
+        CLMEFFECT (contextualizeHandlerRequest context request) arguments
+      CLMREQUEST request arguments continuation ->
+        CLMREQUEST (contextualizeHandlerRequest context request)
+          arguments continuation
+      other -> other
 
 resolveProviderLambda :: LowerContext -> Set Name -> CLMLam -> LowerM CLMLam
 resolveProviderLambda context seen lambda = case lambda of
@@ -1359,22 +1450,80 @@ recordConstructor typeName env =
   where
     matchesType (_, constructor, _) = typeHeadName (lamType constructor) == Just typeName
 
-lowerHandle :: LowerContext -> Set Name -> ElabExpr -> ElabExpr -> LowerM CLMExpr
-lowerHandle context scope bodyExpr handlerExpr = do
+lowerHandle :: LowerContext -> Set Name -> ElabExpr
+            -> [ElabHandlerInstallation] -> Expr -> LowerM CLMExpr
+lowerHandle context scope bodyExpr installations resultType = do
   loweredBody <- lowerExpr context scope bodyExpr
-  wrapHandlerCLM context scope loweredBody handlerExpr
+  install (contextualizeCLMEffectRequests handlerContext loweredBody) installations
+  where
+    handlerContext = context
+      { lowerEffectSlots = mergeEffectSlots
+          (handlerEffectSlots resultType installations)
+          (lowerEffectSlots context) }
 
-wrapHandlerCLM :: LowerContext -> Set Name -> CLMExpr -> ElabExpr -> LowerM CLMExpr
-wrapHandlerCLM context scope loweredBody handlerExpr =
+    install current [] = pure current
+    install current (installation:rest) = do
+      inner <- install current rest
+      wrapHandlerCLM handlerContext scope inner
+        (Just (elabHandlerSlot installation, elabHandlerEffect installation))
+        (elabHandlerValue installation)
+
+handlerEffectSlots :: Expr -> [ElabHandlerInstallation]
+                   -> [(EffectSlotId, Expr)]
+handlerEffectSlots resultType installations = mergeEffectSlots
+  (effectSlotsFromType resultType ++
+    [(elabHandlerSlot installation, elabHandlerEffect installation) |
+      installation <- installations]) []
+
+mergeEffectSlots :: [(EffectSlotId, Expr)] -> [(EffectSlotId, Expr)]
+                 -> [(EffectSlotId, Expr)]
+mergeEffectSlots preferred fallback = nubBySlot (preferred ++ fallback)
+  where
+    nubBySlot [] = []
+    nubBySlot (candidate@(slot, _):rest) = candidate
+      : nubBySlot [entry | entry@(otherSlot, _) <- rest, otherSlot /= slot]
+
+effectSlotsFromType :: Expr -> [(EffectSlotId, Expr)]
+effectSlotsFromType typeExpr = case typeExpr of
+  EffType row _ -> effectSlotsFromRow row
+  Pi _ _ resultTy -> effectSlotsFromType resultTy
+  Typed _ ty -> effectSlotsFromType ty
+  LevelConstrained _ ty -> effectSlotsFromType ty
+  _ -> []
+  where
+    effectSlotsFromRow row = case row of
+      RowExtend label effectTy rest ->
+        let remaining = effectSlotsFromRow rest
+        in case effectSlotId label effectTy of
+          Just slot -> (slot, effectTy) : remaining
+          Nothing -> remaining
+      RecordType fields _ -> mapMaybe fieldSlot fields
+      _ -> []
+
+    fieldSlot (label, effectTy)
+      | effectTy == UNDEFINED = Nothing
+      | otherwise = (, effectTy) <$> effectSlotId label effectTy
+
+wrapHandlerCLM :: LowerContext -> Set Name -> CLMExpr
+               -> Maybe (EffectSlotId, Expr) -> ElabExpr -> LowerM CLMExpr
+wrapHandlerCLM context scope loweredBody checkedSlot handlerExpr =
   case handlerInvocation handlerExpr >>= (\(handlerName, arguments) ->
          (handlerName, arguments,) <$>
            Map.lookup handlerName (effectHandlers (lowerEnvironment context))) of
     Just (handlerName, handlerArguments, handlerInfo) -> do
       handlerScopeName <- freshHandlerScopeName handlerName
       loweredHandlerArguments <- mapM (lowerExpr context scope) handlerArguments
+      recordProviderDecision context handlerName "handler-effect-slots"
+        (show [(slotLabel slot, slotEffect slot) |
+          (slot, _) <- lowerEffectSlots context])
       let declaredEffect = handlerEffectType handlerInfo
-          actualEffect = fromMaybe declaredEffect
-            (handlerEffectFromType (elabExprType context handlerExpr))
+          actualEffect = case checkedSlot of
+            Just (_, effectTy) -> effectTy
+            Nothing -> fromMaybe declaredEffect
+              (handlerEffectFromType (elabExprType context handlerExpr))
+          selectedSlot = case checkedSlot of
+            Just (slot, _) -> slot
+            Nothing -> selectUniqueHandlerSlot actualEffect loweredBody
           effectName = maybe "" id (effectTypeHead actualEffect)
           implementations = handlerMembers handlerInfo
           effectDeclaration = Map.lookup effectName
@@ -1420,6 +1569,7 @@ wrapHandlerCLM context scope loweredBody handlerExpr =
               (Map.delete binderName bindingRenames) value)
           handler = CLMHandler
             { clmHandlerName = handlerName
+            , clmHandlerSlot = selectedSlot
             , clmHandlerEffect = actualEffect
             , clmHandlerMode = mode
             , clmHandlerLets = Prelude.map
@@ -1776,7 +1926,7 @@ lowerHandlerSurfaceBody context parameters expression = do
   resolveProviderDispatch context Set.empty lowered
 
 markResumeCalls :: CLMExpr -> CLMExpr
-markResumeCalls = traverseCLMExpr mark
+markResumeCalls = mark . traverseCLMExpr mark
   where
     mark (CLMAPP (CLMID "resume") [value]) = CLMRESUME value
     mark (CLMIAP (CLMID "resume") [value]) = CLMRESUME value
@@ -1798,6 +1948,67 @@ handlerEffectFromType (EffType _ valueType) = handlerEffectFromType valueType
 handlerEffectFromType (Typed _ valueType) = handlerEffectFromType valueType
 handlerEffectFromType (LevelConstrained _ valueType) = handlerEffectFromType valueType
 handlerEffectFromType _ = Nothing
+
+-- Legacy call-site overrides and deployment defaults enter lowering without a
+-- source-level installation telescope. Defaults now pass an exact checked
+-- slot; this fallback is retained only for an override and succeeds solely
+-- when the lowered computation exposes one compatible slot.
+selectUniqueHandlerSlot :: Expr -> CLMExpr -> EffectSlotId
+selectUniqueHandlerSlot effectTy bodyExpr =
+  case nub
+    [ requestSlot request
+    | request <- collectRequests bodyExpr
+    , effectTypeHead (requestEffectType request) == effectTypeHead effectTy
+    ] of
+      [slot] -> slot
+      [] -> fromMaybe invalid (effectSlotId (defaultLabel effectTy) effectTy)
+      _ -> invalid
+  where
+    invalid = EffectSlotId "<ambiguous-handler-override>"
+      (fromMaybe "<invalid-effect>" (effectTypeHead effectTy))
+    defaultLabel ty = case effectTypeHead ty of
+      Just [] -> "effect"
+      Just (first:rest) -> Data.Char.toLower first : rest
+      Nothing -> "effect"
+    collectRequests expression = case expression of
+      CLMEFFECT request arguments -> request : concatMap collectRequests arguments
+      CLMREQUEST request arguments continuation -> request
+        : concatMap collectRequests arguments
+        ++ collectLambda continuation
+      CLMLAM lambda -> collectLambda lambda
+      CLMBIND _ value -> collectRequests value
+      CLMAPP headExpr arguments -> collectRequests headExpr
+        ++ concatMap collectRequests arguments
+      CLMPAP headExpr arguments -> collectRequests headExpr
+        ++ concatMap collectRequests arguments
+      CLMCON _ arguments -> concatMap collectRequests arguments
+      CLMTUPLE fields -> concatMap (collectRequests . snd) fields
+      CLMIAP headExpr arguments -> collectRequests headExpr
+        ++ concatMap collectRequests arguments
+      CLMFieldAccess _ value -> collectRequests value
+      CLMCASE checks value -> concatMap collectCheck checks ++ collectRequests value
+      CLMPROG values -> concatMap collectRequests values
+      CLMTYPED value valueType -> collectRequests value ++ collectRequests valueType
+      CLMARRAY values -> concatMap collectRequests values
+      CLMVECTOR values -> concatMap collectRequests values
+      CLMMCALL receiver _ arguments -> collectRequests receiver
+        ++ concatMap collectRequests arguments
+      CLMSCALL receiver _ arguments -> collectRequests receiver
+        ++ concatMap collectRequests arguments
+      CLMNEW _ arguments -> concatMap collectRequests arguments
+      CLMRESUME value -> collectRequests value
+      CLMHANDLE value handler -> collectRequests value ++ collectHandler handler
+      CLMENSURE value finalizer -> collectRequests value ++ collectRequests finalizer
+      _ -> []
+    collectLambda (CLMLam _ bodyExpr) = collectRequests bodyExpr
+    collectLambda (CLMLamCases _ alternatives) = concatMap collectRequests alternatives
+    collectCheck (CLMCheckTag _ value) = collectRequests value
+    collectCheck (CLMCheckLit _ value) = collectRequests value
+    collectHandler handler =
+      concatMap (collectRequests . snd) (clmHandlerLets handler)
+        ++ concatMap (collectRequests . snd) (clmHandlerOperations handler)
+        ++ maybe [] (collectRequests . snd) (clmHandlerReturn handler)
+        ++ maybe [] collectRequests (clmHandlerFinally handler)
 
 lowerActionBlock :: LowerContext -> Set Name -> [ElabActionStmt] -> LowerM CLMExpr
 lowerActionBlock context scope statements = case statements of
@@ -1839,7 +2050,7 @@ lowerOverrideCall context scope headExpr overrides arguments layout retTy = do
   where
     wrap (_, handlerExpr) accumulated = do
       bodyExpr <- accumulated
-      wrapHandlerCLM context scope bodyExpr handlerExpr
+      wrapHandlerCLM context scope bodyExpr Nothing handlerExpr
 
 lowerDowncast :: LowerContext -> [ElabArg] -> [CLMExpr] -> LowerM CLMExpr
 lowerDowncast context sourceArguments loweredArguments = pure $
@@ -2159,8 +2370,12 @@ specializeElabLambdaTypes env specializedName specializedSurface stageRLambda =
           [(fieldName, substExpr value) | (fieldName, value) <- fields] (substType ty)
         ERecordPattern recordName fields -> ERecordPattern recordName
           [(fieldName, substExpr value) | (fieldName, value) <- fields]
-        EHandleWith bodyExpr handlerExpr ty -> EHandleWith (substExpr bodyExpr)
-          (substExpr handlerExpr) (substType ty)
+        EHandleWith bodyExpr installations ty -> EHandleWith (substExpr bodyExpr)
+          [installation
+            { elabHandlerEffect = substType (elabHandlerEffect installation)
+            , elabHandlerValue = substExpr (elabHandlerValue installation)
+            } | installation <- installations]
+          (substType ty)
         EActionBlock statements ty -> EActionBlock
           (Prelude.map substStatement statements) (substType ty)
         ETargetSwitch branches ty -> ETargetSwitch

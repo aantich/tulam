@@ -1280,6 +1280,38 @@ handle computation with SilentConsole
 handle computation with RefState(0)
 ```
 
+The unlabelled form selects the unique effect-row entry whose contract is
+implemented by the handler. It is a static error when no entry matches or when
+more than one entry matches. Repeated installations of the same contract are
+selected explicitly with a named installation telescope:
+
+```tulam
+handle conversation() with {
+    input = TerminalConsole,
+    output = BufferedConsole("conversation.log")
+}
+```
+
+The braces contain a flat, ordered n-ary telescope, not an unordered map or a
+runtime record. Every field name must be a distinct label in the computation's
+effect row, and the field value must be a handler for that exact label's effect
+contract. Each selected label is removed exactly once. Labels resolve to
+checked effect-slot identities before Stage-R; target providers never compare
+their source spellings.
+
+Installation entries are ordered from outermost to innermost. They initialize
+left-to-right, later handler implementations may use effects installed by
+earlier entries, normal-return transformations run right-to-left, and
+finalizers run right-to-left. Therefore:
+
+```tulam
+handle work() with { console = StdConsole, database = LoggingDatabase(config) }
+```
+
+installs `console` around the inner `database` installation. This gives handler
+installation the ordinary left-to-right dependency discipline of every Tulam
+telescope.
+
 Handling removes exactly the handled effect label and adds effects used by the
 handler implementation. A handler implements every required operation exactly
 once. Operation parameter and result types are inherited from the effect after
@@ -1310,6 +1342,16 @@ loss, or `SIGKILL`.
 A continuation that encloses a resource-bearing finalized scope is affine
 unless the resource contract supplies explicit duplication evidence. A `Many`
 handler may not duplicate or repeatedly finalize a non-duplicable resource.
+
+Installation lifetime is the lifetime of the enclosing `handle` expression,
+not one operation request. A handler may initialize and retain a connection
+pool, client, cache, or similar service in local bindings and serve arbitrarily
+many requests before finalization. Expensive services normally use an
+application or supervised-service scope; transactions and request caches use a
+request scope; individual resources use a narrower resource scope. A borrowed
+handler may receive an externally owned resource and omit ownership cleanup.
+`handle` never implies hidden process-global caching or extend a resource
+beyond its checked lexical or supervised owner.
 
 ### 13.4 Resumption
 
@@ -1804,7 +1846,12 @@ named_pattern_field = lower_name, "=", pattern ;
 anonymous_function = "fn", parameters, [ return_clause ], "=",
                      (expr | "match", match_arm, { match_arm }) ;
 lazy_expr          = "~", expr ;
-handle_expr        = "handle", expr, "with", expr ;
+handle_expr        = "handle", expr, "with",
+                     ( handler_expr | installation_telescope ) ;
+installation_telescope = "{", installation,
+                     { ",", installation }, "}" ;
+installation       = lower_name, "=", handler_expr ;
+handler_expr       = expr ;
 unpack_expr        = "unpack", expr, "as", "(", lower_name, ",",
                      lower_name, ")", "in", expr ;
 
@@ -1886,7 +1933,7 @@ this grammar. The formatter and all new source emit only canonical forms.
 | Inheritance | `class D extends C = { ... };` |
 | Effect | `effect E = { ... };` |
 | Handler | `handler H : E = { ... };` |
-| Handle | `handle expr with H` |
+| Handle | `handle expr with H` or `handle expr with { label = H, ... }` |
 | Handler return | `return(value) = transformed` |
 | Handler finalizer | `finally() = cleanup` |
 | Qualified operation | `rowLabel.operation(args)` |

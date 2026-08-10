@@ -865,7 +865,13 @@ resolveAllDeps' searchPaths loaded resolving (filePath:rest) = do
     fileText <- TIO.readFile filePath
     parseResult <- runParseOnly fileText filePath
     case parseResult of
-        Left _ -> resolveAllDeps' searchPaths loaded resolving rest  -- skip unparseable files
+        -- Keep an unparseable source in the compilation plan. The real parser
+        -- then emits its structured diagnostic during Phase 1 and blocks the
+        -- artifact. Silently omitting it can make an exported module vanish
+        -- from the graph and can incorrectly validate a stale aggregate cache.
+        Left _ -> do
+            restModules <- resolveAllDeps' searchPaths loaded resolving rest
+            return $ (filePath, filePath) : restModules
         Right exprs -> do
             let modKey = case extractModuleKey exprs of
                     Just k  -> k

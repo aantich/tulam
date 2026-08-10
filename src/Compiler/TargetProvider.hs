@@ -30,6 +30,8 @@ module Compiler.TargetProvider
   , LayoutRep(..)
   , TargetProviderPlan(..)
   , semanticTypeId
+  , semanticOperationId
+  , literalEqualityOperationId
   , lookupLayoutRep
   , lookupProviderOperation
   ) where
@@ -212,6 +214,19 @@ semanticTypeId expression = SemanticTypeId (go expression)
       NamedRef inner tag -> go inner ++ "@" ++ tag
       EffType row result -> "Eff(" ++ go row ++ ")" ++ go result
       other -> show other
+
+-- | Stable provider identity for compiler-required semantic operations. The
+-- role is target-neutral; each checked provider associates it with its own
+-- operation implementation before the environment boundary is crossed.
+semanticOperationId :: String -> SemanticTypeId -> ProviderOperationId
+semanticOperationId role (SemanticTypeId typeId) =
+  ProviderOperationId ("$semantic." ++ role ++ "\0" ++ typeId)
+
+-- | Equality used by literal patterns. This is deliberately distinct from a
+-- target symbol: native may select an LLVM instruction or runtime call while
+-- future managed providers can select their host equality operation.
+literalEqualityOperationId :: SemanticTypeId -> ProviderOperationId
+literalEqualityOperationId = semanticOperationId "literal-equality"
 
 -- | A type can have a value representation distinct from its ABI return
 -- representation.  Native Unit, for example, remains a value internally but

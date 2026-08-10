@@ -132,6 +132,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <li><a href="#statement-forms" id="toc-statement-forms">Statement forms</a></li>
 <li><a href="#why-distinguish---and-" id="toc-why-distinguish---and-">Why distinguish <code>&lt;-</code> and <code>=</code>?</a></li>
 <li><a href="#desugaring" id="toc-desugaring">Desugaring</a></li>
+<li><a href="#concise-pipelines" id="toc-concise-pipelines">Concise pipelines</a></li>
 <li><a href="#returning-values" id="toc-returning-values">Returning values</a></li>
 <li><a href="#error-feedback" id="toc-error-feedback">Error feedback</a></li>
 <li><a href="#common-mistakes" id="toc-common-mistakes">Common mistakes</a></li>
@@ -194,19 +195,30 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <p>The first is ordinary pure data. The second requests a console operation. The checker preserves that difference even after action syntax desugars.</p>
 <h2 id="desugaring">Desugaring</h2>
 <p>Actions elaborate into typed sequencing/bind operations while preserving effect rows and handler scope. The surface block is convenient notation, not a second imperative runtime.</p>
+<h2 id="concise-pipelines">Concise pipelines</h2>
+<p>When each step simply consumes the previous result, the generic <code>|&gt;</code> operator can express the same data flow without introducing a name:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="fu">readLine</span>() <span class="op">|&gt;</span> putStrLn</span></code></pre></div>
+<p>This is equivalent to:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">action</span> {</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    line <span class="op">&lt;-</span> <span class="fu">readLine</span>();</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(line)</span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<p>For a custom continuation, pass a lambda:</p>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="fu">readLine</span>() <span class="op">|&gt;</span> <span class="kw">fn</span>(line) <span class="op">=</span> <span class="fu">putStrLn</span>(line)</span></code></pre></div>
+<p><code>|&gt;</code> is forward function application, not the <code>Monad</code> algebra’s <code>&gt;&gt;=</code>. Tulam keeps ordinary monadic values and direct-style <code>Eff</code> computations distinct. Use an action when several bindings, discarded statements, branches, or handler scopes make the sequence clearer.</p>
 <h2 id="returning-values">Returning values</h2>
-<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">action</span> <span class="fu">ask</span>() : <span class="bu">Eff</span> { console:<span class="dt">Console</span> } <span class="dt">String</span> <span class="op">=</span> {</span>
-<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(<span class="st">&quot;Name?&quot;</span>);</span>
-<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    name <span class="op">&lt;-</span> <span class="fu">readLine</span>();</span>
-<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    name</span>
-<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<div class="sourceCode" id="cb7"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="kw">action</span> <span class="fu">ask</span>() : <span class="bu">Eff</span> { console:<span class="dt">Console</span> } <span class="dt">String</span> <span class="op">=</span> {</span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">putStrLn</span>(<span class="st">&quot;Name?&quot;</span>);</span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    name <span class="op">&lt;-</span> <span class="fu">readLine</span>();</span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    name</span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
 <p>The final <code>name</code> checks against <code>String</code>. A <code>Unit</code> action commonly ends with an operation that returns <code>Unit</code>.</p>
 <h2 id="error-feedback">Error feedback</h2>
 <p>Using <code>&lt;-</code> with a pure value, allowing an undeclared effect to escape, or producing the wrong final type is rejected during checking. An action is still an expression and can be handled, passed, or returned where its effect type permits.</p>
 <h2 id="common-mistakes">Common mistakes</h2>
 <p>Use <code>&lt;-</code> only for the produced value of an effectful computation and <code>=</code> for a pure local binding. Separate statements with semicolons, and remember that the last expression determines the action result.</p>
 <h2 id="recap">Recap</h2>
-<p>Actions are typed sequencing notation. They make evaluation order readable while preserving effects, lexical scope, and the ordinary expression result.</p>
+<p>Actions are typed sequencing notation. They make evaluation order readable while preserving effects, lexical scope, and the ordinary expression result. For a straight unary flow, <code>|&gt;</code> is the compact expression-oriented form.</p>
 <p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#14-actions">Language Reference §14</a>.</p>
     <nav class="docs-chapter-nav" aria-label="Chapter navigation">
       <a class="previous" href="23-effects.html"><span>Previous</span><strong>Effectful functions and operations</strong></a>

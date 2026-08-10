@@ -36,6 +36,7 @@ instance Binary CLMPatternCheck
 -- Backends never rediscover operation identity or lifecycle from source names.
 data CLMHandler = CLMHandler
   { clmHandlerName :: Name
+  , clmHandlerSlot :: EffectSlotId
   , clmHandlerEffect :: Expr
   , clmHandlerMode :: ResumptionMode
   , clmHandlerLets :: [(Name, CLMExpr)]

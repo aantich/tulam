@@ -355,7 +355,28 @@ reifyExpr context expression continuation = case expression of
           }
     bodyTree <- reifyExpr handledContext bodyExpr identityContinuation
     handled <- interpretHandler context handler worker bodyTree
-    reifyExpr context handled continuation
+    if hasReifiedRequest handled || not (hasAdministrativeContinuation handled)
+      then
+        -- Residual requests remain in CPS form so an enclosing handler can
+        -- resume or abort them together with precisely their current
+        -- computation continuation.
+        reifyExpr context handled continuation
+      else do
+        -- Once this installation has discharged every request, its caller is
+        -- outside the dynamic handler. Keep that caller behind an explicit
+        -- result boundary: an abort handled here skips the internal captured
+        -- continuation, then returns its transformed result across the
+        -- boundary exactly once.
+        resultName <- freshName "handler_result"
+        continued <- continuation (CLMID resultName)
+        let resultType = case handlerBoundaryResultType resultName continued of
+              Just checkedType -> checkedType
+              Nothing -> case expressionRuntimeType Map.empty handled of
+                Just inferredType -> inferredType
+                Nothing -> CLMEMPTY
+        pure (CLMAPP
+          (CLMLAM (CLMLam [(resultName, resultType)] continued))
+          [handled])
 
   CLMENSURE bodyExpr finalizer -> do
     -- CLMENSURE remains an explicit dynamic-scope boundary until all requests
@@ -553,7 +574,7 @@ reifyAppliedLambda context lambda arguments continuation = do
             | Prelude.null extra = continuation result
             | otherwise = reifyApplication context result extra continuation
       case generatedContinuationApplication lambda accepted of
-        Just (ordinaryArguments, continuationArgument) -> do
+        Just (_, ordinaryArguments, continuationArgument) -> do
           composedContinuation <- composeContinuationArgument context
             afterResult continuationArgument
           pure (CLMAPP (CLMLAM lambda)
@@ -584,13 +605,14 @@ reifyAppliedLambda context lambda arguments continuation = do
 -- branch would recreate the original branch duplication and grow
 -- exponentially across nested handlers.
 generatedContinuationApplication
-  :: CLMLam -> [CLMExpr] -> Maybe ([CLMExpr], CLMExpr)
+  :: CLMLam -> [CLMExpr] -> Maybe (Name, [CLMExpr], CLMExpr)
 generatedContinuationApplication lambda arguments =
   case (Prelude.reverse (lambdaBindersList lambda), Prelude.reverse arguments) of
     ((binderName, _):_, continuationArgument:ordinaryReversed)
       | "#$effect_continuation_" `isPrefixOf` binderName
       , isContinuationValue continuationArgument ->
-          Just (Prelude.reverse ordinaryReversed, continuationArgument)
+          Just (binderName, Prelude.reverse ordinaryReversed,
+            continuationArgument)
     _ -> Nothing
   where
     isContinuationValue CLMLAM{} = True
@@ -676,12 +698,13 @@ sharedCaseResultType _ = Nothing
 
 expressionRuntimeType :: HashMap Name CLMExpr -> CLMExpr -> Maybe CLMExpr
 expressionRuntimeType scope expression = case expression of
+  CLMAPP (CLMLAM lambda) _ -> lambdaResultCLMType lambda
   CLMCASE _ bodyExpr -> expressionRuntimeType scope bodyExpr
   CLMTYPED _ valueType -> Just valueType
   CLMLIT literal -> CLMID <$> litTypeName literal
   CLMID name -> Map.lookup name scope
   CLMEFFECT request _ -> Just (effectResultCLMType request)
-  CLMREQUEST request _ _ -> Just (effectResultCLMType request)
+  CLMREQUEST _ _ continuation -> lambdaResultCLMType continuation
   CLMCON (ConsTag constructorName _) _ -> constructorType constructorName
   CLMTUPLE [] -> Just (CLMID "Unit")
   CLMPROG values -> case Prelude.reverse values of
@@ -694,6 +717,24 @@ expressionRuntimeType scope expression = case expression of
     constructorType "False" = Just (CLMID "Bool")
     constructorType "Unit" = Just (CLMID "Unit")
     constructorType _ = Nothing
+
+-- Stage-R wraps every handled expression in its checked result annotation.
+-- Reification places that annotation in the outside continuation, so recover
+-- it here for the explicit dynamic-scope result binder. This keeps provider
+-- layout and ownership selection typed without teaching shared effect lowering
+-- any target representation.
+handlerBoundaryResultType :: Name -> CLMExpr -> Maybe CLMExpr
+handlerBoundaryResultType resultName = findType
+  where
+    findType expression = case expression of
+      CLMTYPED (CLMID name) valueType
+        | name == resultName -> Just valueType
+      _ -> firstJust (Prelude.map findType (expressionChildren expression))
+
+    firstJust [] = Nothing
+    firstJust (candidate:rest) = case candidate of
+      Just value -> Just value
+      Nothing -> firstJust rest
 
 mapLambdaBodies :: (CLMExpr -> CLMExpr) -> CLMLam -> CLMLam
 mapLambdaBodies transform lambda = case lambda of
@@ -898,53 +939,98 @@ interpretHandlerCore = interpretHandlerCoreWith True
 
 interpretHandlerCoreWith
   :: Bool -> LowerContext -> CLMHandler -> CLMExpr -> LowerM CLMExpr
-interpretHandlerCoreWith applyReturn context handler = go
+interpretHandlerCoreWith initialApplyReturn context handler =
+  go initialApplyReturn Set.empty
   where
-    go expression = case expression of
+    go applyReturn tailContinuations expression = case expression of
       CLMREQUEST request arguments requestContinuation
-        | requestMatches handler request -> handleRequest request arguments requestContinuation
+        | requestMatches handler request ->
+            handleRequest applyReturn tailContinuations
+              request arguments requestContinuation
         | isCoreSequenceRequest request -> do
-            arguments' <- mapM interpretSequenceArgument arguments
-            continuation' <- mapLambdaBodiesM go requestContinuation
+            arguments' <- mapM
+              (interpretSequenceArgument applyReturn tailContinuations)
+              arguments
+            continuation' <- mapLambdaBodiesM
+              (go applyReturn tailContinuations) requestContinuation
             pure (CLMREQUEST request arguments' continuation')
         | otherwise -> do
-            continuation' <- mapLambdaBodiesM go requestContinuation
+            continuation' <- mapLambdaBodiesM
+              (go applyReturn tailContinuations) requestContinuation
             pure (CLMREQUEST request arguments continuation')
 
-      CLMAPP (CLMLAM lambda) arguments -> do
-        arguments' <- mapM interpretSharedArgument arguments
-        lambda' <- mapLambdaBodiesM go lambda
-        pure (CLMAPP (CLMLAM lambda') arguments')
+      CLMAPP (CLMLAM lambda) arguments
+        | Just (continuationName, ordinaryArguments, continuationArgument) <-
+            generatedContinuationApplication lambda arguments -> do
+              ordinaryArguments' <- mapM
+                (interpretSharedArgument applyReturn tailContinuations)
+                ordinaryArguments
+              continuationArgument' <- interpretAdministrativeContinuation
+                applyReturn tailContinuations continuationArgument
+              lambda' <- mapLambdaBodiesM
+                (go applyReturn
+                  (Set.insert continuationName tailContinuations)) lambda
+              pure (CLMAPP (CLMLAM lambda')
+                (ordinaryArguments' ++ [continuationArgument']))
+        | otherwise -> do
+            arguments' <- mapM
+              (interpretSharedArgument applyReturn tailContinuations)
+              arguments
+            lambda' <- mapLambdaBodiesM
+              (go applyReturn tailContinuations) lambda
+            pure (CLMAPP (CLMLAM lambda') arguments')
 
       CLMBIND binder value -> CLMBIND binder <$>
-        interpretHandlerCoreWith False context handler value
+        go False tailContinuations value
 
       CLMPROG values -> case values of
         [] -> if applyReturn
           then applyHandlerReturn context handler (CLMPROG [])
           else pure (CLMPROG [])
         _ -> do
-          prefix <- mapM (interpretHandlerCoreWith False context handler)
+          prefix <- mapM (go False tailContinuations)
             (Prelude.init values)
-          result <- go (Prelude.last values)
+          result <- go applyReturn tailContinuations (Prelude.last values)
           pure (CLMPROG (prefix ++ [result]))
+
+      CLMAPP headExpr arguments
+        | Just continuationName <- administrativeContinuationName headExpr
+        , Set.member continuationName tailContinuations -> do
+            arguments' <- mapM
+              (interpretStrictOperand False tailContinuations) arguments
+            pure (CLMAPP headExpr arguments')
 
       application@(CLMAPP headExpr arguments)
         | hasReifiedRequest application -> do
-            headExpr' <- interpretStrictOperand headExpr
-            arguments' <- mapM interpretStrictOperand arguments
+            headExpr' <- interpretStrictOperand
+              applyReturn tailContinuations headExpr
+            arguments' <- mapM
+              (interpretStrictOperand applyReturn tailContinuations) arguments
             pure (CLMAPP headExpr' arguments')
 
       CLMLAM lambda
         | isCompilerEffectLambda lambda ->
-            CLMLAM <$> mapLambdaBodiesM go lambda
+            CLMLAM <$> mapLambdaBodiesM
+              (go applyReturn tailContinuations) lambda
 
-      CLMCASE checks bodyExpr -> CLMCASE checks <$> go bodyExpr
+      CLMCASE checks bodyExpr -> CLMCASE checks <$>
+        go applyReturn tailContinuations bodyExpr
 
-      CLMTYPED value valueType -> CLMTYPED <$> go value <*> pure valueType
+      CLMTYPED value valueType -> do
+        transformed <- go applyReturn tailContinuations value
+        -- A handler return arm changes the computation result type. The
+        -- annotation on the handled body describes the pre-handler value and
+        -- must not be retained around either a normal transformed return or an
+        -- abortive operation result. ElabToCLM keeps the checked EHandleWith
+        -- result annotation outside this boundary.
+        pure $ case clmHandlerReturn handler of
+          Just _ | applyReturn -> transformed
+          _ -> CLMTYPED transformed valueType
 
       CLMENSURE bodyExpr finalizer ->
-        CLMENSURE <$> go bodyExpr <*> go finalizer
+        CLMENSURE
+          <$> go applyReturn tailContinuations bodyExpr
+          <*> go applyReturn tailContinuations finalizer
 
       CLMRESUME{} -> failLowering (EscapedResumption (clmHandlerName handler))
 
@@ -956,29 +1042,54 @@ interpretHandlerCoreWith applyReturn context handler = go
     -- administrative immediate-lambda argument. Inspect only arguments that
     -- actually contain requests; ordinary closure values remain latent and
     -- do not accidentally capture the surrounding handler.
-    interpretSharedArgument argument
+    interpretSharedArgument applyReturn tailContinuations argument
       | hasReifiedRequest argument = do
           normalized <- reifyExpr context argument identityContinuation
-          go normalized
+          go applyReturn tailContinuations normalized
       | otherwise = pure argument
 
-    interpretStrictOperand operand
+    interpretStrictOperand applyReturn tailContinuations operand
       | hasReifiedRequest operand = do
           normalized <- reifyExpr context operand identityContinuation
-          go normalized
+          go applyReturn tailContinuations normalized
       | otherwise = pure operand
+
+    -- Multi-branch reification passes the rest of the computation as an
+    -- explicit administrative continuation. A handler remains installed
+    -- through that continuation: transform its terminal result, but do not
+    -- transform the value passed to it. Otherwise a return arm is ordered as
+    -- return(k(value)) and a later continuation composition can expose the
+    -- untransformed value beyond the handler boundary.
+    interpretAdministrativeContinuation applyReturn tailContinuations argument =
+      case argument of
+        CLMLAM lambda -> CLMLAM <$> mapLambdaBodiesM
+          (go applyReturn tailContinuations) lambda
+        CLMTYPED value valueType -> CLMTYPED
+          <$> interpretAdministrativeContinuation
+                applyReturn tailContinuations value
+          <*> pure valueType
+        _ -> interpretSharedArgument applyReturn tailContinuations argument
+
+    administrativeContinuationName expression = case expression of
+      CLMID name -> Just name
+      CLMTYPED value _ -> administrativeContinuationName value
+      _ -> Nothing
 
     -- Action desugaring carries the rest of the direct-style computation in
     -- Sequence's function argument. Forwarding Sequence through an unrelated
     -- deep handler must therefore keep that compiler continuation in the
     -- handler scope, just as an ordinary request continuation would be.
-    interpretSequenceArgument argument = case argument of
-      CLMLAM lambda -> CLMLAM <$> mapLambdaBodiesM go lambda
-      CLMTYPED value valueType -> CLMTYPED
-        <$> interpretSequenceArgument value <*> pure valueType
-      _ -> pure argument
+    interpretSequenceArgument applyReturn tailContinuations argument =
+      case argument of
+        CLMLAM lambda -> CLMLAM <$> mapLambdaBodiesM
+          (go applyReturn tailContinuations) lambda
+        CLMTYPED value valueType -> CLMTYPED
+          <$> interpretSequenceArgument applyReturn tailContinuations value
+          <*> pure valueType
+        _ -> pure argument
 
-    handleRequest request arguments requestContinuation =
+    handleRequest applyReturn tailContinuations
+        request arguments requestContinuation =
       case Prelude.lookup (requestOperation request) (clmHandlerOperations handler) of
         Nothing -> failLowering (MissingHandlerOperation
           (clmHandlerName handler) (requestOperation request))
@@ -991,12 +1102,18 @@ interpretHandlerCoreWith applyReturn context handler = go
               providerTree <- reifyAppliedLambda context provider arguments $ \result ->
                 pure (applyCLMLam requestContinuation
                   [normalizeOperationResult request result])
-              resolveProviders context Set.empty providerTree >>= go
+              resolveProviders context Set.empty providerTree >>=
+                go applyReturn tailContinuations
         Just implementation -> do
           clause <- case implementation of
-            CLMLAM lambda -> reifyAppliedLambda context lambda arguments identityContinuation
+            CLMLAM lambda -> do
+              hygienicLambda <- freshenExpandedLambda lambda
+              reifyAppliedLambda context hygienicLambda arguments
+                identityContinuation
             other -> if Prelude.null arguments
-              then reifyExpr context other identityContinuation
+              then do
+                hygienic <- freshenNestedBinders other
+                reifyExpr context hygienic identityContinuation
               else failLowering (InvalidHandlerOperation
                 (clmHandlerName handler) (requestOperation request)
                 "operation implementation is not callable")
@@ -1009,7 +1126,8 @@ interpretHandlerCoreWith applyReturn context handler = go
 
 requestMatches :: CLMHandler -> EffectRequest -> Bool
 requestMatches handler request =
-  Prelude.any ((== requestOperation request) . fst) (clmHandlerOperations handler)
+  clmHandlerSlot handler == requestSlot request
+    && Prelude.any ((== requestOperation request) . fst) (clmHandlerOperations handler)
     && equivalentEffectType (clmHandlerEffect handler) (requestEffectType request)
 
 isCoreSequenceRequest :: EffectRequest -> Bool
@@ -1349,6 +1467,18 @@ hasReifiedRequest expression = case expression of
   CLMEFFECT{} -> True
   _ -> Prelude.any hasReifiedRequest (expressionChildren expression)
 
+-- Shared multi-branch reification names its explicit continuation binder.
+-- A discharged abortive handler containing one of these lambdas needs a
+-- result boundary so an abort cannot mistake the shared internal continuation
+-- for the caller outside the handler. Direct trees keep their smaller form.
+hasAdministrativeContinuation :: CLMExpr -> Bool
+hasAdministrativeContinuation expression = case expression of
+  CLMLAM lambda ->
+    Prelude.any (("#$effect_continuation_" `isPrefixOf`) . fst)
+      (lambdaBindersList lambda)
+      || Prelude.any hasAdministrativeContinuation (lambdaBodies lambda)
+  _ -> Prelude.any hasAdministrativeContinuation (expressionChildren expression)
+
 lambdaHasReifiedRequest :: CLMLam -> Bool
 lambdaHasReifiedRequest = Prelude.any hasReifiedRequest . lambdaBodies
 
@@ -1361,7 +1491,7 @@ checkValue (CLMCheckTag _ value) = value
 checkValue (CLMCheckLit _ value) = value
 
 markResumptionCalls :: CLMExpr -> CLMExpr
-markResumptionCalls = traverseCLMExpr mark
+markResumptionCalls = mark . traverseCLMExpr mark
   where
     mark (CLMAPP (CLMID "resume") [value]) = CLMRESUME value
     mark (CLMIAP (CLMID "resume") [value]) = CLMRESUME value

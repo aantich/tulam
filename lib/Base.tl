@@ -20,7 +20,8 @@
 ///  11. Collection   — container algebras (Foldable through Sliceable)
 ///  12. Effect       — effect declarations and handlers
 ///  13. Mutable      — mutable state primitives
-///  14. System.Time  — monotonic clock and durations
+///  14. System.Path  — validated portable filesystem paths
+///  15. System.Time  — monotonic clock and durations
 module Base;
 
 // Base is a facade, but Utf8 is also a dependency root: importing it ensures
@@ -41,4 +42,5 @@ export Categorical;
 export Collection;
 export Effect;
 export Mutable;
+export System.Path;
 export System.Time;

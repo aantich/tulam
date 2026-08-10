@@ -20,6 +20,45 @@ Call it in either form:
 
 The parenthesized name identifies the function itself.
 
+## Forward application pipelines
+
+`Base` exports the generic forward-application operator `|>`:
+
+```tulam
+item |> next
+```
+
+This is ordinary function application with the value written first:
+
+```tulam
+item |> next
+next(item)
+```
+
+It associates to the left at precedence 1, so a pipeline reads in evaluation
+order:
+
+```tulam
+text |> trim |> parse
+```
+
+This means `parse(trim(text))`. Parenthesize a complete pipeline when combining
+it with higher-precedence comparison or arithmetic operators:
+
+```tulam
+(10 |> double |> increment) == 21
+```
+
+Because `|>` is generic application rather than monadic bind, it works for pure
+functions and for effectful functions whose result carries an `Eff` row:
+
+```tulam
+readLine() |> putStrLn
+```
+
+Here `putStrLn` has no parentheses because it is passed as a function value.
+The effects of reading and writing are preserved by ordinary application.
+
 ## Associativity and precedence
 
 ```tulam
@@ -100,8 +139,9 @@ checks a class relationship—these forms are not interchangeable.
 
 ## Recap
 
-Operators are ordinary functions plus declared grouping information.
-Parentheses remain the clearest answer when either expression or type
-precedence would make the intended tree uncertain.
+Operators are ordinary functions plus declared grouping information. `|>` is
+the standard forward-application operator; it changes expression order, not
+effect or evaluation semantics. Parentheses remain the clearest answer when
+either expression or type precedence would make the intended tree uncertain.
 
 Normative details: [Language Reference §7.7, §8.4, and §4.8](../LanguageReference.md#77-application-and-operators).

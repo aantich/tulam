@@ -1,11 +1,13 @@
 // tulam Runtime System - Implementation
 #include "tlm_runtime.hpp"
 #include <algorithm>
+#include <cerrno>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <new>
+#include <sys/stat.h>
 
 // ---- Allocation (bump-pointer arena with free lists) ----
 
@@ -1002,6 +1004,218 @@ extern "C" void __print_newline() {
     std::fflush(stdout);
 }
 
+namespace {
+
+static constexpr size_t IO_ERROR_MESSAGE_CAPACITY = 512;
+
+static void copyIoMessage(char* destination, size_t capacity,
+                          const char* source) {
+    if (capacity == 0) return;
+    const char* text = source ? source : "I/O failure";
+    const size_t sourceLength = std::strlen(text);
+    const size_t copied = sourceLength < capacity - 1
+        ? sourceLength : capacity - 1;
+    if (copied != 0) std::memcpy(destination, text, copied);
+    destination[copied] = '\0';
+}
+
+struct ByteBuffer {
+    unsigned char* data;
+    size_t length;
+    size_t capacity;
+};
+
+static void releaseByteBuffer(ByteBuffer* buffer) {
+    std::free(buffer->data);
+    buffer->data = nullptr;
+    buffer->length = 0;
+    buffer->capacity = 0;
+}
+
+static bool appendByteBuffer(ByteBuffer* buffer,
+                             const unsigned char* source, size_t count) {
+    if (count > std::numeric_limits<size_t>::max() - buffer->length) {
+        return false;
+    }
+    const size_t required = buffer->length + count;
+    if (required > buffer->capacity) {
+        size_t next = buffer->capacity == 0 ? 256 : buffer->capacity;
+        while (next < required) {
+            if (next > std::numeric_limits<size_t>::max() / 2) {
+                next = required;
+                break;
+            }
+            next *= 2;
+        }
+        void* allocation = std::realloc(buffer->data, next);
+        if (!allocation) return false;
+        buffer->data = static_cast<unsigned char*>(allocation);
+        buffer->capacity = next;
+    }
+    if (count != 0) std::memcpy(buffer->data + buffer->length, source, count);
+    buffer->length = required;
+    return true;
+}
+
+struct ConsoleIoState {
+    int64_t status;
+    int64_t platform_code;
+    char message[IO_ERROR_MESSAGE_CAPACITY];
+};
+
+thread_local ConsoleIoState console_io_state = {};
+
+static void setConsoleSuccess() {
+    console_io_state.status = 0;
+    console_io_state.platform_code = 0;
+    console_io_state.message[0] = '\0';
+}
+
+static void setConsoleFailure(int64_t status, int platformCode,
+                              const char* message) {
+    console_io_state.status = status;
+    console_io_state.platform_code = platformCode;
+    copyIoMessage(console_io_state.message,
+        sizeof(console_io_state.message),
+        message ? message : "console I/O failure");
+}
+
+static bool isValidUtf8(const unsigned char* bytes, size_t length) {
+    size_t offset = 0;
+    while (offset < length) {
+        const unsigned char first = bytes[offset];
+        if (first <= 0x7F) {
+            ++offset;
+            continue;
+        }
+
+        size_t width = 0;
+        uint32_t scalar = 0;
+        uint32_t minimum = 0;
+        if (first >= 0xC2 && first <= 0xDF) {
+            width = 2;
+            scalar = first & 0x1F;
+            minimum = 0x80;
+        } else if (first >= 0xE0 && first <= 0xEF) {
+            width = 3;
+            scalar = first & 0x0F;
+            minimum = 0x800;
+        } else if (first >= 0xF0 && first <= 0xF4) {
+            width = 4;
+            scalar = first & 0x07;
+            minimum = 0x10000;
+        } else {
+            return false;
+        }
+        if (width > length - offset) return false;
+        for (size_t index = 1; index < width; ++index) {
+            const unsigned char continuation = bytes[offset + index];
+            if ((continuation & 0xC0) != 0x80) return false;
+            scalar = (scalar << 6) | (continuation & 0x3F);
+        }
+        if (scalar < minimum || scalar > 0x10FFFF
+                || (scalar >= 0xD800 && scalar <= 0xDFFF)) {
+            return false;
+        }
+        offset += width;
+    }
+    return true;
+}
+
+static int tryWriteConsoleString(const RuntimeString* string,
+                                 bool newline) {
+    setConsoleSuccess();
+    errno = 0;
+    const size_t length = static_cast<size_t>(string->byte_length);
+    if (length != 0
+            && std::fwrite(string->payload, 1, length, stdout) != length) {
+        const int code = errno;
+        setConsoleFailure(3, code,
+            code == 0 ? "could not write console output" : std::strerror(code));
+        std::clearerr(stdout);
+        return 3;
+    }
+    if (newline && std::fputc('\n', stdout) == EOF) {
+        const int code = errno;
+        setConsoleFailure(3, code,
+            code == 0 ? "could not write console newline" : std::strerror(code));
+        std::clearerr(stdout);
+        return 3;
+    }
+    return 0;
+}
+
+} // namespace
+
+extern "C" const char* __console_try_read_line() {
+    setConsoleSuccess();
+    ByteBuffer bytes = {};
+    errno = 0;
+    while (true) {
+        const int input = std::fgetc(stdin);
+        if (input == '\n') break;
+        if (input == EOF) {
+            if (std::ferror(stdin)) {
+                const int code = errno;
+                setConsoleFailure(3, code,
+                    code == 0 ? "could not read console input"
+                              : std::strerror(code));
+                std::clearerr(stdin);
+            } else if (bytes.length == 0) {
+                setConsoleFailure(1, 0, "end of console input");
+            }
+            break;
+        }
+        const unsigned char byte = static_cast<unsigned char>(input);
+        if (!appendByteBuffer(&bytes, &byte, 1)) {
+            setConsoleFailure(3, ENOMEM,
+                "out of memory while reading console input");
+            break;
+        }
+    }
+    if (console_io_state.status == 0
+            && !isValidUtf8(bytes.data, bytes.length)) {
+        setConsoleFailure(2, 0, "console input is not valid UTF-8");
+    }
+    const char* result = console_io_state.status == 0
+        ? makeManagedString(bytes.length == 0
+              ? "" : reinterpret_cast<const char*>(bytes.data), bytes.length)
+        : makeManagedString("", 0);
+    releaseByteBuffer(&bytes);
+    return result;
+}
+
+extern "C" const char* __read_line() {
+    const char* result = __console_try_read_line();
+    if (console_io_state.status != 0) {
+        std::fprintf(stderr, "tulam runtime error: %s\n",
+            console_io_state.message);
+        std::exit(1);
+    }
+    return result;
+}
+
+extern "C" int64_t __console_try_write(const char* value) {
+    return tryWriteConsoleString(runtimeString(value), false);
+}
+
+extern "C" int64_t __console_try_write_line(const char* value) {
+    return tryWriteConsoleString(runtimeString(value), true);
+}
+
+extern "C" int64_t __console_last_status() {
+    return console_io_state.status;
+}
+
+extern "C" int64_t __console_last_platform_code() {
+    return console_io_state.platform_code;
+}
+
+extern "C" const char* __console_last_message() {
+    return makeManagedString(console_io_state.message,
+        std::strlen(console_io_state.message));
+}
+
 extern "C" const char* __show_i64(int64_t val) {
     char buf[32];
     std::snprintf(buf, sizeof(buf), "%lld", static_cast<long long>(val));
@@ -1361,6 +1575,285 @@ extern "C" void* utf8Bytes(const char* value) {
     std::memcpy(bytes->payload, string->payload,
         static_cast<size_t>(string->byte_length));
     return bytes;
+}
+
+// ---- Filesystem operations ----
+
+namespace {
+
+enum NativeFileErrorKind : int64_t {
+    FileErrorOther = 0,
+    FileErrorNotFound = 1,
+    FileErrorPermissionDenied = 2,
+    FileErrorAlreadyExists = 3,
+    FileErrorIsDirectory = 4,
+    FileErrorNotDirectory = 5,
+    FileErrorInvalidPath = 6,
+    FileErrorInterrupted = 7,
+    FileErrorUnsupported = 8
+};
+
+struct FileIoState {
+    int64_t status;
+    int64_t kind;
+    int64_t platform_code;
+    char message[IO_ERROR_MESSAGE_CAPACITY];
+};
+
+thread_local FileIoState file_io_state = {};
+
+static void setFileSuccess() {
+    file_io_state.status = 0;
+    file_io_state.kind = FileErrorOther;
+    file_io_state.platform_code = 0;
+    file_io_state.message[0] = '\0';
+}
+
+static int64_t classifyFileError(int code) {
+    switch (code) {
+        case ENOENT: return FileErrorNotFound;
+        case EACCES:
+        case EPERM: return FileErrorPermissionDenied;
+        case EEXIST: return FileErrorAlreadyExists;
+#ifdef EISDIR
+        case EISDIR: return FileErrorIsDirectory;
+#endif
+#ifdef ENOTDIR
+        case ENOTDIR: return FileErrorNotDirectory;
+#endif
+        case EINVAL: return FileErrorInvalidPath;
+#ifdef ENAMETOOLONG
+        case ENAMETOOLONG: return FileErrorInvalidPath;
+#endif
+        case EINTR: return FileErrorInterrupted;
+#ifdef ENOSYS
+        case ENOSYS: return FileErrorUnsupported;
+#endif
+#if defined(ENOTSUP) && (!defined(EOPNOTSUPP) || ENOTSUP != EOPNOTSUPP)
+        case ENOTSUP: return FileErrorUnsupported;
+#endif
+#ifdef EOPNOTSUPP
+        case EOPNOTSUPP: return FileErrorUnsupported;
+#endif
+        default: return FileErrorOther;
+    }
+}
+
+static void setFileFailure(int code, const char* fallback) {
+    file_io_state.status = 1;
+    file_io_state.kind = classifyFileError(code);
+    file_io_state.platform_code = code;
+    copyIoMessage(file_io_state.message, sizeof(file_io_state.message),
+        code == 0 ? (fallback ? fallback : "filesystem failure")
+                  : std::strerror(code));
+}
+
+static const char* checkedPath(const RuntimeString* path) {
+    const size_t length = static_cast<size_t>(path->byte_length);
+    if (std::memchr(path->payload, '\0', length) != nullptr) {
+        file_io_state.status = 1;
+        file_io_state.kind = FileErrorInvalidPath;
+        file_io_state.platform_code = 0;
+        copyIoMessage(file_io_state.message, sizeof(file_io_state.message),
+            "path contains an embedded NUL");
+        return nullptr;
+    }
+    return path->payload;
+}
+
+static RuntimeArray* allocateByteArray(const unsigned char* bytes,
+                                       size_t length) {
+    if (length > static_cast<size_t>(std::numeric_limits<int64_t>::max())) {
+        std::fprintf(stderr, "tulam runtime error: file is too large\n");
+        std::abort();
+    }
+    auto* result = static_cast<RuntimeArray*>(tlm_mutarray_alloc(
+        static_cast<int32_t>(requiredLayoutId("runtime:array:immediate")),
+        static_cast<int64_t>(length), 0, 1));
+    if (length != 0) std::memcpy(result->payload, bytes, length);
+    return result;
+}
+
+static int writeFilePayload(const RuntimeString* path,
+                            const unsigned char* content, size_t length,
+                            bool append) {
+    setFileSuccess();
+    const char* rawPath = checkedPath(path);
+    if (!rawPath) return 1;
+    errno = 0;
+    FILE* file = std::fopen(rawPath, append ? "ab" : "wb");
+    if (!file) {
+        setFileFailure(errno, "could not open file for writing");
+        return 1;
+    }
+    errno = 0;
+    const bool wrote = length == 0
+        || std::fwrite(content, 1, length, file) == length;
+    const int writeCode = errno;
+    errno = 0;
+    const int closeResult = std::fclose(file);
+    const int closeCode = errno;
+    if (!wrote) {
+        setFileFailure(writeCode, "could not write file content");
+        return 1;
+    }
+    if (closeResult != 0) {
+        setFileFailure(closeCode, "could not close file after writing");
+        return 1;
+    }
+    return 0;
+}
+
+static int writeFileBytes(const RuntimeString* path,
+                          const RuntimeArray* content, bool append) {
+    if (!content || content->length < 0 || content->element_bytes != 1) {
+        setFileSuccess();
+        file_io_state.status = 1;
+        file_io_state.kind = FileErrorOther;
+        copyIoMessage(file_io_state.message, sizeof(file_io_state.message),
+            "filesystem byte content has an invalid layout");
+        return 1;
+    }
+    return writeFilePayload(path, content->payload,
+        static_cast<size_t>(content->length), append);
+}
+
+[[noreturn]] static void failLegacyFileOperation(const char* operation) {
+    std::fprintf(stderr, "tulam runtime error: %s: %s\n", operation,
+        file_io_state.message[0] == '\0' ? "filesystem failure"
+                                         : file_io_state.message);
+    std::exit(1);
+}
+
+} // namespace
+
+extern "C" void* __file_try_read_bytes(const char* pathValue) {
+    setFileSuccess();
+    const RuntimeString* path = runtimeString(pathValue);
+    const char* rawPath = checkedPath(path);
+    if (!rawPath) return allocateByteArray(nullptr, 0);
+    errno = 0;
+    FILE* file = std::fopen(rawPath, "rb");
+    if (!file) {
+        setFileFailure(errno, "could not open file for reading");
+        return allocateByteArray(nullptr, 0);
+    }
+
+    ByteBuffer content = {};
+    unsigned char chunk[16384];
+    while (true) {
+        errno = 0;
+        const size_t count = std::fread(chunk, 1, sizeof(chunk), file);
+        if (!appendByteBuffer(&content, chunk, count)) {
+            std::fclose(file);
+            releaseByteBuffer(&content);
+            setFileFailure(ENOMEM, "out of memory while reading file");
+            return allocateByteArray(nullptr, 0);
+        }
+        if (count != sizeof(chunk)) {
+            if (std::ferror(file)) {
+                const int code = errno;
+                std::fclose(file);
+                releaseByteBuffer(&content);
+                setFileFailure(code, "could not read file content");
+                return allocateByteArray(nullptr, 0);
+            }
+            break;
+        }
+    }
+    errno = 0;
+    if (std::fclose(file) != 0) {
+        releaseByteBuffer(&content);
+        setFileFailure(errno, "could not close file after reading");
+        return allocateByteArray(nullptr, 0);
+    }
+    RuntimeArray* result = allocateByteArray(content.data, content.length);
+    releaseByteBuffer(&content);
+    return result;
+}
+
+extern "C" int64_t __file_try_write_bytes(const char* path,
+                                             const void* content) {
+    return writeFileBytes(runtimeString(path),
+        static_cast<const RuntimeArray*>(content), false);
+}
+
+extern "C" int64_t __file_try_append_bytes(const char* path,
+                                              const void* content) {
+    return writeFileBytes(runtimeString(path),
+        static_cast<const RuntimeArray*>(content), true);
+}
+
+extern "C" int64_t __file_try_exists(const char* pathValue) {
+    setFileSuccess();
+    const RuntimeString* path = runtimeString(pathValue);
+    const char* rawPath = checkedPath(path);
+    if (!rawPath) return -1;
+    struct stat information = {};
+    errno = 0;
+    if (::stat(rawPath, &information) == 0) return 1;
+    const int code = errno;
+    if (code == ENOENT || code == ENOTDIR) return 0;
+    if (code != 0) {
+        setFileFailure(code, "could not inspect path");
+        return -1;
+    }
+    setFileFailure(0, "could not inspect path");
+    return -1;
+}
+
+extern "C" int64_t __file_last_status() {
+    return file_io_state.status;
+}
+
+extern "C" int64_t __file_last_error_kind() {
+    return file_io_state.kind;
+}
+
+extern "C" int64_t __file_last_platform_code() {
+    return file_io_state.platform_code;
+}
+
+extern "C" const char* __file_last_message() {
+    return makeManagedString(file_io_state.message,
+        std::strlen(file_io_state.message));
+}
+
+extern "C" const char* __file_read(const char* path) {
+    const auto* bytes = static_cast<const RuntimeArray*>(
+        __file_try_read_bytes(path));
+    if (file_io_state.status != 0) failLegacyFileOperation("readFile");
+    if (!isValidUtf8(bytes->payload, static_cast<size_t>(bytes->length))) {
+        copyIoMessage(file_io_state.message, sizeof(file_io_state.message),
+            "file content is not valid UTF-8");
+        failLegacyFileOperation("readFile");
+    }
+    return makeManagedString(reinterpret_cast<const char*>(bytes->payload),
+        static_cast<size_t>(bytes->length));
+}
+
+extern "C" void __file_write(const char* path, const char* contentValue) {
+    const RuntimeString* content = runtimeString(contentValue);
+    if (writeFilePayload(runtimeString(path),
+            reinterpret_cast<const unsigned char*>(content->payload),
+            static_cast<size_t>(content->byte_length), false) != 0) {
+        failLegacyFileOperation("writeFile");
+    }
+}
+
+extern "C" void __file_append(const char* path, const char* contentValue) {
+    const RuntimeString* content = runtimeString(contentValue);
+    if (writeFilePayload(runtimeString(path),
+            reinterpret_cast<const unsigned char*>(content->payload),
+            static_cast<size_t>(content->byte_length), true) != 0) {
+        failLegacyFileOperation("appendFile");
+    }
+}
+
+extern "C" int64_t __file_exists(const char* path) {
+    const int64_t result = __file_try_exists(path);
+    if (result < 0) failLegacyFileOperation("fileExists");
+    return result;
 }
 
 // ---- Mutable arrays ----

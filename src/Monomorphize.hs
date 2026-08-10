@@ -25,6 +25,7 @@ import qualified ElabMetadata as EM
 import ElabMetadata (binderRole, binderVisibility, defaultExplicitBinderInfo, isSemanticRole)
 import ElabCore
 import ElabObligation
+import EffectCore (slotLabel)
 import Evidence
 import TypeCheck (substTyVar)
 
@@ -220,8 +221,10 @@ lowerStageRExpr debug monoLevel env tInstances handlerOps typeEnv mLamRet = lowe
         RecordUpdate (lower base) [(fn, lower e) | (fn, e) <- fields]
     lower (ERecordPattern n fields) =
         RecordPattern n [(fn, lower e) | (fn, e) <- fields]
-    lower (EHandleWith e handler retTy) = annotate retTy $
-        HandleWith (lower e) (lower handler)
+    lower (EHandleWith e handlers retTy) = annotate retTy $
+        HandleWith (lower e)
+          [(Just (slotLabel (elabHandlerSlot installation)),
+            lower (elabHandlerValue installation)) | installation <- handlers]
     lower (EActionBlock stmts retTy) = annotate retTy $
         ActionBlock (Prelude.map lowerActionStmt stmts)
     lower (ETargetSwitch branches retTy) = annotate retTy $

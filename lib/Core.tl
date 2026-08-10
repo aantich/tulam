@@ -138,6 +138,10 @@ type Tree(a:Type) = Leaf * val:a + Branch * left:Tree(a) * right:Tree(a);
 // Combinators
 // ============================================================================
 
+/// Forward function application. Pipelines associate left-to-right:
+/// `item |> f |> g` is `g(f(item))`.
+infixl 1 (|>);
+
 /// Identity function — returns its argument unchanged.
 function id(x:a) : a = x;
 
@@ -146,6 +150,9 @@ function const(x:a, y:b) : a = x;
 
 /// Function application.
 function apply(f:a -> b, x:a) : b = f(x);
+
+/// Forward function application.
+function (|>)(item:a, next:a -> b) : b = next(item);
 
 /// Function composition — (f . g)(x) = f(g(x)).
 function compose(f:b -> c, g:a -> b, x:a) : c = f(g(x));

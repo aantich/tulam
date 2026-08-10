@@ -29,7 +29,13 @@ import Categorical;
 import Collection;
 import Effect;
 import Mutable;
+import System.Path;
 import System.Time;
+
+export Backend.LLVM.Native.System.Path;
+export Backend.LLVM.Native.Effect.Core;
+export Backend.LLVM.Native.Effect.Console;
+export Backend.LLVM.Native.Effect.FileSystem;
 
 /// LLVM storage vocabulary understood by the native provider. These
 /// constructors describe destination storage; they do not introduce Tulam
@@ -88,6 +94,7 @@ private instance LLVMRepresentation(Float64) = intrinsic;
 private instance LLVMRepresentation(Char) = intrinsic;
 private instance LLVMRepresentation(String) = intrinsic;
 private instance LLVMRepresentation(Utf8) = intrinsic;
+private instance LLVMRepresentation(Path) = intrinsic;
 private instance LLVMRepresentation(Bool) = intrinsic;
 private instance LLVMRepresentation(Unit) = intrinsic;
 private instance LLVMRepresentation(Ordering) = intrinsic;
@@ -169,6 +176,11 @@ target native {
         value llvmLifetime = LLVMDynamicLifetime
     };
     instance LLVMRepresentation(Utf8) = {
+        value llvmValueStorage = LLVMPtr;
+        value llvmReturnStorage = LLVMPtr;
+        value llvmLifetime = LLVMDynamicLifetime
+    };
+    instance LLVMRepresentation(Path) = {
         value llvmValueStorage = LLVMPtr;
         value llvmReturnStorage = LLVMPtr;
         value llvmLifetime = LLVMDynamicLifetime
@@ -605,66 +617,6 @@ target native {
 };
 
 // ============================================================================
-// Sequence effect handler — strict sequential execution
-// ============================================================================
-
-target native {
-
-    /// In strict native code, seq/bind just apply the continuation to the value.
-    /// No thunk forcing needed — Lazy(a) is handled via explicit force().
-    handler NativeSequence : Sequence = {
-        function effectSeq(a, f) = f(a);
-        function effectBind(a, f) = f(a)
-    };
-
-};
-
-// ============================================================================
-// Console effect handler
-// ============================================================================
-
-target native {
-
-    handler StdConsole : Console = {
-        function putStrLn(s) = action {
-            __print_string(s);
-            __print_newline()
-        };
-        function putStr(s) = __print_string(s);
-        function readLine() = __read_line()
-    };
-
-};
-
-// ============================================================================
-// FileIO effect handler
-// ============================================================================
-
-target native {
-
-    handler StdFileIO : FileIO = {
-        function readFile(path) = __file_read(path);
-        function writeFile(path, content) = __file_write(path, content);
-        function appendFile(path, content) = __file_append(path, content);
-        function fileExists(path) = __file_exists(path)
-    };
-
-};
-
-// ============================================================================
-// Exception effect handler
-// ============================================================================
-
-target native {
-
-    handler DefaultException : Exception = {
-        function throw(msg) = __error(msg);
-        function catch(body, h) = __try_catch(body, h)
-    };
-
-};
-
-// ============================================================================
 // Primitive op declarations — Int (i64)
 // ============================================================================
 
@@ -865,22 +817,6 @@ target native {
         function mutPush(arr, val) = __mutpush(arr, val)
     };
 
-};
-
-// ============================================================================
-// Primitive op declarations — IO / Effects
-// ============================================================================
-
-target native {
-    extern function __print_string(s:String) : Unit;
-    extern function __print_newline() : Unit;
-    extern function __read_line() : String;
-    extern function __file_read(path:String) : String;
-    extern function __file_write(path:String, content:String) : Unit;
-    extern function __file_append(path:String, content:String) : Unit;
-    extern function __file_exists(path:String) : Bool;
-    extern function __error(msg:String) : Unit;
-    extern function __try_catch(body:Unit, h:Unit) : Unit;
 };
 
 // ============================================================================

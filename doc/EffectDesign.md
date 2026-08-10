@@ -207,6 +207,14 @@ handler RefState(initial:s) : State(s) = {
 Handler-local bindings are initialized once per handler installation and remain
 within its resource scope.
 
+An installation can be intentionally long-lived. A database handler, for
+example, may create one pool in a local binding and handle every query in an
+application or supervised-service scope before closing that pool in
+`finally`. Per-request transactions are separate inner installations; a
+borrowed adapter can instead receive a pool owned by an enclosing resource
+scope. `handle` never implies per-operation initialization and never creates a
+hidden process-global cache.
+
 ### 8.3 Normal return transformation
 
 ```tulam
@@ -281,6 +289,25 @@ Installation creates the handler scope, evaluates parameters and local state,
 runs the computation, applies the normal-return arm when appropriate, and
 performs deep finalization on observable scope exit.
 
+The unlabelled form must select exactly one compatible effect-row label.
+Repeated contracts and explicit selection use one named installation
+telescope:
+
+```tulam
+handle serve() with {
+    console = StdConsole,
+    database = PooledDatabase(config),
+    transaction = TransactionFromPool
+}
+```
+
+This is a canonical flat telescope. Entries install left-to-right from
+outermost to innermost. Later entries may use earlier installations, and scope
+exit unwinds return transformations and finalizers right-to-left. Each field
+must name a distinct row label and provide a handler for that exact entry.
+Selection is represented by a checked effect-slot identity in Stage-R and is
+never repeated by target-specific name matching.
+
 ## 9. Handler Typing Rule
 
 For a computation:
@@ -292,12 +319,17 @@ m : Eff { label:E | e } a
 and a handler `H` for `E` that produces `b` and itself uses effects `h`:
 
 ```text
-handle m with H : Eff { e union h } b
+handle m with { label = H } : Eff { e union h } b
 ```
 
 The handled label is removed exactly once. Other labels are preserved. A
 handler cannot claim to eliminate an effect whose operation identity it does
 not implement.
+
+For an installation telescope `H1, ..., Hn`, typing proceeds as the ordered
+nested scopes `H1(H2(...Hn(m)))`. The result type is transformed from the
+innermost handler outward, while each handler's implementation effects remain
+available to its enclosing prefix.
 
 Handler return transformation and finalization are represented explicitly,
 allowing handlers such as exception-to-`Either`, state runners, collectors,

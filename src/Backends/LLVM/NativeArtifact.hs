@@ -35,7 +35,12 @@ import Compiler.SemanticType
   , TypeCode(..)
   )
 import Compiler.TargetProvider (TargetProviderPlan(..))
-import EffectCore (EffectOperationId(..))
+import EffectCore
+  ( EffectOperationId(..)
+  , EffectSlotId
+  , effectSlotId
+  , effectTypeHead
+  )
 import EffectLowering
 import ElabCore (ElabBinder(..), ElabLambda(..))
 import ElabMetadata
@@ -108,8 +113,9 @@ planNativeArtifact env compilerState requestedEntries = do
   let flags = currentFlags compilerState
       classPlan = buildClassDispatchPlan nativeTarget env
       classRoots = Map.keys (cdpOwners classPlan)
+      providerRoots = collectTargetProviderRoots nativeTarget env
       plan = buildCompilationPlanWithRoots (debugTrace flags)
-        requestedEntries classRoots nativeTarget
+        requestedEntries (classRoots ++ providerRoots) nativeTarget
         (monomorphLevel flags) (specLevel flags) env compilerState
       targetInstanceMap = fromMaybe Map.empty
         (Map.lookup nativeTarget (targetInstances env))
@@ -267,19 +273,20 @@ buildClosedArtifact env compilerState classPlan plan allTargetExterns
               , runtimeOrigins = originMap
               }
             stageRProblems =
-              [ RuntimeCoreProblem name "missing Stage-R declaration"
+              [ RuntimeCoreProblem RuntimeCoreInvariant name "missing Stage-R declaration"
                   "Artifact planning selected a Surface declaration without a closed Stage-R body."
               | name <- Map.keys compilable
               , not (Map.member name compiledStageR)
               ]
               ++
-              [ RuntimeCoreProblem name "missing class Stage-R declaration"
+              [ RuntimeCoreProblem RuntimeCoreInvariant name "missing class Stage-R declaration"
                   "A class implementation was not closed over Stage-R."
               | name <- Map.keys (cdpOwners classPlan)
               , not (Map.member name (cdpStageR classPlan))
               ]
               ++
-              [ RuntimeCoreProblem (stageRProblemName loweringProblem)
+              [ RuntimeCoreProblem RuntimeCoreInvariant
+                  (stageRProblemName loweringProblem)
                   "provider did not close over Stage-R"
                   (show (stageRProblemSource loweringProblem))
               | loweringProblem <- loweringProblems
@@ -480,32 +487,28 @@ runtimeSignatureFor stageRSignatures name checkedSignature =
       (map typ (filter isRuntimeVar (params checkedSignature)))
       (lamType checkedSignature)
 
-deploymentDefaults :: Environment -> Lambda -> [Name]
+deploymentDefaults :: Environment -> Lambda -> [(EffectSlotId, Expr, Name)]
 deploymentDefaults env signature =
-  [ handlerName
-  | effectName <- entryEffectNames (lamType signature)
+  [ (slot, effectTy, handlerName)
+  | (label, effectTy) <- entryEffectEntries (lamType signature)
+  , Just effectName <- [effectTypeHead effectTy]
   , effectName `notElem` targetProvidedEffects env
   , Just handlerName <- [Map.lookup effectName (defaultHandlers env)]
+  , Just slot <- [effectSlotId label effectTy]
   , maybe False (null . handlerParameters)
       (Map.lookup handlerName (effectHandlers env))
   ]
 
-entryEffectNames :: Expr -> [Name]
-entryEffectNames expression = nub (goComputation expression)
+entryEffectEntries :: Expr -> [(Name, Expr)]
+entryEffectEntries expression = goComputation expression
   where
     goComputation (EffType row _) = goRow row
     goComputation (Typed _ valueType) = goComputation valueType
     goComputation (LevelConstrained _ valueType) = goComputation valueType
     goComputation _ = []
-    goRow (RowExtend _ effectType rest) = case effectHead effectType of
-      Just effectName -> effectName : goRow rest
-      Nothing -> goRow rest
+    goRow (RowExtend label effectType rest) =
+      (label, effectType) : goRow rest
     goRow _ = []
-    effectHead (Id effectName) = Just effectName
-    effectHead (App (Id effectName) _) = Just effectName
-    effectHead (Typed value _) = effectHead value
-    effectHead (LevelConstrained _ value) = effectHead value
-    effectHead _ = Nothing
 
 targetProvidedEffects :: Environment -> [Name]
 targetProvidedEffects env =
@@ -724,8 +727,12 @@ runtimeProblemsDiagnostic title checkpoint origins problems =
               ++ runtimeProblemDetail problem ++ ")"
           | problem <- problems
           ]
-      diagnostic = mkDiagnostic "TLC-CLM-0001" stageCLM SeverityError
-        StaticDiagnostic (originSource primaryOrigin) title details
+      (code, stage, category) =
+        if any ((== RuntimeMissingEntryPoint) . runtimeProblemKind) problems
+        then ("TLC-TARGET-0002", stageTargetPlanning, TargetDiagnostic)
+        else ("TLC-CLM-0001", stageCLM, StaticDiagnostic)
+      diagnostic = mkDiagnostic code stage SeverityError category
+        (originSource primaryOrigin) title details
   in diagnostic
       { diagnosticTarget = Just nativeTarget
       , diagnosticNotes = originTraceNotes primaryOrigin

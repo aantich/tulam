@@ -15,6 +15,10 @@ import Data.Binary (Binary)
 
 type Name = String
 type ModulePath = [Name]  -- e.g. ["Algebra", "Ring"]
+-- A handle expression always carries one flat installation telescope.
+-- Unlabelled surface shorthand is represented by a single anonymous field;
+-- strict elaboration resolves every field to an exact effect-row label.
+type HandlerTelescope = [(Maybe Name, Expr)]
 
 data Var = Var {
     name :: Name,
@@ -374,7 +378,7 @@ data Expr =
     -- Contextual handler return(value) = expression clause.
   | HandlerFinally Expr
     -- Contextual handler finally() = expression clause.
-  | HandleWith Expr Expr                -- handle expr with handlerExpr
+  | HandleWith Expr HandlerTelescope    -- handle expr with ordered installations
   | ActionBlock [ActionStmt]            -- action { stmt, stmt, ... } (desugared to bind chains)
   | EffType Expr Expr                   -- Eff { row } resultType (in type positions)
   -- Class system nodes
@@ -552,7 +556,9 @@ traverseExpr f (HandlerDecl nm eff isDef ps impls) = HandlerDecl nm
 traverseExpr f (HandlerReturn binder ex) = HandlerReturn
   (binder { typ = f $ traverseExpr f (typ binder) }) (f $ traverseExpr f ex)
 traverseExpr f (HandlerFinally ex) = HandlerFinally (f $ traverseExpr f ex)
-traverseExpr f (HandleWith e h) = HandleWith (f $ traverseExpr f e) (f $ traverseExpr f h)
+traverseExpr f (HandleWith e handlers) = HandleWith
+  (f $ traverseExpr f e)
+  [(label, f $ traverseExpr f handler) | (label, handler) <- handlers]
 traverseExpr f (ActionBlock stmts) = ActionBlock (map (traverseActionStmt f) stmts)
 traverseExpr f (EffType row res) = EffType (f $ traverseExpr f row) (f $ traverseExpr f res)
 -- Class system
@@ -770,7 +776,14 @@ instance PrettyPrint Expr where
     ++ showListPlainSep ppr "; " impls ++ "}"
   ppr (HandlerReturn binder ex) = "return(" ++ name binder ++ ") = " ++ ppr ex
   ppr (HandlerFinally ex) = "finally() = " ++ ppr ex
-  ppr (HandleWith e h) = "handle " ++ ppr e ++ " with " ++ ppr h
+  ppr (HandleWith e [(Nothing, handler)]) =
+    "handle " ++ ppr e ++ " with " ++ ppr handler
+  ppr (HandleWith e handlers) =
+    "handle " ++ ppr e ++ " with {"
+      ++ showListPlainSep
+        (\(label, handler) -> maybe "_" id label ++ " = " ++ ppr handler)
+        ", " handlers
+      ++ "}"
   ppr (ActionBlock stmts) = "action {" ++ showListPlainSep pprActionStmt ", " stmts ++ "}"
   ppr (EffType row res) = "Eff " ++ ppr row ++ " " ++ ppr res
   -- Class system

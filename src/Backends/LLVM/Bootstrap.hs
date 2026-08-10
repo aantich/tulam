@@ -16,6 +16,26 @@ llvmNativeBootstrap = ProviderBootstrap
   , providerBootstrapAliases = ["native"]
   , providerBootstrapModules =
       [ ProviderModule
+          { providerModuleKey = "Backend.LLVM.Native.System.Path"
+          , providerModulePath = ["Backend", "LLVM", "Native", "System", "Path"]
+          , providerModuleFallback = "lib/Backend/LLVM/Native/System/Path.tl"
+          }
+      , ProviderModule
+          { providerModuleKey = "Backend.LLVM.Native.Effect.Core"
+          , providerModulePath = ["Backend", "LLVM", "Native", "Effect", "Core"]
+          , providerModuleFallback = "lib/Backend/LLVM/Native/Effect/Core.tl"
+          }
+      , ProviderModule
+          { providerModuleKey = "Backend.LLVM.Native.Effect.Console"
+          , providerModulePath = ["Backend", "LLVM", "Native", "Effect", "Console"]
+          , providerModuleFallback = "lib/Backend/LLVM/Native/Effect/Console.tl"
+          }
+      , ProviderModule
+          { providerModuleKey = "Backend.LLVM.Native.Effect.FileSystem"
+          , providerModulePath = ["Backend", "LLVM", "Native", "Effect", "FileSystem"]
+          , providerModuleFallback = "lib/Backend/LLVM/Native/Effect/FileSystem.tl"
+          }
+      , ProviderModule
           { providerModuleKey = "Backend.LLVM.Native"
           , providerModulePath = ["Backend", "LLVM", "Native"]
           , providerModuleFallback = "lib/Backend/LLVM/Native.tl"
@@ -34,4 +54,3 @@ llvmNativeBootstrap = ProviderBootstrap
           }
       ]
   }
-

@@ -37,7 +37,7 @@ import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName,
                       methodImplementationName, rewriteClassCalls,
                       rewriteClassImplementation)
 import ElabCore (ElabExpr(..), ElabLambda(..), ElabBinder(..), ElabEvidence(..),
-                 ElabField(..),
+                 ElabField(..), ElabHandlerInstallation(..),
                  ElabRef(..), ElabArg(..), ElabCallKind(..), TelescopeLayout(..),
                  TelescopeSlot(..), mkTelescopeLayout, retainedElabArgs,
                  validateStageRExpr)
@@ -54,7 +54,8 @@ import ElabToCLM (ElabCLMResult(..), LoweredCall(..), LoweringProviders(..),
                   specializeElabLambdaTypes)
 import Evidence
 import CompileDriver (CompilationPlan(..), EvidencePlanIssue(..),
-                      buildCompilationPlan, evidenceIssueCode,
+                      buildCompilationPlan, buildCompilationPlanWithRoots,
+                      collectTargetProviderRoots, evidenceIssueCode,
                       renderEvidencePlanIssue, collectEvidenceIssuesR,
                       computeReachableSet)
 import Monomorphize (buildHandlerOpsMap, lowerStageRExpr, monomorphizeLambdas)
@@ -65,7 +66,9 @@ import Backends.LLVM.LIR (LType(..))
 import qualified Backends.LLVM.LIR as LIR
 import Backends.LLVM.LIRNamespace (namespaceLIRModule)
 import Backends.LLVM.ProviderPlan
+import Backends.LLVM.NativeArtifact
 import Compiler.TargetProvider
+import Compiler.RuntimeCore (runtimeFunctions)
 import Compiler.ProviderRegistry
 import Compiler.BuiltinProviders
 import Compiler.JITProtocol
@@ -182,6 +185,18 @@ main = do
                 Map.member "Backend.LLVM.Native" modules `shouldBe` True
                 Map.member "SIMD" modules `shouldBe` False
                 Map.member "Backend.LLVM.SIMD" modules `shouldBe` False
+
+            it "closes target providers over transitive checked helpers" $ do
+                let env = currentEnvironment st
+                    providerRoots = collectTargetProviderRoots "native" env
+                    plan = buildCompilationPlanWithRoots False ["not"]
+                      providerRoots "native" MonoFull SpecFull env st
+                    planned = Map.keys (cpFunctionsR plan)
+                providerRoots `shouldContain` ["nativeFileError"]
+                providerRoots `shouldContain` ["nativeConsoleError"]
+                providerRoots `shouldNotContain` ["tryReadBytes", "tryReadLine"]
+                planned `shouldSatisfy` \names -> Prelude.all (`Prelude.elem` names)
+                  ["nativeFileError", "nativeFileErrorKind", "nativeConsoleError"]
 
         describe "Compiler diagnostics and pass registry" $ do
             it "has a valid, closed stage/pass registry" $ do
@@ -373,7 +388,8 @@ main = do
 
         describe "Effect lowering" $ do
             let operation = EffectOperationId "TestStep" "step"
-                request = EffectRequest operation "step" (Id "TestStep")
+                stepSlot = EffectSlotId "step" "TestStep"
+                request = EffectRequest operation stepSlot "step" (Id "TestStep")
                   (Id "Int") ResumptionLinear
                 provider = CLMLam [("item", CLMID "Int")] (CLMID "item")
                 recursive = CLMLam [("item", CLMID "Int")] (CLMPROG
@@ -442,6 +458,172 @@ main = do
                     show lowered `shouldSatisfy`
                       (not . isInfixOf "#$effect_continuation")
 
+            it "matches lexical handlers by exact checked effect slot" $ do
+                let sharedEffect = Id "SharedEffect"
+                    sharedOperation = EffectOperationId "SharedEffect" "read"
+                    leftSlot = EffectSlotId "left" "SharedEffect"
+                    rightSlot = EffectSlotId "right" "SharedEffect"
+                    rightRequest = EffectRequest sharedOperation rightSlot "right"
+                      sharedEffect (Id "Int") ResumptionAbort
+                    mkHandler handlerName handlerSlot result = CLMHandler
+                      { clmHandlerName = handlerName
+                      , clmHandlerSlot = handlerSlot
+                      , clmHandlerEffect = sharedEffect
+                      , clmHandlerMode = ResumptionAbort
+                      , clmHandlerLets = []
+                      , clmHandlerOperations =
+                          [(sharedOperation, CLMLAM (CLMLam [] (CLMLIT (LInt result))))]
+                      , clmHandlerReturn = Nothing
+                      , clmHandlerFinally = Nothing
+                      }
+                    leftHandler = mkHandler "LeftHandler" leftSlot 11
+                    rightHandler = mkHandler "RightHandler" rightSlot 22
+                    root = CLMLam []
+                      (CLMHANDLE
+                        (CLMHANDLE (CLMEFFECT rightRequest []) leftHandler)
+                        rightHandler)
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty (Map.singleton "root" root) of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    residualEffectRequests lowered `shouldBe` []
+                    Map.lookup "root" lowered `shouldBe`
+                      Just (CLMLam []
+                        (CLMAPP (CLMLAM (CLMLam [] (CLMLIT (LInt 22)))) []))
+
+            it "marks a resumption call at the expression root" $ do
+                markResumptionCalls
+                  (CLMAPP (CLMID "resume") [CLMLIT (LInt 42)])
+                  `shouldBe` CLMRESUME (CLMLIT (LInt 42))
+
+            it "alpha-renames handler clauses across effectful operands" $ do
+                loaded <- evalStateT
+                  (execStateT
+                    (loadFileQuiet
+                      "tests/conformance/programs/C45_HandlerInstallationTelescope.tl") st)
+                  initLogState
+                let loadedEnv = currentEnvironment loaded
+                artifactResult <- evalStateT
+                  (evalStateT
+                    (buildNativeArtifact loadedEnv loaded
+                      ["c45_effectful_arguments"])
+                    loaded)
+                  initLogState
+                case artifactResult of
+                  Left diagnostic -> expectationFailure (show diagnostic)
+                  Right artifact -> do
+                    let before = show (Map.lookup "c45_effectful_arguments"
+                          (nativeArtifactCoreBeforeEffects artifact))
+                        after = show (Map.lookup "c45_effectful_arguments"
+                          (runtimeFunctions (nativeArtifactCore artifact)))
+                    before `shouldSatisfy` isInfixOf "LInt 40"
+                    before `shouldSatisfy` isInfixOf "LInt 0"
+                    after `shouldSatisfy` isInfixOf "#$effect_alpha_"
+                    after `shouldSatisfy`
+                      (not . isInfixOf "[(\"current\",CLMEMPTY)]")
+
+            it "eliminates resumptions from an effectful forward pipeline" $ do
+                loaded <- evalStateT
+                  (execStateT
+                    (loadFileQuiet
+                      "tests/conformance/programs/C06_EffectsActions.tl") st)
+                  initLogState
+                let loadedEnv = currentEnvironment loaded
+                artifactResult <- evalStateT
+                  (evalStateT
+                    (buildNativeArtifact loadedEnv loaded ["run_all"])
+                    loaded)
+                  initLogState
+                case artifactResult of
+                  Left diagnostic -> expectationFailure (show diagnostic)
+                  Right artifact -> do
+                    let before = show (nativeArtifactCoreBeforeEffects artifact)
+                        lowered = show (runtimeFunctions
+                          (nativeArtifactCore artifact))
+                    before `shouldSatisfy` isInfixOf
+                      "EffectSlotId {slotLabel = \"console\", slotEffect = \"Console\"}"
+                    before `shouldSatisfy` isInfixOf
+                      "EffectOperationId {operationEffect = \"Console\", operationName = \"putStrLn\"}"
+                    before `shouldSatisfy`
+                      (not . isInfixOf "<unresolved-effect-slot>")
+                    before `shouldSatisfy` (not . isInfixOf "<invalid-effect>")
+                    before `shouldSatisfy`
+                      (not . isInfixOf "CLMID \"resume\"")
+                    lowered `shouldSatisfy`
+                      (not . isInfixOf "CLMID \"resume\"")
+                    lowered `shouldSatisfy` (not . isInfixOf "CLMRESUME")
+
+            it "replaces stale body types with the checked handler result type" $ do
+                let resultHandler = CLMHandler
+                      { clmHandlerName = "ResultTransform"
+                      , clmHandlerSlot = EffectSlotId "result" "TestResult"
+                      , clmHandlerEffect = Id "TestResult"
+                      , clmHandlerMode = ResumptionAbort
+                      , clmHandlerLets = []
+                      , clmHandlerOperations = []
+                      , clmHandlerReturn = Just ("item",
+                          CLMCON (ConsTag "Right" 1) [CLMID "item"])
+                      , clmHandlerFinally = Nothing
+                      }
+                    root = CLMLam [] (CLMTYPED
+                      (CLMHANDLE
+                        (CLMTYPED (CLMLIT (LInt 7)) (CLMID "Int"))
+                        resultHandler)
+                      (CLMID "EitherResult"))
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty (Map.singleton "root" root) of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> Map.lookup "root" lowered `shouldBe` Just
+                    (CLMLam [] (CLMTYPED
+                      (CLMCON (ConsTag "Right" 1) [CLMLIT (LInt 7)])
+                      (CLMID "EitherResult")))
+
+            it "orders handler returns before administrative continuations" $ do
+                let continuationName = "#$effect_continuation_manual"
+                    resultHandler = CLMHandler
+                      { clmHandlerName = "ResultTransform"
+                      , clmHandlerSlot = EffectSlotId "result" "TestResult"
+                      , clmHandlerEffect = Id "TestResult"
+                      , clmHandlerMode = ResumptionAbort
+                      , clmHandlerLets = []
+                      , clmHandlerOperations = []
+                      , clmHandlerReturn = Just ("item",
+                          CLMCON (ConsTag "Right" 1) [CLMID "item"])
+                      , clmHandlerFinally = Nothing
+                      }
+                    branches = CLMLamCases
+                      [ ("flag", CLMID "Bool")
+                      , (continuationName, CLMEMPTY)
+                      ]
+                      [ CLMCASE
+                          [CLMCheckTag (ConsTag "True" 0) (CLMID "flag")]
+                          (CLMAPP (CLMID continuationName)
+                            [CLMLIT (LInt 7)])
+                      , CLMCASE
+                          [CLMCheckTag (ConsTag "False" 1) (CLMID "flag")]
+                          (CLMAPP (CLMID continuationName)
+                            [CLMLIT (LInt 9)])
+                      ]
+                    bodyExpr = CLMAPP (CLMLAM branches)
+                      [ CLMCON (ConsTag "True" 0) []
+                      , CLMLAM (CLMLam [("next", CLMID "Int")]
+                          (CLMID "next"))
+                      ]
+                    root = CLMLam [] (CLMTYPED
+                      (CLMHANDLE bodyExpr resultHandler)
+                      (CLMID "EitherResult"))
+                case lowerEffectProgramFrom ["root"] RejectUnhandledEffects
+                       Map.empty (Map.singleton "root" root) of
+                  Left problem -> expectationFailure (show problem)
+                  Right lowered -> do
+                    let rendered = show (Map.lookup "root" lowered)
+                    rendered `shouldSatisfy` isInfixOf
+                      ("CLMAPP (CLMID \"" ++ continuationName
+                        ++ "\") [CLMLIT (LInt 7)]")
+                    rendered `shouldSatisfy` (not . isInfixOf
+                      ("CLMCON (ConsTag \"Right\" 1) [CLMAPP (CLMID \""
+                        ++ continuationName ++ "\")"))
+
             it "keeps caller variables distinct from expanded callee binders" $ do
                 let helper = CLMLam [("i", CLMID "Int")] (CLMPROG
                       [ CLMEFFECT request [CLMID "i"]
@@ -464,6 +646,7 @@ main = do
             it "lowers lexical recursive handlers to a local CPS worker" $ do
                 let handler = CLMHandler
                       { clmHandlerName = "TestHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -494,6 +677,7 @@ main = do
                       (CLMAPP (CLMID "loop") [CLMID "item"])
                     handler = CLMHandler
                       { clmHandlerName = "RecursiveBoundaryHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -523,6 +707,7 @@ main = do
                       (CLMEFFECT request [CLMID "item"])
                     handler = CLMHandler
                       { clmHandlerName = "TypedHeadHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -553,6 +738,7 @@ main = do
                       (CLMAPP (CLMID "leaf") [CLMID "item"])
                     handler = CLMHandler
                       { clmHandlerName = "AcyclicHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -582,6 +768,7 @@ main = do
             it "handles requests inside generated worker bindings" $ do
                 let handler = CLMHandler
                       { clmHandlerName = "OuterHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -608,12 +795,14 @@ main = do
 
             it "resolves target providers inside handler-generated programs" $ do
                 let consoleOperation = EffectOperationId "TestConsole" "write"
-                    consoleRequest = EffectRequest consoleOperation "console"
+                    consoleSlot = EffectSlotId "console" "TestConsole"
+                    consoleRequest = EffectRequest consoleOperation consoleSlot "console"
                       (Id "TestConsole") (Id "Unit") ResumptionAffine
                     consoleProvider = CLMLam [("message", CLMID "String")]
                       (CLMCON (ConsTag "Unit" 0) [])
                     handler = CLMHandler
                       { clmHandlerName = "StepHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -643,6 +832,7 @@ main = do
                       (CLMAPP (CLMID "callback") [CLMID "item"])
                     handler = CLMHandler
                       { clmHandlerName = "CallbackHandler"
+                      , clmHandlerSlot = stepSlot
                       , clmHandlerEffect = Id "TestStep"
                       , clmHandlerMode = ResumptionLinear
                       , clmHandlerLets = []
@@ -722,6 +912,14 @@ main = do
                                 `shouldBe` Just (ExternInfo [LTInt64, LTInt64]
                                     LTInt64 (EKInline "add")
                                     [False, False] False)
+                            let stringLiteralEquality = unProviderOperationId
+                                  (literalEqualityOperationId
+                                    (SemanticTypeId "String"))
+                            Map.lookup stringLiteralEquality
+                                (llvmExternMap providerPlan)
+                              `shouldBe` Just (ExternInfo [LTPtr, LTPtr]
+                                  LTBool (EKRuntimeCall "__string_eq")
+                                  [True, True] False)
                             case Map.lookup "__string_concat"
                                 (llvmExternMap providerPlan) of
                               Nothing -> expectationFailure
@@ -1386,6 +1584,33 @@ main = do
                           "Expected one freshly instantiated binder, got: " ++ show other
                         Left errors -> expectationFailure $
                           "Explicit scheme lookup failed: " ++ show errors
+
+                it "closes type roles but preserves value indices with colliding names" $ do
+                    let globalError = mkLambda "error" []
+                          (Lit (LInt 0)) (Id "Int")
+                        typedRaise = EffectDeclInfo
+                          [Var "error" (U (LConst 0)) UNDEFINED]
+                          [] [] ResumptionAbort
+                        indexed = EffectDeclInfo
+                          [Var "index" (Id "Int") UNDEFINED]
+                          [] [] ResumptionAbort
+                        asEither = HandlerDeclInfo
+                          (App (Id "TypedRaise") [Id "error"])
+                          False [] []
+                        atIndex = HandlerDeclInfo
+                          (App (Id "Indexed") [Id "error"])
+                          False [] []
+                        cenv = closeEnvironmentSchemeBinders initialEnvironment
+                          { topLambdas = Map.singleton "error" globalError
+                          , effectDecls = Map.fromList
+                              [("TypedRaise", typedRaise), ("Indexed", indexed)]
+                          , effectHandlers = Map.fromList
+                              [("AsEither", asEither), ("AtIndex", atIndex)]
+                          }
+                    Prelude.map schemeBinderName
+                      (lookupHandlerSchemeBinders "AsEither" cenv)
+                      `shouldBe` ["error"]
+                    lookupHandlerSchemeBinders "AtIndex" cenv `shouldBe` []
 
                 it "records and instantiates named open effect-row binders" $ do
                     let callbackType = Pi Nothing (Id "a")
@@ -2525,6 +2750,20 @@ main = do
                 it "rejects declarations in executable bodies" $ do
                     validateStageRExpr (EDeclaration (ModuleDecl ["Bad"]))
                         `shouldSatisfy` (not . null)
+
+                it "rejects unresolved handler installation identities" $ do
+                    let installation = ElabHandlerInstallation
+                          (EffectSlotId "<unresolved-effect-slot>" "<invalid-effect>")
+                          UNDEFINED
+                          (EGlobal (ElabRef
+                            (mkSemanticId DeclarationIdentity Nothing
+                              SourceInteractive "BadHandler" 0)
+                            "BadHandler" (rootOrigin SourceInteractive)))
+                    validateStageRExpr
+                      (EHandleWith (ELit (LInt 0)) [installation] (Id "Int"))
+                      `shouldSatisfy` (\problems ->
+                        any (isInfixOf "unresolved handler installation label") problems
+                        && any (isInfixOf "unresolved handler effect contract") problems)
 
                 it "distinguishes symbolic call selectors from projections" $ do
                     let selector = EProject ("render", -1)
@@ -5139,6 +5378,11 @@ main = do
                     Just p  -> p `shouldSatisfy` \s -> "Ring.tl" `isInfixOf` s
                     Nothing -> pure ()  -- lib/ might not exist in test env
 
+            it "keeps unparseable dependencies in the compilation plan" $ do
+                let path = "test/fixtures/module-system/Unparseable.tl"
+                result <- resolveAllDeps ["test/fixtures/module-system"] Set.empty [path]
+                result `shouldBe` [(path, path)]
+
             it "detects cycles in dependency graph" $ do
                 let graph = Map.fromList
                         [ ("A", ["B"])
@@ -7255,6 +7499,30 @@ main = do
                     case result of
                         Typed (ActionBlock _) (Id "Unit") -> return ()
                         _ -> expectationFailure $ "Expected Typed ActionBlock Unit, got: " ++ show result
+
+                it "preserves a checked effect row on action blocks" $ do
+                    let expected = EffType
+                          (RowExtend "console" (Id "Console") RowEmpty)
+                          (Id "Unit")
+                        input = ActionBlock [ActionExpr (App (Id "putStrLn")
+                          [Lit (LString "checked")])]
+                        result = elaborateExpr emptyEnv Map.empty
+                          (Just expected) input
+                    typeOfExpr result `shouldBe` Just expected
+
+                it "preserves the checked result of handler transformation" $ do
+                    let inputType = EffType
+                          (RowExtend "raise" (App (Id "Raise") [Id "String"])
+                            RowEmpty)
+                          (Id "Int")
+                        resultType = App (Id "Either") [Id "String", Id "Int"]
+                        input = HandleWith (Typed (Id "failing") inputType)
+                          [(Just "raise", Typed (Id "AsEither")
+                            (App (Id "Handler")
+                              [App (Id "Raise") [Id "String"]]))]
+                        result = elaborateExpr emptyEnv Map.empty
+                          (Just resultType) input
+                    typeOfExpr result `shouldBe` Just resultType
 
                 it "wraps if-then-else with then-branch type" $ do
                     let input = IfThenElse (Lit (LInt 1)) (Lit (LInt 2)) (Lit (LInt 3))

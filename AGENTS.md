@@ -51,6 +51,18 @@ code and structured payload.
 If implementation behavior or historical notes disagree, treat that as a gap;
 do not copy the old behavior into tools or documentation.
 
+### Generality and root-cause rule
+
+Treat every concrete failing program as evidence about the most general
+compiler invariant it exercises. Do not patch a triggering function, effect,
+type name, benchmark, or test shape when the defect belongs to scheme closure,
+unification, elaboration, lowering, ownership, provider selection, or another
+shared abstraction. State the general invariant, implement the correction at
+that owning boundary, and add both the motivating Tulam program and independent
+cross-feature regressions. A deliberately narrow fix is acceptable only when
+the language/design contract itself is narrow; document why it cannot affect
+the general mechanism.
+
 The canonical TextMate grammar is
 `editors/vscode-tulam/syntaxes/tulam.tmLanguage.json`; it is derived from the
 language reference. After changing it, run `npm run sync-pages-download` from
@@ -372,6 +384,7 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - **Constructor tags**: Integer tags on tuples for discriminated union pattern matching (needed for .NET/JS targets, unlike GHC's tagless approach). Sum types use `+`-separated constructors (`A + B + C`), with `*` for named fields (`Just * val:a`). Pattern matching uses `match | pat -> expr` syntax.
 - **Implicit parameters**: Structure (typeclass) functions generate implicit-parameter functions, e.g. `(+) [a:Type] (x:a,y:a):a`. Instance declarations expand the case body.
 - **Dependent computation**: Type-level normalization and erased evidence run at compile time, while value-level dependent functions may execute at runtime. Erasure is determined per binder by relevance, not by whether a Pi type is dependent.
+- **Effect installation identity**: Every checked effect request and lexical handler carries an exact `EffectSlotId(label, contract)` through Stage-R and shared effect lowering. `handle computation with { label = Handler, ... }` is one flat ordered installation telescope: fields install left-to-right outer-to-inner, and return/finalization unwinds right-to-left. Unlabelled installation is valid only for one compatible row slot. Handler operation bodies are alpha-renamed whenever expanded into a continuation; reusable clauses must never capture binders from another installation.
 - **Expression traversal**: `traverseExpr` (pure) and `traverseExprM` (monadic/stateful) for AST transformations throughout passes.
 - **Universe hierarchy**: `U 0` = `Type` (types of values), `U 1` = `Type1` (kinds / type constructors), `U 2` = `Type2`, etc. `pattern Type = U 0` provides backward compatibility. **Cumulativity** is an upward subtype/lift relation; distinct universe levels do not unify definitionally. Type-level computation currently uses `evalCLMPure`; the normative normalization and level-solver direction is in `doc/CoreDesign.md`.
 - **Categorical structure vocabulary**: `algebra` (single-type structure, e.g. Monoid) and `morphism` (multi-type structure, e.g. Convertible) specialize `structure`. Functor, Natural, Monad, Category, and Arrow are standard library structures, not present or future declaration keywords. See `doc/CategoricalDesign.md`.

@@ -24,9 +24,11 @@ function greet() : Eff { console:Console } Unit = action {
 };
 ```
 
-The row label `console` identifies one installation requirement. Effects may be
-inferred when omitted, but exported declarations should normally state their
-contract.
+The row label `console` identifies one installation requirement. It does not
+construct a handler or name a runtime string. A caller later satisfies the
+requirement with a lexical `handle` expression, or the target/deployment selects
+a coherent default handler. Effects may be inferred when omitted, but exported
+declarations should normally state their contract.
 
 ## Open effect rows
 
@@ -56,6 +58,23 @@ Resolution is static. If the left side names an ordinary lexical value, normal
 field or method resolution takes precedence; operation dispatch never becomes
 dynamic string lookup.
 
+Labels also select independent installations of the same contract:
+
+```tulam
+function conversation()
+    : Eff { input:Console, output:Console } Unit = ...;
+
+handle conversation() with {
+    input = TerminalInput,
+    output = BufferedOutput("conversation.log")
+}
+```
+
+Each field names one exact row slot. The grouped form is one ordered, flat
+installation telescope, not a runtime record. Its fields install left-to-right,
+outermost-to-innermost. The shorter `handle computation with Handler` form is
+accepted only when the handler contract matches exactly one row slot.
+
 ## Purity
 
 `Eff {} a` is observationally pure and can usually be written `a`. Handling an
@@ -70,9 +89,10 @@ requires suitable target support.
 
 ## Current implementation
 
-Effect rows, qualified operations, deep lexical handlers, return/finalization
-clauses, default providers, mutation providers, and representative resumptions
-have native coverage. Lexical handlers across recursive calls remain a named
+Effect rows, qualified operations and operation values, exact labelled and
+grouped installations, deep lexical handlers, return/finalization clauses,
+default providers, mutation providers, and representative resumptions have
+native coverage. Lexical handlers across recursive calls remain a named
 backend gap.
 
 ## Common mistakes
@@ -83,8 +103,8 @@ ordinary field meaning. Ambiguous operation identity is a static error.
 
 ## Recap
 
-An effect row states which installations a computation requires. Labels make
-installations distinct, open tails preserve unknown capabilities, and handlers
-transform rows explicitly.
+An effect row states which installations a computation requires. Labels give
+requirements stable identities and qualify ambiguous operations, open tails
+preserve unknown capabilities, and handlers transform rows explicitly.
 
 Normative details: [Language Reference §13.1–13.2](../LanguageReference.md#13-effects-and-handlers).

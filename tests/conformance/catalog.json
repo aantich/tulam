@@ -56,6 +56,12 @@
         "phase5-handler-lifecycle",
         "phase5-qualified-effects",
         "phase5-contextual-handler-members",
+        "standard-raise",
+        "standard-effects-composition",
+        "phase5-effect-library",
+        "phase5-native-filesystem",
+        "labelled-handler-installations",
+        "handler-installation-telescope",
         "handler-finalization",
         "handler-exit-paths",
         "qualified-effect-operations",
@@ -91,14 +97,18 @@
         "reject-resume-in-handler-finally",
         "reject-non-unit-handler-finally",
         "reject-ambiguous-effect-operation",
-        "reject-unknown-effect-row-label"
+        "reject-unknown-effect-row-label",
+        "reject-ambiguous-unlabelled-handler",
+        "reject-duplicate-handler-installation-label",
+        "reject-handler-installation-contract-mismatch",
+        "reject-unknown-handler-installation-label"
       ],
       "coverageAreas": [
         {"id": "row-inference-normalization", "cases": ["effects-actions", "effect-row-algebra", "reject-duplicate-effect-label"]},
         {"id": "open-row-unification", "cases": ["open-effect-rows", "reject-open-row-effect-loss"]},
         {"id": "row-subsumption-residuals", "cases": ["effect-row-algebra", "handler-effect-transform", "reject-unrelated-handler-discharge", "reject-residual-effect-dropped"]},
         {"id": "handler-completeness-operation-typing", "cases": ["parameterized-effects", "reject-handler-missing-operation", "reject-handler-argument-mismatch", "reject-resume-value-mismatch", "reject-duplicate-handler-operation"]},
-        {"id": "handler-parameterization-scope", "cases": ["effects-actions", "parameterized-effects", "nested-handler-scope", "handler-finalization"]},
+        {"id": "handler-parameterization-scope", "cases": ["effects-actions", "parameterized-effects", "nested-handler-scope", "handler-finalization", "standard-effects-composition", "phase5-effect-library"]},
         {"id": "deep-handler-semantics", "cases": ["deep-resumptions", "default-deep-handler", "nested-handler-scope", "handler-finalization"]},
         {"id": "abortive-resumptions", "cases": ["resumption-modes", "exception-abort", "handler-return-transform", "handler-exit-paths", "reject-abortive-resume"]},
         {"id": "linear-resumptions", "cases": ["resumption-modes", "reject-linear-path-without-resume"]},
@@ -107,15 +117,18 @@
         {"id": "resumption-scope-escape", "cases": ["scoped-resume", "reject-resume-escape", "reject-resume-outside-handler"]},
         {"id": "handler-result-introduced-effects", "cases": ["handler-effect-transform", "handler-return-transform", "handler-finalization", "reject-handler-introduced-effect-hidden"]},
         {"id": "normal-return-transformation", "cases": ["handler-return-transform", "phase5-handler-lifecycle", "handler-exit-paths", "contextual-handler-names", "reject-duplicate-handler-return", "reject-resume-in-handler-return"]},
-        {"id": "deep-finalization", "cases": ["phase5-handler-lifecycle", "handler-finalization", "handler-exit-paths", "contextual-handler-names", "reject-duplicate-handler-finally", "reject-resume-in-handler-finally", "reject-non-unit-handler-finally"]},
-        {"id": "operation-identity-resolution", "cases": ["phase5-qualified-effects", "qualified-effect-operations", "reject-ambiguous-effect-operation", "reject-unknown-effect-row-label"]},
+        {"id": "deep-finalization", "cases": ["phase5-handler-lifecycle", "handler-finalization", "handler-exit-paths", "contextual-handler-names", "phase5-effect-library", "reject-duplicate-handler-finally", "reject-resume-in-handler-finally", "reject-non-unit-handler-finally"]},
+        {"id": "operation-identity-resolution", "cases": ["phase5-qualified-effects", "qualified-effect-operations", "labelled-handler-installations", "reject-ambiguous-effect-operation", "reject-unknown-effect-row-label"]},
+        {"id": "label-specific-installation", "cases": ["labelled-handler-installations", "handler-installation-telescope", "reject-ambiguous-unlabelled-handler", "reject-handler-installation-contract-mismatch", "reject-unknown-handler-installation-label"]},
+        {"id": "ordered-installation-telescope", "cases": ["labelled-handler-installations", "handler-installation-telescope", "reject-duplicate-handler-installation-label"]},
+        {"id": "installation-scope-lifecycle", "cases": ["handler-installation-telescope", "nested-handler-scope", "handler-finalization", "phase5-effect-library"]},
         {"id": "contextual-handler-member-names", "cases": ["phase5-contextual-handler-members", "contextual-handler-names"]},
         {"id": "defaults-lexical-precedence", "cases": ["default-deep-handler", "default-lexical-precedence", "phase5-qualified-effects", "qualified-effect-operations", "reject-default-handler-conflict", "reject-default-does-not-purify"]},
-        {"id": "action-sequencing-order", "cases": ["effects-actions", "action-sequencing", "effect-row-algebra"]},
+        {"id": "action-sequencing-order", "cases": ["effects-actions", "action-sequencing", "effect-row-algebra", "handler-installation-telescope"]},
         {"id": "unhandled-effect-rejection", "cases": ["reject-unhandled-effect", "reject-unhandled-effect-branch", "reject-residual-effect-dropped", "reject-open-row-effect-loss"]},
-        {"id": "exception-behavior", "cases": ["exception-abort", "handler-return-transform", "handler-exit-paths"]},
+        {"id": "exception-behavior", "cases": ["exception-abort", "handler-return-transform", "handler-exit-paths", "standard-raise", "standard-effects-composition", "phase5-effect-library"]},
         {"id": "class-effect-composition", "cases": ["effectful-class-method", "phase5-qualified-effects", "qualified-effect-operations"]},
-        {"id": "target-provider-lowering", "cases": ["target-provider-recursion", "mutable-target-providers", "typed-mutable-storage", "pointer-mutable-storage", "bool-mutable-storage"]}
+        {"id": "target-provider-lowering", "cases": ["target-provider-recursion", "mutable-target-providers", "typed-mutable-storage", "pointer-mutable-storage", "bool-mutable-storage", "phase5-native-filesystem"]}
       ],
       "deferredInteractions": [
         {"id": "effects-laziness", "ownerPhases": [8], "status": "needs-focused-programs", "reason": "Phase 8 must define and test effect-indexed suspension without allowing pure Lazy values to capture effects."},
@@ -349,6 +362,8 @@
     {"id": "effects.declaration", "family": "effects", "title": "Effect declarations", "reference": "13.1"},
     {"id": "effects.rows", "family": "effects", "title": "Effectful functions and open rows", "reference": "13.2"},
     {"id": "effects.handlers", "family": "effects", "title": "Parameterized handlers and installation", "reference": "13.3"},
+    {"id": "effects.labelled-installation", "family": "effects", "title": "Exact row-label handler installation", "reference": "13.3"},
+    {"id": "effects.installation-telescope", "family": "effects", "title": "Ordered grouped handler installation", "reference": "13.3"},
     {"id": "effects.resumption", "family": "effects", "title": "Scoped affine and multi-shot resume", "reference": "13.4"},
     {"id": "effects.default", "family": "effects", "title": "Default handler", "reference": "13.5"},
     {"id": "effects.operation-resolution", "family": "effects", "title": "Stable operation identity and row-label qualification", "reference": "13.2"},
@@ -593,7 +608,7 @@
       "expectation": "execute",
       "baseline": "pass",
       "targets": ["llvm"],
-      "assertions": {"llvm": 10},
+      "assertions": {"llvm": 11},
       "features": ["functions.named", "functions.implicit", "functions.requires", "functions.lambda", "functions.application", "functions.fixity", "control.let", "control.if", "control.match", "control.annotation"]
     },
     {
@@ -645,8 +660,8 @@
       "expectation": "execute",
       "baseline": "pass",
       "targets": ["llvm"],
-      "assertions": {"llvm": 6},
-      "features": ["types.effects", "effects.declaration", "effects.handlers", "actions.declaration", "actions.expression"]
+      "assertions": {"llvm": 7},
+      "features": ["types.effects", "effects.declaration", "effects.handlers", "actions.declaration", "actions.expression", "functions.application", "functions.fixity"]
     },
     {
       "id": "modules-import",
@@ -2367,6 +2382,104 @@
       "targets": ["frontend"],
       "diagnosticPattern": "TLC-PARSE-0001.*Unicode scalar",
       "features": ["lexical.literals", "lexical.unicode-literals", "primitives.char-scalar", "static.strict"]
+    },
+    {
+      "id": "standard-raise",
+      "file": "tests/conformance/programs/C42_StandardRaise.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "data.sum-fields", "functions.application", "control.match", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.return", "actions.expression", "static.strict"]
+    },
+    {
+      "id": "standard-effects-composition",
+      "file": "tests/conformance/programs/C43_StandardEffectsComposition.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 4},
+      "features": ["types.effects", "data.sum-fields", "functions.lambda", "functions.application", "control.match", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "actions.expression", "primitives.string-textual", "primitives.utf8", "static.strict"]
+    },
+    {
+      "id": "phase5-effect-library",
+      "focusedPhase": 5,
+      "file": "tests/programs/P87_EffectLibrary.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 8},
+      "features": ["types.effects", "data.sum-fields", "functions.lambda", "functions.application", "control.match", "effects.declaration", "effects.rows", "effects.handlers", "effects.resumption", "effects.return", "effects.finalization", "actions.expression", "primitives.string-textual", "static.strict"]
+    },
+    {
+      "id": "phase5-native-filesystem",
+      "focusedPhase": 5,
+      "file": "tests/programs/P88_NativeFileSystem.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 9},
+      "features": ["types.effects", "data.sum-fields", "functions.application", "control.match", "effects.declaration", "effects.rows", "effects.default", "actions.expression", "primitives.string-textual", "primitives.utf8", "static.strict"]
+    },
+    {
+      "id": "labelled-handler-installations",
+      "file": "tests/conformance/programs/C44_LabelledHandlerInstallations.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 3},
+      "features": ["types.effects", "functions.application", "functions.fixity", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "effects.installation-telescope", "effects.resumption", "effects.operation-resolution", "actions.expression", "static.strict"]
+    },
+    {
+      "id": "handler-installation-telescope",
+      "file": "tests/conformance/programs/C45_HandlerInstallationTelescope.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": ["llvm"],
+      "assertions": {"llvm": 4},
+      "features": ["types.effects", "functions.application", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "effects.installation-telescope", "effects.resumption", "effects.return", "effects.operation-resolution", "actions.expression", "static.strict"]
+    },
+    {
+      "id": "reject-ambiguous-unlabelled-handler",
+      "file": "tests/conformance/negative/N65_AmbiguousUnlabelledHandler.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-EFFECT-0003.*matches more than one row label.*labelled handler installation telescope",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "static.strict"]
+    },
+    {
+      "id": "reject-duplicate-handler-installation-label",
+      "file": "tests/conformance/negative/N66_DuplicateHandlerInstallationLabel.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-EFFECT-0003.*handler installation label 'source' appears more than once",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "effects.installation-telescope", "static.strict"]
+    },
+    {
+      "id": "reject-handler-installation-contract-mismatch",
+      "file": "tests/conformance/negative/N67_HandlerInstallationContractMismatch.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-EFFECT-0003.*cannot handle row label 'right'.*contract",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "static.strict"]
+    },
+    {
+      "id": "reject-unknown-handler-installation-label",
+      "file": "tests/conformance/negative/N68_UnknownHandlerInstallationLabel.tl",
+      "expectation": "reject",
+      "baseline": "pass",
+      "targets": ["frontend"],
+      "diagnosticPattern": "TLC-EFFECT-0003.*handler installation label 'missing' is not present",
+      "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "static.strict"]
     }
   ]
 }

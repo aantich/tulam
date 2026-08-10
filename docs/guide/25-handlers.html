@@ -130,6 +130,7 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <li><a href="#handlers-and-resumptions" id="toc-handlers-and-resumptions">Handlers and resumptions</a>
 <ul>
 <li><a href="#a-basic-handler" id="toc-a-basic-handler">A basic handler</a></li>
+<li><a href="#parameters-and-initialization" id="toc-parameters-and-initialization">Parameters and initialization</a></li>
 <li><a href="#normal-return-transformation" id="toc-normal-return-transformation">Normal return transformation</a></li>
 <li><a href="#finalization" id="toc-finalization">Finalization</a></li>
 <li><a href="#resumption" id="toc-resumption">Resumption</a></li>
@@ -175,32 +176,73 @@ code span.wa { color: #da4453; } /* Warning */</style>
 <span id="cb1-4"><a href="#cb1-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
 <p>Install it with:</p>
 <div class="sourceCode" id="cb2"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb2-1"><a href="#cb2-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> computation with <span class="dt">SilentConsole</span></span></code></pre></div>
+<p><code>Console</code> is the effect contract. <code>SilentConsole</code> is a handler value, not the effect name. Evaluating the <code>handle</code> expression creates one dynamic, lexical installation of that handler around <code>computation</code>.</p>
+<p>When the row contains repeated contracts, select the exact slots:</p>
+<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> <span class="fu">conversation</span>() with {</span>
+<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    input <span class="op">=</span> <span class="dt">TerminalInput</span>,</span>
+<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    output <span class="op">=</span> <span class="dt">BufferedOutput</span>(<span class="st">&quot;conversation.log&quot;</span>)</span>
+<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<p>The braces contain a flat installation telescope. Fields install in source order from outermost to innermost, so a later handler may use an effect already installed by an earlier field. Normal-return transformations and finalizers unwind in the reverse order. Duplicate, unknown, or contract-mismatched labels are static errors. Unlabelled installation is only a shorthand for the unique compatible row slot.</p>
 <p>The handler implements every required operation exactly once. Operation types are inherited from the effect after substituting handler parameters.</p>
+<h2 id="parameters-and-initialization">Parameters and initialization</h2>
+<p>A handler declaration is a recipe for installations. Handler parameters are supplied at the installation site, and handler-local bindings are initialized once for each installation:</p>
+<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">RefState</span>(initial:s) : <span class="dt">State</span>(s) <span class="op">=</span> {</span>
+<span id="cb4-2"><a href="#cb4-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> cell <span class="op">=</span> <span class="fu">newRef</span>(initial);</span>
+<span id="cb4-3"><a href="#cb4-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">get</span>() <span class="op">=</span> <span class="fu">resume</span>(<span class="fu">readRef</span>(cell));</span>
+<span id="cb4-4"><a href="#cb4-4" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">put</span>(item) <span class="op">=</span> {</span>
+<span id="cb4-5"><a href="#cb4-5" aria-hidden="true" tabindex="-1"></a>        <span class="fu">writeRef</span>(cell, item);</span>
+<span id="cb4-6"><a href="#cb4-6" aria-hidden="true" tabindex="-1"></a>        <span class="fu">resume</span>(<span class="dt">Unit</span>)</span>
+<span id="cb4-7"><a href="#cb4-7" aria-hidden="true" tabindex="-1"></a>    }</span>
+<span id="cb4-8"><a href="#cb4-8" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb4-9"><a href="#cb4-9" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb4-10"><a href="#cb4-10" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> computation with <span class="dt">RefState</span>(<span class="dv">0</span>)</span></code></pre></div>
+<p>Each evaluation of <code>RefState(0)</code> creates a distinct scoped cell. The caller chooses the handler and supplies its parameters; the handler author owns the initialization policy.</p>
+<p>The <code>handle</code> boundary should match the intended resource lifetime. A database pool, cache, or event loop is normally installed around a service, request batch, or application scope rather than around each individual operation:</p>
+<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> <span class="fu">serve</span>() with {</span>
+<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    database <span class="op">=</span> <span class="dt">ManagedDatabasePool</span>(config),</span>
+<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>    console <span class="op">=</span> <span class="dt">StdConsole</span></span>
+<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>}</span></code></pre></div>
+<p>Every database request inside <code>serve()</code> reuses that one installation. A handler may instead receive an already managed pool as a parameter; in that case it borrows the pool and does not finalize ownership it did not acquire. There is no implicit global handler cache: sharing is expressed by choosing a wider lexical installation scope or by passing an explicitly managed resource.</p>
 <h2 id="normal-return-transformation">Normal return transformation</h2>
-<div class="sourceCode" id="cb3"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb3-1"><a href="#cb3-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">RaiseToEither</span> : <span class="dt">Raise</span>(<span class="dt">Error</span>) <span class="op">=</span> {</span>
-<span id="cb3-2"><a href="#cb3-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">return</span>(item) <span class="op">=</span> <span class="dt">Right</span>(item);</span>
-<span id="cb3-3"><a href="#cb3-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">raise</span>(error) <span class="op">=</span> <span class="dt">Left</span>(error)</span>
-<span id="cb3-4"><a href="#cb3-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">RaiseToEither</span> : <span class="dt">Raise</span>(<span class="dt">Error</span>) <span class="op">=</span> {</span>
+<span id="cb6-2"><a href="#cb6-2" aria-hidden="true" tabindex="-1"></a>    <span class="fu">return</span>(item) <span class="op">=</span> <span class="dt">Right</span>(item);</span>
+<span id="cb6-3"><a href="#cb6-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">raise</span>(error) <span class="op">=</span> <span class="dt">Left</span>(error)</span>
+<span id="cb6-4"><a href="#cb6-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
 <p><code>return</code> is a contextual clause name. It transforms normal completion from the computation’s result into the handler result. When omitted, it is identity.</p>
 <h2 id="finalization">Finalization</h2>
-<div class="sourceCode" id="cb4"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb4-1"><a href="#cb4-1" aria-hidden="true" tabindex="-1"></a><span class="fu">finally</span>() <span class="op">=</span> <span class="fu">releaseResource</span>()</span></code></pre></div>
+<p>Resource-owning handlers pair installation-local initialization with a <code>finally</code> clause:</p>
+<div class="sourceCode" id="cb7"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb7-1"><a href="#cb7-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">ManagedFile</span>(path:<span class="dt">String</span>) : <span class="dt">FileOps</span> <span class="op">=</span> {</span>
+<span id="cb7-2"><a href="#cb7-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">let</span> file <span class="op">=</span> <span class="kw">open</span>(path);</span>
+<span id="cb7-3"><a href="#cb7-3" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> <span class="fu">read</span>() <span class="op">=</span> <span class="fu">resume</span>(<span class="fu">readFile</span>(file));</span>
+<span id="cb7-4"><a href="#cb7-4" aria-hidden="true" tabindex="-1"></a>    <span class="fu">finally</span>() <span class="op">=</span> <span class="fu">close</span>(file)</span>
+<span id="cb7-5"><a href="#cb7-5" aria-hidden="true" tabindex="-1"></a>};</span>
+<span id="cb7-6"><a href="#cb7-6" aria-hidden="true" tabindex="-1"></a></span>
+<span id="cb7-7"><a href="#cb7-7" aria-hidden="true" tabindex="-1"></a><span class="kw">handle</span> <span class="fu">consumeFile</span>() with <span class="dt">ManagedFile</span>(<span class="st">&quot;input.txt&quot;</span>)</span></code></pre></div>
 <p>A handler may contain at most one <code>finally</code> clause. It returns <code>Unit</code>, cannot use <code>resume</code>, and runs once when the dynamic installation exits by a language-observable path: success, abortive operation, exception effect, cancellation, or recoverable target failure. Forced process destruction and hardware loss cannot be guaranteed observable.</p>
+<p>Lifecycle responsibility is divided deliberately:</p>
+<ul>
+<li>the handler author writes parameters, installation-local initialization, and <code>finally</code> cleanup;</li>
+<li>the caller chooses where the dynamic scope begins and ends with <code>handle</code>;</li>
+<li>the compiler checks the handler, retains its lifecycle in typed core, and prevents invalid resumption or resource duplication;</li>
+<li>the selected target provider/runtime performs observable unwinding and must run the finalizer exactly once.</li>
+</ul>
+<p>Effects used by initialization, operation clauses, the normal-return clause, or finalization remain in the handled expression’s residual effect row. A handler cannot hide the capabilities needed to manage its resource.</p>
 <h2 id="resumption">Resumption</h2>
-<div class="sourceCode" id="cb5"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb5-1"><a href="#cb5-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">FirstChoice</span> : <span class="dt">Choice</span> <span class="op">=</span> {</span>
-<span id="cb5-2"><a href="#cb5-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> choose[a:<span class="bu">Type</span>](options:<span class="dt">List</span>(a)) <span class="op">=</span></span>
-<span id="cb5-3"><a href="#cb5-3" aria-hidden="true" tabindex="-1"></a>        <span class="fu">resume</span>(<span class="fu">head</span>(options))</span>
-<span id="cb5-4"><a href="#cb5-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
+<div class="sourceCode" id="cb8"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb8-1"><a href="#cb8-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">FirstChoice</span> : <span class="dt">Choice</span> <span class="op">=</span> {</span>
+<span id="cb8-2"><a href="#cb8-2" aria-hidden="true" tabindex="-1"></a>    <span class="kw">function</span> choose[a:<span class="bu">Type</span>](options:<span class="dt">List</span>(a)) <span class="op">=</span></span>
+<span id="cb8-3"><a href="#cb8-3" aria-hidden="true" tabindex="-1"></a>        <span class="fu">resume</span>(<span class="fu">head</span>(options))</span>
+<span id="cb8-4"><a href="#cb8-4" aria-hidden="true" tabindex="-1"></a>};</span></code></pre></div>
 <p><code>resume</code> is a scoped function supplied inside a resumable operation clause. The compiler checks continuation use against the effect’s affine or multi-shot bound. It is not a global keyword.</p>
 <p>Handlers are deep: resumed computation remains under the same handler unless a library combinator establishes another scope.</p>
 <h2 id="defaults">Defaults</h2>
-<div class="sourceCode" id="cb6"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb6-1"><a href="#cb6-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">StdConsole</span> : <span class="dt">Console</span> <span class="op">=</span> <span class="kw">default</span> { <span class="op">...</span> };</span></code></pre></div>
+<div class="sourceCode" id="cb9"><pre class="sourceCode tulam"><code class="sourceCode tulam"><span id="cb9-1"><a href="#cb9-1" aria-hidden="true" tabindex="-1"></a><span class="kw">handler</span> <span class="dt">StdConsole</span> : <span class="dt">Console</span> <span class="op">=</span> <span class="kw">default</span> { <span class="op">...</span> };</span></code></pre></div>
 <p>A default handler is deployment convenience. It does not remove <code>Console</code> from the declared function type and must be coherent in the target context.</p>
 <h2 id="current-lowering">Current lowering</h2>
 <p>Statically known acyclic handler scopes specialize to direct code. Recursive and mutually recursive effectful components use one handler-local worker with a flat tuple payload and explicit success/abort continuations. Both paths preserve deep scope, return transformation, and finalization.</p>
 <h2 id="common-mistakes">Common mistakes</h2>
-<p>Do not omit a required operation, use <code>resume</code> outside its clause, or duplicate an affine continuation. <code>return</code> and <code>finally</code> clauses have different jobs; finalization must produce <code>Unit</code> and cannot resume.</p>
+<p>Do not omit a required operation, use <code>resume</code> outside its clause, duplicate an affine continuation, or install a handler under the wrong row label. <code>return</code> and <code>finally</code> clauses have different jobs; finalization must produce <code>Unit</code> and cannot resume. Install resource-owning handlers at the scope that should own the resource, rather than manufacturing an implicit global cache.</p>
 <h2 id="recap">Recap</h2>
-<p>A handler interprets one installation, transforms normal and operation exits, and may delimit a scoped continuation. Deep scope keeps resumed work under the same interpretation.</p>
+<p>A handler declaration is a reusable lifecycle recipe; each <code>handle</code> expression creates a scoped installation. Parameters and local bindings initialize it, <code>finally</code> cleans it up, and deep scope keeps resumed work under the same interpretation.</p>
 <p>Normative details: <a href="https://github.com/aantich/tulam/blob/main/doc/LanguageReference.md#133-handlers">Language Reference §13.3–13.5</a>.</p>
     <nav class="docs-chapter-nav" aria-label="Chapter navigation">
       <a class="previous" href="24-actions.html"><span>Previous</span><strong>Actions and sequencing</strong></a>

@@ -8,7 +8,7 @@ import Data.Binary (Binary)
 import Surface (Name, Expr, Lambda, Literal, PatternCheck, ConsTag, Var)
 import ElabMetadata (BinderInfo(..), Relevance(..), SemanticId, ElabOrigin)
 import ElabObligation (SemanticObligation, SemanticWitness, EvidenceFailure)
-import EffectCore (EffectRequest)
+import EffectCore (EffectRequest, EffectSlotId(..), effectTypeHead)
 
 data ElabBinder = ElabBinder
   { elabBinderId :: SemanticId
@@ -129,6 +129,17 @@ data ElabActionStmt
 
 instance Binary ElabActionStmt
 
+-- | One checked field of an ordered handler-installation telescope. The slot
+-- identity is resolved by strict checking and survives until shared effect
+-- lowering; target providers never repeat row-label selection.
+data ElabHandlerInstallation = ElabHandlerInstallation
+  { elabHandlerSlot :: EffectSlotId
+  , elabHandlerEffect :: Expr
+  , elabHandlerValue :: ElabExpr
+  } deriving (Show, Eq, Generic)
+
+instance Binary ElabHandlerInstallation
+
 -- | A `requires` clause elaborates to an ordinary typed evidence binder plus
 -- its structure/member telescope. The binder is implicit at the surface but
 -- remains runtime-relevant until specialization proves it erasable.
@@ -172,7 +183,7 @@ data ElabExpr
   | ERecordConstruct Name [(Name, ElabExpr)] Expr
   | ERecordUpdate ElabExpr [(Name, ElabExpr)] Expr
   | ERecordPattern Name [(Name, ElabExpr)]
-  | EHandleWith ElabExpr ElabExpr Expr
+  | EHandleWith ElabExpr [ElabHandlerInstallation] Expr
   | EActionBlock [ElabActionStmt] Expr
   | ETargetSwitch [(Name, ElabExpr)] Expr
   | EOverrideCall ElabExpr [(Maybe Name, ElabExpr)] [ElabArg] TelescopeLayout Expr
@@ -221,7 +232,8 @@ validateStageRExpr = go
     go (ERecordConstruct _ fields _) = concatMap (go . snd) fields
     go (ERecordUpdate e fields _) = go e ++ concatMap (go . snd) fields
     go (ERecordPattern _ fields) = concatMap (go . snd) fields
-    go (EHandleWith e h _) = go e ++ go h
+    go (EHandleWith e handlers _) =
+      go e ++ concatMap validateHandler handlers
     go (EActionBlock stmts _) = concatMap goStmt stmts
     go (ETargetSwitch branches _) = concatMap (go . snd) branches
     go (EOverrideCall f overrides args _ _) =
@@ -232,6 +244,25 @@ validateStageRExpr = go
     goStmt (EActionBind _ e) = go e
     goStmt (EActionLet _ e) = go e
     goStmt (EActionExpr e) = go e
+
+    validateHandler installation =
+      let slot = elabHandlerSlot installation
+          effectTy = elabHandlerEffect installation
+          resolvedHead = effectTypeHead effectTy
+          identityProblems =
+            [ "unresolved handler installation label"
+            | null (slotLabel slot)
+              || slotLabel slot == "<unresolved-effect-slot>"
+            ] ++
+            [ "unresolved handler effect contract"
+            | slotEffect slot == "<invalid-effect>" || resolvedHead == Nothing
+            ] ++
+            [ "handler installation slot/effect mismatch: slot names "
+                ++ slotEffect slot ++ " but handler implements " ++ actual
+            | Just actual <- [resolvedHead]
+            , actual /= slotEffect slot
+            ]
+      in identityProblems ++ go (elabHandlerValue installation)
 
     -- Method, constructor, and effect selectors are symbolic call syntax, not
     -- physical projections. Their receiver still has to satisfy the ordinary

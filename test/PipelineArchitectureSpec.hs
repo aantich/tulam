@@ -157,10 +157,12 @@ pipelineArchitectureTests = describe "canonical compiled pipeline" $ do
             RuntimeSignature [] (Id "Int")
           program = (runtimeProgram functions signatures)
             { runtimeEntryPoints = ["main"] }
-          summaries = map runtimeProblemSummary $
-            validateRuntimeCore closedRuntimeCorePolicy program
+          problems = validateRuntimeCore closedRuntimeCorePolicy program
+          summaries = map runtimeProblemSummary problems
       summaries `shouldContain`
         ["missing entry point", "runtime signature arity mismatch"]
+      map runtimeProblemKind problems `shouldContain`
+        [RuntimeMissingEntryPoint, RuntimeCoreInvariant]
 
     it "computes final provider references from the optimized artifact" $ do
       let functions = Map.fromList
@@ -187,6 +189,7 @@ runtimeProgram functions signatures = RuntimeCoreProgram
 testEffectRequest :: EffectRequest
 testEffectRequest = EffectRequest
   { requestOperation = EffectOperationId "Console" "print"
+  , requestSlot = EffectSlotId "console" "Console"
   , requestRowLabel = "console"
   , requestEffectType = Id "Console"
   , requestResultType = Id "Unit"

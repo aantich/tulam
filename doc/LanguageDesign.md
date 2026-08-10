@@ -424,6 +424,16 @@ loss that the runtime cannot observe is outside this guarantee. Resource-bearing
 finalized scopes remain affine unless their resource contract supplies explicit
 duplication evidence.
 
+Every handled effect is identified by a checked row slot, not merely by its
+effect contract. The concise unlabelled installation form is valid only when
+the contract selects one slot. A named installation telescope can select
+several slots, including repeated instances of the same contract. Its fields
+are flat and ordered outermost-to-innermost: initialization and dependency flow
+left-to-right, while return transformation and finalization unwind
+right-to-left. Closed typed elaboration retains slot identities so shared
+effect lowering and target providers never rediscover installations by source
+name or effect-type coincidence.
+
 Resumption usage is qualified:
 
 | Qualifier | Continuation use |

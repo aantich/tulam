@@ -1047,7 +1047,8 @@ stripAllTypedExpr expr = case expr of
     SubtypeCoerce e fromTy toTy -> SubtypeCoerce
         (stripAllTypedExpr e) (stripAllTypedExpr fromTy) (stripAllTypedExpr toTy)
     LevelConstrained cs e   -> LevelConstrained cs (stripAllTypedExpr e)
-    HandleWith a h          -> HandleWith (stripAllTypedExpr a) (stripAllTypedExpr h)
+    HandleWith a handlers   -> HandleWith (stripAllTypedExpr a)
+      [(label, stripAllTypedExpr handler) | (label, handler) <- handlers]
     OverrideApp f ovs args  -> OverrideApp (stripAllTypedExpr f)
                                            [ (n, stripAllTypedExpr e) | (n, e) <- ovs ]
                                            (Prelude.map stripAllTypedExpr args)
@@ -1136,7 +1137,12 @@ traverseExprM f (HandlerReturn binder ex) = HandlerReturn binder <$> f ex
 traverseExprM f (HandlerFinally ex) = HandlerFinally <$> f ex
 traverseExprM f (OverrideApp func overrides args) =
     OverrideApp <$> f func <*> mapM (\(mn, e) -> (,) mn <$> f e) overrides <*> mapM f args
-traverseExprM f (HandleWith e h) = HandleWith <$> f e <*> f h
+traverseExprM f (HandleWith e handlers) = do
+  e' <- f e
+  handlers' <- mapM (\(label, handler) -> do
+    handler' <- f handler
+    pure (label, handler')) handlers
+  pure (HandleWith e' handlers')
 traverseExprM f (ActionBlock stmts) = ActionBlock <$> mapM (traverseActionStmtM f) stmts
 traverseExprM f (EffType row res) = EffType <$> f row <*> f res
 -- Remaining expressions

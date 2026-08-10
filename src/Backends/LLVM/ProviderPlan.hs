@@ -28,6 +28,7 @@ import Data.HashMap.Strict (HashMap)
 import qualified Data.HashMap.Strict as Map
 import qualified Data.HashSet as Set
 import Data.List (isPrefixOf, nub, sort)
+import Data.Maybe (mapMaybe)
 
 type LLVMProviderPlan = TargetProviderPlan LType ExternInfo
 
@@ -68,11 +69,57 @@ buildLLVMProviderPlan targetName canonicalRequirements targetImplementations
       ]
     Right result -> Right result
   pure partialPlan
-    { providerOperations = Map.fromList
-        [ (ProviderOperationId name, info)
-        | (name, info) <- Map.toList externs
-        ]
+    { providerOperations = Map.union
+        (Map.fromList
+          [ (ProviderOperationId name, info)
+          | (name, info) <- Map.toList externs
+          ])
+        (literalEqualityAssociations targetImplementations externs)
     }
+
+-- Literal matching is a semantic compiler operation, not an LLVM spelling.
+-- Reuse the checked target Eq implementation to associate each supported
+-- literal type with an inline instruction or runtime call. This keeps pattern
+-- lowering declarative and gives future providers the same role identity.
+literalEqualityAssociations
+  :: HashMap Name Lambda
+  -> HashMap Name ExternInfo
+  -> HashMap ProviderOperationId ExternInfo
+literalEqualityAssociations targetMap externs = Map.fromList (mapMaybe one
+  (Map.toList targetMap))
+  where
+    one (key, implementation) = do
+      typeName <- equalityInstanceType key
+      operationName <- operationHead (body implementation)
+      operation <- Map.lookup operationName externs
+      pure (literalEqualityOperationId (SemanticTypeId typeName), operation)
+
+    equalityInstanceType key = case stripPrefix "==\0" key of
+      Just typeName
+        | not (null typeName)
+        , '\0' `notElem` typeName -> Just typeName
+      _ -> Nothing
+
+    stripPrefix prefix value
+      | prefix `isPrefixOf` value = Just (drop (length prefix) value)
+      | otherwise = Nothing
+
+    operationHead expression = case expression of
+      Id name -> Just name
+      App headExpr _ -> operationHead headExpr
+      Function lambda -> operationHead (body lambda)
+      Action lambda -> operationHead (body lambda)
+      PatternMatches alternatives -> firstJust (map operationHead alternatives)
+      CaseOf _ result _ -> operationHead result
+      ExpandedCase _ result _ -> operationHead result
+      Typed value _ -> operationHead value
+      LevelConstrained _ value -> operationHead value
+      _ -> Nothing
+
+    firstJust [] = Nothing
+    firstJust (candidate:rest) = case candidate of
+      Just value -> Just value
+      Nothing -> firstJust rest
 
 lifetimeNeedsCheck :: LifetimeRep -> Bool
 lifetimeNeedsCheck lifetime = providerLifetimeClass lifetime `elem`

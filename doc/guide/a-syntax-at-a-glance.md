@@ -36,6 +36,8 @@ remains normative.
 | Action | `action main() : Eff { console:Console } Unit = { ... };` |
 | Handler | `handler H : E = { ... };` |
 | Install handler | `handle computation with H` |
+| Install exact handler | `handle computation with { input = H }` |
+| Install handler group | `handle computation with { input = HI, output = HO }` |
 | Class | `class Animal(name:String) = { ... };` |
 | Construction | `Animal.new("Milo")` |
 | Repr | `repr Nat as Int where { ... };` |

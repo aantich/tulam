@@ -10,6 +10,7 @@ module Compiler.RuntimeCore
   ( RuntimeCoreProgram(..)
   , RuntimeSignature(..)
   , RuntimeCorePolicy(..)
+  , RuntimeCoreProblemKind(..)
   , RuntimeCoreProblem(..)
   , closedRuntimeCorePolicy
   , validateRuntimeCore
@@ -18,8 +19,13 @@ module Compiler.RuntimeCore
   ) where
 
 import CLM
+import Compiler.TargetProvider
+  ( SemanticTypeId(..)
+  , literalEqualityOperationId
+  , unProviderOperationId
+  )
 import ElabMetadata (ElabOrigin)
-import Surface (Expr, Name)
+import Surface (Expr, Name, litTypeName)
 
 import qualified Data.HashMap.Strict as Map
 import Data.HashMap.Strict (HashMap)
@@ -67,8 +73,14 @@ closedRuntimeCorePolicy = RuntimeCorePolicy
   , runtimeRejectOpaqueHandles = True
   }
 
+data RuntimeCoreProblemKind
+  = RuntimeMissingEntryPoint
+  | RuntimeCoreInvariant
+  deriving (Show, Eq, Generic)
+
 data RuntimeCoreProblem = RuntimeCoreProblem
-  { runtimeProblemOwner :: Name
+  { runtimeProblemKind :: RuntimeCoreProblemKind
+  , runtimeProblemOwner :: Name
   , runtimeProblemSummary :: String
   , runtimeProblemDetail :: String
   } deriving (Show, Eq, Generic)
@@ -79,7 +91,7 @@ validateRuntimeCore policy program = entryProblems ++ concatMap validateFunction
   where
     functions = Map.toList (runtimeFunctions program)
     entryProblems =
-      [ problem entry "missing entry point"
+      [ RuntimeCoreProblem RuntimeMissingEntryPoint entry "missing entry point"
           "The selected entry point is not present in the closed runtime-core program."
       | entry <- runtimeEntryPoints program
       , not (Map.member entry (runtimeFunctions program))
@@ -180,7 +192,8 @@ validateRuntimeCore policy program = entryProblems ++ concatMap validateFunction
             ++ show maximumFields)]
       _ -> []
 
-    problem owner summary detail = RuntimeCoreProblem owner summary detail
+    problem owner summary detail =
+      RuntimeCoreProblem RuntimeCoreInvariant owner summary detail
 
     lambdaParams (CLMLam variables _) = variables
     lambdaParams (CLMLamCases variables _) = variables
@@ -276,4 +289,11 @@ runtimeCoreReferences = Set.unions . map lambdaReferences
       (Set.difference (references value) bound)
       (programReferences bound rest)
     checkReferences (CLMCheckTag _ value) = references value
-    checkReferences (CLMCheckLit _ value) = references value
+    checkReferences (CLMCheckLit literal value) = Set.insert
+      (literalEqualityReference literal) (references value)
+
+    literalEqualityReference literal = case litTypeName literal of
+      Just typeName -> unProviderOperationId
+        (literalEqualityOperationId (SemanticTypeId typeName))
+      Nothing -> unProviderOperationId
+        (literalEqualityOperationId (SemanticTypeId "<unknown>"))
