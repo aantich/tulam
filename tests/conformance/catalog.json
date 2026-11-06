@@ -1,6 +1,42 @@
 {
   "schemaVersion": 2,
   "authority": "doc/LanguageReference.md",
+  "syntaxMigrationPrograms": [
+    {
+      "id": "syntax-list-literal-patterns",
+      "file": "tests/syntax/programs/S01_ListLiteralPatterns.tl",
+      "features": [
+        "lexical.literals",
+        "control.match"
+      ],
+      "owner": "SF",
+      "entry": "run_all",
+      "plannedAcceptance": {
+        "syntax": "strict-complete",
+        "llvm": {
+          "assertions": 2
+        }
+      },
+      "status": "syntax-foundation; LLVM acceptance remains required at canonical production switch"
+    },
+    {
+      "id": "syntax-vector-literal-patterns",
+      "file": "tests/syntax/programs/S02_VectorLiteralPatterns.tl",
+      "features": [
+        "lexical.literals",
+        "control.match"
+      ],
+      "owner": "SF",
+      "entry": "run_all",
+      "plannedAcceptance": {
+        "syntax": "strict-complete",
+        "llvm": {
+          "assertions": 2
+        }
+      },
+      "status": "syntax-foundation; LLVM acceptance remains required at canonical production switch"
+    }
+  ],
   "coveragePolicy": {
     "minimumIndependentCasesPerFeature": 2,
     "requireDistinctSourceFiles": true,
@@ -197,7 +233,11 @@
         "phase7-unicode-strings",
         "phase7-utf8-interop",
         "unicode-string-composition",
-        "utf8-textual-composition"
+        "utf8-textual-composition",
+        "lexical-call-identity",
+        "native-symbol-identity",
+        "lexical-capture-identity",
+        "native-local-identity"
       ],
       "negativeCases": [
         "reject-abstract-construction",
@@ -233,7 +273,21 @@
         {"id": "ownership-bounded-reclamation", "cases": ["phase7c-allocation-soak", "phase7c-reconstruction-reuse", "phase7d-ownership-transfers"]},
         {"id": "ownership-classes-and-strings", "cases": ["phase7c-class-string-ownership", "phase7-class-dispatch", "phase7c-closure-effects"]},
         {"id": "unicode-string-semantics", "cases": ["phase7-unicode-strings", "unicode-string-composition", "reject-surrogate-char-escape", "reject-out-of-range-string-escape", "reject-surrogate-string-escape", "reject-out-of-range-char-escape"]},
-        {"id": "validated-portable-utf8", "cases": ["phase7-utf8-interop", "utf8-textual-composition"]}
+        {"id": "validated-portable-utf8", "cases": ["phase7-utf8-interop", "utf8-textual-composition"]},
+        {
+          "id": "lexical-call-identity",
+          "cases": [
+            "lexical-call-identity",
+            "lexical-capture-identity"
+          ]
+        },
+        {
+          "id": "native-symbol-identity",
+          "cases": [
+            "native-symbol-identity",
+            "native-local-identity"
+          ]
+        }
       ],
       "deferredInteractions": [
         {"id": "closures-laziness-concurrency", "ownerPhases": [8, 13], "status": "deferred-to-owning-phases", "cases": ["explicit-laziness", "concurrency-lazy-sharing"], "reason": "Suspended and cross-thread closure ownership depends on the approved laziness and concurrency contracts."}
@@ -2509,6 +2563,83 @@
       "targets": ["frontend"],
       "diagnosticPattern": "TLC-EFFECT-0003.*handler installation label 'missing' is not present",
       "features": ["types.effects", "effects.declaration", "effects.rows", "effects.handlers", "effects.labelled-installation", "static.strict"]
+    },
+    {
+      "id": "lexical-call-identity",
+      "file": "tests/programs/P90_LexicalCallIdentity.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": [
+        "llvm"
+      ],
+      "assertions": {
+        "llvm": 3
+      },
+      "features": [
+        "lexical.identifiers",
+        "functions.application",
+        "functions.named",
+        "control.let",
+        "control.match"
+      ],
+      "focusedPhase": 7
+    },
+    {
+      "id": "native-symbol-identity",
+      "file": "tests/programs/P91_NativeSymbolIdentity.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": [
+        "llvm"
+      ],
+      "assertions": {
+        "llvm": 3
+      },
+      "features": [
+        "lexical.identifiers",
+        "functions.named",
+        "functions.application"
+      ],
+      "focusedPhase": 7
+    },
+    {
+      "id": "lexical-capture-identity",
+      "file": "tests/conformance/programs/C46_LexicalCaptureIdentity.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": [
+        "llvm"
+      ],
+      "assertions": {
+        "llvm": 3
+      },
+      "features": [
+        "lexical.identifiers",
+        "functions.lambda",
+        "functions.application",
+        "control.match"
+      ]
+    },
+    {
+      "id": "native-local-identity",
+      "file": "tests/conformance/programs/C47_NativeLocalIdentity.tl",
+      "entry": "run_all",
+      "expectation": "execute",
+      "baseline": "pass",
+      "targets": [
+        "llvm"
+      ],
+      "assertions": {
+        "llvm": 3
+      },
+      "features": [
+        "lexical.identifiers",
+        "functions.lambda",
+        "functions.application"
+      ]
     }
   ]
 }

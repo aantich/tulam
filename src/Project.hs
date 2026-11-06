@@ -22,12 +22,21 @@ module Project
   , ProjectBuildPlan(..)
   , ProjectLock(..)
   , ProjectLockDependency(..)
+  , AcquiredProjectInputs
+  , PublishedProjectInputs
   , discoverProjectManifest
   , discoverTulamRoot
   , loadProjectManifest
   , selectProduct
   , selectProfile
+  , projectRootRequests
   , resolveProjectBuild
+  , acquireProjectInputs
+  , publishProjectInputs
+  , verifyProjectInputs
+  , buildProjectPlanFromPublished
+  , discoverContainedTulamFiles
+  , projectProblemStage
   , updateProjectLock
   ) where
 
@@ -38,10 +47,17 @@ import ModuleSystem
   , extractModuleKey
   , detectCycles
   , loadFileQuiet
+  , loadFileQuietSnapshot
   , loadModuleTree
   , modPathToKey
-  , runParseOnly
+  , SnapshotParseProblem(..)
+  , runParseSnapshot
   )
+import Compiler.Input
+import Compiler.Source.Provider
+  ( SourceSession, acquireSessionDiskSnapshot )
+import Compiler.Source.Snapshot
+import Compiler.Stage (StageId, stageInput, stageProject)
 
 import Control.Exception (IOException, try)
 import Control.Monad (filterM, foldM, forM, forM_, unless, when)
@@ -53,7 +69,7 @@ import Crypto.Hash (Digest, SHA256, hash)
 import Data.Aeson
   ( FromJSON(..)
   , ToJSON(..)
-  , eitherDecodeFileStrict'
+  , eitherDecodeStrict'
   , encodeFile
   , object
   , withObject
@@ -67,7 +83,6 @@ import qualified Data.HashMap.Strict as Map
 import Data.List (intercalate, nub, sort, sortOn)
 import Data.Maybe (catMaybes, fromMaybe)
 import qualified Data.Set as Set
-import qualified Data.Text.IO as Text
 import GHC.Generics (Generic)
 import System.Directory
   ( canonicalizePath
@@ -102,6 +117,7 @@ data ProjectManifest = ProjectManifest
   { manifestPath :: FilePath
   , projectRoot :: FilePath
   , projectConfig :: ProjectConfig
+  , manifestSnapshot :: DocumentSnapshot
   } deriving (Show, Eq, Generic)
 
 data ProjectConfig = ProjectConfig
@@ -178,6 +194,8 @@ data ProjectModule = ProjectModule
   , projectModuleOwner :: String
   , projectModuleImports :: [String]
   , projectModuleDeclarations :: [Expr]
+  , projectModuleSnapshot :: DocumentSnapshot
+  , projectModuleOwnership :: SourceOwnership
   } deriving (Show, Eq, Generic)
 
 data ProjectBuildPlan = ProjectBuildPlan
@@ -189,7 +207,9 @@ data ProjectBuildPlan = ProjectBuildPlan
   , planDependencies :: [ResolvedDependency]
   , planEntryPoint :: Maybe EntryPoint
   , planManifestHash :: String
+  , planLockSnapshot :: Maybe DocumentSnapshot
   , planOutputPath :: FilePath
+  , planCompilationInputs :: PublishedCompilationInputs
   } deriving (Show, Eq, Generic)
 
 data ProjectLockDependency = ProjectLockDependency
@@ -238,6 +258,13 @@ instance FromJSON ProjectLock where
 
 problem :: String -> String -> FilePath -> String -> ProjectProblem
 problem code title path message = ProjectProblem code title message path
+
+projectProblemStage :: ProjectProblem -> StageId
+projectProblemStage issue
+  | "TLC-SOURCE-" `prefixOf` projectProblemCode issue = stageInput
+  | otherwise = stageProject
+  where
+    prefixOf expected value = take (length expected) value == expected
 
 discoverProjectManifest :: Maybe FilePath -> IO (Either ProjectProblem FilePath)
 discoverProjectManifest explicit = case explicit of
@@ -294,38 +321,45 @@ discoverTulamRoot = do
       else let parent = takeDirectory absolute
            in if parent == absolute then pure Nothing else searchSeed parent
 
-loadProjectManifest :: CurrentFlags -> FilePath -> FilePath
+loadProjectManifest :: SourceSession -> CurrentFlags -> FilePath -> FilePath
                     -> IO (Either ProjectProblem ProjectManifest)
-loadProjectManifest flags tulamRoot path = do
-  source <- Text.readFile path
-  parsed <- runParseOnly source path
-  case parsed of
-    Left parseFailure -> pure $ Left $ problem "TLC-PROJECT-0003"
-      "could not parse project manifest" path parseFailure
-    Right declarations -> case validateManifestShape path declarations of
-      Left issue -> pure (Left issue)
-      Right () -> case evaluateManifest path declarations of
-        Left issue -> pure (Left issue)
-        Right config -> do
-          checked <- checkManifestWithCompiler flags tulamRoot path
-          if not checked
-            then pure $ Left $ problem "TLC-PROJECT-0004"
-              "project manifest failed Tulam checking" path
-              "The manifest did not satisfy the compiler-shipped Tulam.Build.V1 schema."
-            else do
-              root <- canonicalizePath (takeDirectory path)
-              case validateConfig path root config of
-                Left issue -> pure (Left issue)
-                Right validated -> pure $ Right ProjectManifest
-                  { manifestPath = path
-                  , projectRoot = root
-                  , projectConfig = validated
-                  }
+loadProjectManifest session flags tulamRoot path = do
+  acquired <- acquireProjectSnapshot session "project-manifest" RoleProjectManifest path
+  case acquired of
+    Left issue -> pure (Left issue)
+    Right document -> do
+      parsed <- runParseSnapshot document
+      case parsed of
+        Left (SnapshotDecodeFailure decodeProblem) -> pure $ Left $ problem "TLC-SOURCE-0013"
+          "project manifest is not valid UTF-8" path (show decodeProblem)
+        Left (SnapshotGrammarFailure parseFailure) -> pure $ Left $ problem "TLC-PROJECT-0003"
+          "could not parse project manifest" path parseFailure
+        Right declarations -> case validateManifestShape path declarations of
+          Left issue -> pure (Left issue)
+          Right () -> case evaluateManifest path declarations of
+            Left issue -> pure (Left issue)
+            Right config -> do
+              checked <- checkManifestWithCompiler session flags tulamRoot document
+              if not checked
+                then pure $ Left $ problem "TLC-PROJECT-0004"
+                  "project manifest failed Tulam checking" path
+                  "The manifest did not satisfy the compiler-shipped Tulam.Build.V1 schema."
+                else do
+                  root <- canonicalizePath (takeDirectory path)
+                  case validateConfig path root config of
+                    Left issue -> pure (Left issue)
+                    Right validated -> pure $ Right ProjectManifest
+                      { manifestPath = path
+                      , projectRoot = root
+                      , projectConfig = validated
+                      , manifestSnapshot = document
+                      }
 
-checkManifestWithCompiler :: CurrentFlags -> FilePath -> FilePath -> IO Bool
-checkManifestWithCompiler flags tulamRoot path = do
-  initial <- initializeInterpreter
-  let libRoot = tulamRoot </> "lib"
+checkManifestWithCompiler :: SourceSession -> CurrentFlags -> FilePath -> DocumentSnapshot -> IO Bool
+checkManifestWithCompiler session flags tulamRoot document = do
+  fresh <- initializeInterpreter
+  let initial = fresh { inputSourceSession = Just session }
+      libRoot = tulamRoot </> "lib"
       schemaPath = libRoot </> "Tulam" </> "Build" </> "V1.tl"
       state = initial
         { currentFlags = flags
@@ -335,7 +369,7 @@ checkManifestWithCompiler flags tulamRoot path = do
         loadModuleTree schemaPath
         before <- get
         when (tcErrorCount before == 0 && compilationBlocked before == Nothing) $
-          loadFileQuiet path
+          loadFileQuietSnapshot document
   (_, final) <- runIntStateResult action state
   pure (tcErrorCount final == 0 && compilationBlocked final == Nothing)
 
@@ -793,44 +827,92 @@ data PackageSelection = PackageSelection
   , packageRevision :: Maybe String
   }
 
+data AcquiredProjectSource = AcquiredProjectSource
+  { acquiredSourcePath :: FilePath
+  , acquiredSourceOwner :: String
+  , acquiredSourceExpectedModule :: String
+  , acquiredSourceSnapshot :: DocumentSnapshot
+  , acquiredSourceOwnership :: SourceOwnership
+  }
+
+data AcquiredProjectInputs = AcquiredProjectInputs
+  { acquiredRootManifest :: ProjectManifest
+  , acquiredProduct :: Product
+  , acquiredProfile :: BuildProfile
+  , acquiredPackages :: Map.HashMap String PackageSelection
+  , acquiredDirectAccess :: Map.HashMap String [String]
+  , acquiredRootName :: String
+  , acquiredRoots :: [String]
+  , acquiredSources :: [AcquiredProjectSource]
+  , acquiredDependencies :: [ResolvedDependency]
+  , acquiredManifestDigest :: String
+  , acquiredLockSnapshot :: Maybe DocumentSnapshot
+  , acquiredSourceRoots :: [FilePath]
+  , acquiredOutputPath :: FilePath
+  , acquiredRequest :: CompilationRequest
+  , acquiredInputPlan :: ProjectInputPlan
+  }
+
+data PublishedProjectInputs = PublishedProjectInputs
+  { publishedProjectAcquisition :: AcquiredProjectInputs
+  , publishedProjectCompilationInputs :: PublishedCompilationInputs
+  }
+
 type ProjectIO a = ExceptT ProjectProblem IO a
 
--- | Resolve a selected product into one deterministic, dependency-first module
--- plan. This performs project/dependency acquisition and graph validation, but
--- deliberately does not compile source modules; the driver executes the plan
--- through ModuleSystem's normal two-phase compiler pipeline.
-resolveProjectBuild :: CurrentFlags -> FilePath -> ProjectManifest -> Product
-                    -> BuildProfile -> Bool
-                    -> IO (Either ProjectProblem ProjectBuildPlan)
-resolveProjectBuild flags tulamRoot rootManifest selectedProduct selectedProfile offline =
+-- | Acquire every mutable project input without parsing project modules.
+acquireProjectInputs :: SourceSession -> CurrentFlags -> FilePath -> ProjectManifest -> Product
+                     -> BuildProfile -> CompilationRequest -> Bool
+                     -> IO (Either ProjectProblem AcquiredProjectInputs)
+acquireProjectInputs session flags tulamRoot rootManifest selectedProduct selectedProfile normalizedRequest offline =
   runExceptT $ do
     let rootName = projectName (projectConfig rootManifest)
         rootPackage = PackageSelection rootManifest selectedProduct Nothing Nothing
         initialPackages = Map.singleton rootName rootPackage
         initialAccess = Map.singleton rootName (productDependencies selectedProduct)
-    (packages, directAccess) <- collectDependencies flags tulamRoot rootManifest offline
+    (packages, directAccess) <- collectDependencies session flags tulamRoot rootManifest offline
       [rootName] initialPackages initialAccess rootManifest selectedProduct
-    scanned <- fmap concat $ forM (sortOn fst (Map.toList packages)) $ \(owner, package) ->
-      scanPackage owner package
-    modulesByName <- validateUniqueModules (manifestPath rootManifest) scanned
-    validateImports tulamRoot rootManifest directAccess modulesByName
-    case detectCycles (projectGraph modulesByName) of
-      Just cycle -> throwE $ problem "TLC-PROJECT-0018" "cyclic source module graph"
-        (manifestPath rootManifest) (intercalate " -> " cycle)
-      Nothing -> pure ()
     roots <- productRoots selectedProduct
-    forM_ roots $ \rootModule -> unless (Map.member rootModule modulesByName) $
-      throwE $ problem "TLC-PROJECT-0019" "product root module not found"
+    unless (requestRoots normalizedRequest == map ModuleRoot roots) $
+      throwE $ problem "TLC-SOURCE-0011" "project request roots were not normalized"
         (manifestPath rootManifest)
-        ("Product " ++ productName selectedProduct ++ " names missing module " ++ rootModule ++ ".")
-    ordered <- either throwE pure (reachableModules (manifestPath rootManifest) modulesByName roots)
-    validateEntry selectedProduct modulesByName
+        "The immutable compilation request does not match the selected product roots."
+    unless (operationalOffline (requestOperational normalizedRequest) == offline) $
+      throwE $ problem "TLC-SOURCE-0011" "project operational policy was not normalized"
+        (manifestPath rootManifest)
+        "The immutable compilation request does not match the selected offline policy."
+    let workspace = WorkspaceId ("project:" ++ rootName)
+    acquired <- fmap concat $ forM (sortOn fst (Map.toList packages)) $ \(owner, package) ->
+      acquirePackage session workspace owner package
+    lockSnapshot <- acquireExistingLockSnapshot session workspace rootManifest
+    let manifestDigest = unContentHash
+          (snapshotContentHash (manifestSnapshot rootManifest))
+        manifestDigests =
+          [ (PackageId owner, snapshotContentHash (manifestSnapshot packageManifest))
+          | (owner, PackageSelection{..}) <- sortOn fst (Map.toList packages)
+          ]
+        inputPlan = ProjectInputPlan
+          { plannedDocuments = map acquiredPlannedDocument acquired
+          , plannedManifestHashes = manifestDigests
+          , plannedLockHash = snapshotContentHash <$> lockSnapshot
+          }
     resolvedDependencies <- forM
       [ (owner, package)
       | (owner, package) <- sortOn fst (Map.toList packages)
       , owner /= rootName
       ] $ \(owner, PackageSelection{..}) -> do
-        digest <- liftIO $ hashProjectTree (projectRoot packageManifest)
+        let acquiredSources = Map.insert
+              (normalise (manifestPath packageManifest))
+              (snapshotBytes (manifestSnapshot packageManifest))
+              (Map.fromList
+                [ (normalise (acquiredSourcePath source)
+                  , snapshotBytes (acquiredSourceSnapshot source))
+                | source <- acquired
+                , acquiredSourceOwner source == owner
+                ])
+        digestResult <- liftIO $ hashProjectTreeWithSnapshots session
+          (projectRoot packageManifest) acquiredSources
+        digest <- either throwE pure digestResult
         pure ResolvedDependency
           { resolvedDependencyName = owner
           , resolvedDependencyRoot = projectRoot packageManifest
@@ -838,7 +920,6 @@ resolveProjectBuild flags tulamRoot rootManifest selectedProduct selectedProfile
           , resolvedDependencyRevision = packageRevision
           , resolvedDependencyHash = digest
           }
-    manifestDigest <- liftIO $ hashFile (manifestPath rootManifest)
     let sourceRoots = nub
           [ normalise (projectRoot selectedManifest </> sourceRoot)
           | PackageSelection selectedManifest selectedProduct' _ _ <- Map.elems packages
@@ -847,24 +928,145 @@ resolveProjectBuild flags tulamRoot rootManifest selectedProduct selectedProfile
         output = projectRoot rootManifest </> ".tulam" </> "build"
           </> profileName selectedProfile </> productName selectedProduct
           </> productName selectedProduct
+    pure AcquiredProjectInputs
+      { acquiredRootManifest = rootManifest
+      , acquiredProduct = selectedProduct
+      , acquiredProfile = selectedProfile
+      , acquiredPackages = packages
+      , acquiredDirectAccess = directAccess
+      , acquiredRootName = rootName
+      , acquiredRoots = roots
+      , acquiredSources = acquired
+      , acquiredDependencies = resolvedDependencies
+      , acquiredManifestDigest = manifestDigest
+      , acquiredLockSnapshot = lockSnapshot
+      , acquiredSourceRoots = sourceRoots
+      , acquiredOutputPath = output
+      , acquiredRequest = normalizedRequest
+      , acquiredInputPlan = inputPlan
+      }
+
+publishProjectInputs
+  :: AcquiredProjectInputs
+  -> Either ProjectProblem PublishedProjectInputs
+publishProjectInputs acquired =
+  case publishCompilationInputs
+      (acquiredRequest acquired)
+      (acquiredInputPlan acquired)
+      (map acquiredSourceSnapshot (acquiredSources acquired))
+      [] of
+    Left violations ->
+      let code = case violations of
+            first:_ -> inputViolationCode (inputViolationKind first)
+            [] -> "TLC-SOURCE-0011"
+      in Left $ problem code "project input publication failed"
+          (manifestPath (acquiredRootManifest acquired))
+          (intercalate "; " (map inputViolationMessage violations))
+    Right published -> Right PublishedProjectInputs
+      { publishedProjectAcquisition = acquired
+      , publishedProjectCompilationInputs = published
+      }
+
+verifyProjectInputs
+  :: PublishedProjectInputs
+  -> Either ProjectProblem PublishedProjectInputs
+verifyProjectInputs published
+  | publishedRequest immutable /= acquiredRequest acquired = Left failure
+  | otherwise = case publishCompilationInputs
+      (acquiredRequest acquired)
+      (acquiredInputPlan acquired)
+      (map acquiredSourceSnapshot (acquiredSources acquired))
+      [] of
+      Right expected | expected == immutable -> Right published
+      _ -> Left failure
+  where
+    acquired = publishedProjectAcquisition published
+    immutable = publishedProjectCompilationInputs published
+    failure = problem "TLC-SOURCE-0011" "published project input verification failed"
+      (manifestPath (acquiredRootManifest acquired))
+      "The immutable source world no longer matches the exact acquired documents."
+
+-- | Compatibility graph/index bridge. It consumes only published snapshots;
+-- the future lossless syntax and module-index stages replace its Surface AST.
+buildProjectPlanFromPublished
+  :: FilePath
+  -> PublishedProjectInputs
+  -> IO (Either ProjectProblem ProjectBuildPlan)
+buildProjectPlanFromPublished tulamRoot published = runExceptT $ do
+    let acquired = publishedProjectAcquisition published
+        rootManifest = acquiredRootManifest acquired
+        selectedProduct = acquiredProduct acquired
+        roots = acquiredRoots acquired
+    scanned <- mapM indexProjectSource (acquiredSources acquired)
+    modulesByName <- validateUniqueModules (manifestPath rootManifest) scanned
+    validateImports tulamRoot rootManifest (acquiredDirectAccess acquired) modulesByName
+    case detectCycles (projectGraph modulesByName) of
+      Just cycle -> throwE $ problem "TLC-PROJECT-0018" "cyclic source module graph"
+        (manifestPath rootManifest) (intercalate " -> " cycle)
+      Nothing -> pure ()
+    forM_ roots $ \rootModule -> unless (Map.member rootModule modulesByName) $
+      throwE $ problem "TLC-PROJECT-0019" "product root module not found"
+        (manifestPath rootManifest)
+        ("Product " ++ productName selectedProduct ++ " names missing module " ++ rootModule ++ ".")
+    ordered <- either throwE pure
+      (reachableModules (manifestPath rootManifest) modulesByName roots)
+    validateEntry selectedProduct modulesByName
     pure ProjectBuildPlan
       { planManifest = rootManifest
       , planProduct = selectedProduct
-      , planProfile = selectedProfile
+      , planProfile = acquiredProfile acquired
       , planModules = ordered
-      , planSourceRoots = sourceRoots
-      , planDependencies = resolvedDependencies
+      , planSourceRoots = acquiredSourceRoots acquired
+      , planDependencies = acquiredDependencies acquired
       , planEntryPoint = productEntry selectedProduct
-      , planManifestHash = manifestDigest
-      , planOutputPath = output
+      , planManifestHash = acquiredManifestDigest acquired
+      , planLockSnapshot = acquiredLockSnapshot acquired
+      , planOutputPath = acquiredOutputPath acquired
+      , planCompilationInputs = publishedProjectCompilationInputs published
       }
 
-collectDependencies :: CurrentFlags -> FilePath -> ProjectManifest -> Bool -> [String]
+-- | Compatibility convenience for non-driver callers. The production driver
+-- invokes each component through its registered compiler pass.
+resolveProjectBuild :: SourceSession -> CurrentFlags -> FilePath -> ProjectManifest -> Product
+                    -> BuildProfile -> Bool
+                    -> IO (Either ProjectProblem ProjectBuildPlan)
+resolveProjectBuild session flags tulamRoot rootManifest product profile offline = do
+  let request = compatibilityProjectRequest product profile offline
+  acquired <- acquireProjectInputs session flags tulamRoot rootManifest product profile request offline
+  case acquired >>= publishProjectInputs >>= verifyProjectInputs of
+    Left issue -> pure (Left issue)
+    Right published -> buildProjectPlanFromPublished tulamRoot published
+
+compatibilityProjectRequest :: Product -> BuildProfile -> Bool -> CompilationRequest
+compatibilityProjectRequest product profile offline = defaultCompilationRequest
+  { requestOperation = BuildOperation
+  , requestRoots = either (const []) id (projectRootRequests product)
+  , requestArtifact = ArtifactOptions
+      { artifactOptimization = case profileOptimization profile of
+          ProjectO0 -> OptimizeLevel0
+          ProjectO1 -> OptimizeLevel1
+          ProjectO2 -> OptimizeLevel2
+          ProjectO3 -> OptimizeLevel3
+      , artifactDebugInfo = case profileDebugInfo profile of
+          DebugNone -> ArtifactDebugNone
+          DebugLineTables -> ArtifactDebugLineTables
+          DebugFull -> ArtifactDebugFull
+      , artifactMemoryProfile = "balanced"
+      , artifactFPContract = case profileFPContract profile of
+          ProjectFPContractOff -> "off"
+          ProjectFPContractFast -> "fast"
+      }
+  , requestTargets = [TargetRequest target [] | target <- profileTargets profile]
+  , requestOperational = (requestOperational defaultCompilationRequest)
+      { operationalOffline = offline }
+  }
+
+collectDependencies :: SourceSession -> CurrentFlags -> FilePath -> ProjectManifest -> Bool -> [String]
                     -> Map.HashMap String PackageSelection
                     -> Map.HashMap String [String]
                     -> ProjectManifest -> Product
                     -> ProjectIO (Map.HashMap String PackageSelection, Map.HashMap String [String])
-collectDependencies flags tulamRoot storeOwner offline stack packages access ownerManifest ownerProduct =
+collectDependencies session flags tulamRoot storeOwner offline stack packages access ownerManifest ownerProduct =
   foldM collectOne (packages, access) (productDependencies ownerProduct)
   where
     ownerName = projectName (projectConfig ownerManifest)
@@ -880,7 +1082,7 @@ collectDependencies flags tulamRoot storeOwner offline stack packages access own
           (intercalate " -> " (reverse (dependencyName' : stack)))
       (dependencyRoot, revision) <- materializeDependency storeOwner ownerManifest offline dependency
       manifestFile <- liftIO $ canonicalizePath (dependencyRoot </> projectFileName)
-      loaded <- liftIO $ loadProjectManifest flags tulamRoot manifestFile
+      loaded <- liftIO $ loadProjectManifest session flags tulamRoot manifestFile
       dependencyManifest <- either throwE pure loaded
       let actualName = projectName (projectConfig dependencyManifest)
       unless (actualName == dependencyName') $
@@ -899,7 +1101,7 @@ collectDependencies flags tulamRoot storeOwner offline stack packages access own
                 (Just (dependencySource dependency)) revision
               known' = Map.insert dependencyName' selection known
               permissions'' = Map.insert dependencyName' (productDependencies library) permissions'
-          collectDependencies flags tulamRoot storeOwner offline
+          collectDependencies session flags tulamRoot storeOwner offline
             (dependencyName' : stack) known' permissions'' dependencyManifest library
 
 selectDependencyLibrary :: ProjectManifest -> Either ProjectProblem Product
@@ -1002,8 +1204,13 @@ sanitizeDependencyName :: String -> String
 sanitizeDependencyName = map (\character -> if isAlphaNum character || character `elem` ("-_." :: String)
   then character else '_')
 
-scanPackage :: String -> PackageSelection -> ProjectIO [ProjectModule]
-scanPackage owner PackageSelection{..} = fmap concat $ forM
+acquirePackage
+  :: SourceSession
+  -> WorkspaceId
+  -> String
+  -> PackageSelection
+  -> ProjectIO [AcquiredProjectSource]
+acquirePackage session workspace owner PackageSelection{..} = fmap concat $ forM
   (productSourceRoots packageProduct) $ \relativeRoot -> do
     let candidate = projectRoot packageManifest </> relativeRoot
     exists <- liftIO $ doesDirectoryExist candidate
@@ -1013,27 +1220,97 @@ scanPackage owner PackageSelection{..} = fmap concat $ forM
     sourceRoot <- liftIO $ canonicalizePath candidate
     unless (isWithin (projectRoot packageManifest) sourceRoot) $
       throwE $ problem "TLC-PROJECT-0014" "source root escapes project" sourceRoot relativeRoot
-    files <- liftIO $ listTulamFiles sourceRoot
-    forM files (scanModule owner sourceRoot)
+    discovered <- liftIO $ discoverContainedTulamFiles (projectRoot packageManifest) sourceRoot
+    files <- either throwE pure discovered
+    let role = case packageSource of
+          Nothing -> RoleProjectModule
+          Just _ -> RoleDependencyModule
+    forM files (acquireProjectSource session workspace role owner relativeRoot sourceRoot)
 
-scanModule :: String -> FilePath -> FilePath -> ProjectIO ProjectModule
-scanModule owner sourceRoot sourcePath = do
-  source <- liftIO $ Text.readFile sourcePath
-  parsed <- liftIO $ runParseOnly source sourcePath
+acquireExistingLockSnapshot
+  :: SourceSession
+  -> WorkspaceId
+  -> ProjectManifest
+  -> ProjectIO (Maybe DocumentSnapshot)
+acquireExistingLockSnapshot session workspace manifest = do
+  let lockPath = projectRoot manifest </> "tulam.lock"
+  exists <- liftIO $ doesFileExist lockPath
+  if not exists
+    then pure Nothing
+    else do
+      let ident = DocumentId workspace "project-lock"
+          ownership = SourceOwnership
+            (PackageId (projectName (projectConfig manifest)))
+            (SourceRootId "project-root") "tulam.lock" Nothing
+      acquired <- liftIO $ acquireSessionDiskSnapshot session ident
+        RoleProjectLock ownership lockPath
+      case acquired of
+        Left issue -> throwE $ problem "TLC-SOURCE-0011"
+          "could not acquire project lockfile" lockPath
+          (sourceAcquisitionMessage issue)
+        Right document -> pure (Just document)
+
+acquireProjectSource
+  :: SourceSession
+  -> WorkspaceId
+  -> DocumentRole
+  -> String
+  -> FilePath
+  -> FilePath
+  -> FilePath
+  -> ProjectIO AcquiredProjectSource
+acquireProjectSource session workspace role owner logicalRoot sourceRoot sourcePath = do
+  let expectedName = intercalate "."
+        (splitDirectories (dropExtension (makeRelative sourceRoot sourcePath)))
+      relativePath = makeRelative sourceRoot sourcePath
+      sourceOwnership = SourceOwnership (PackageId owner) (SourceRootId logicalRoot)
+        relativePath (Just expectedName)
+      documentId = DocumentId workspace
+        (intercalate ":" [owner, normalise logicalRoot, normalise relativePath])
+  acquired <- liftIO $ acquireSessionDiskSnapshot session documentId role sourceOwnership sourcePath
+  document <- case acquired of
+    Left issue -> throwE $ problem "TLC-SOURCE-0011" "could not acquire project source"
+      sourcePath (sourceAcquisitionMessage issue)
+    Right snapshot -> pure snapshot
+  pure AcquiredProjectSource
+    { acquiredSourcePath = sourcePath
+    , acquiredSourceOwner = owner
+    , acquiredSourceExpectedModule = expectedName
+    , acquiredSourceSnapshot = document
+    , acquiredSourceOwnership = sourceOwnership
+    }
+
+indexProjectSource :: AcquiredProjectSource -> ProjectIO ProjectModule
+indexProjectSource AcquiredProjectSource{..} = do
+  let sourcePath = acquiredSourcePath
+      document = acquiredSourceSnapshot
+  parsed <- liftIO $ runParseSnapshot document
   declarations <- case parsed of
-    Left parseFailure -> throwE $ problem "TLC-PROJECT-0003"
+    Left (SnapshotDecodeFailure decodeProblem) -> throwE $ problem "TLC-SOURCE-0013"
+      "project source module is not valid UTF-8" sourcePath (show decodeProblem)
+    Left (SnapshotGrammarFailure parseFailure) -> throwE $ problem "TLC-PROJECT-0003"
       "could not parse project source module" sourcePath parseFailure
     Right expressions -> pure expressions
   moduleName <- maybe (throwE $ problem "TLC-PROJECT-0015" "source module has no module declaration"
       sourcePath "Every project source file must declare its canonical module name.") pure
     (extractModuleKey declarations)
-  let expectedName = intercalate "."
-        (splitDirectories (dropExtension (makeRelative sourceRoot sourcePath)))
-  unless (moduleName == expectedName) $
+  unless (moduleName == acquiredSourceExpectedModule) $
     throwE $ problem "TLC-PROJECT-0015" "module name does not match source path" sourcePath
-      ("Declared " ++ moduleName ++ ", but source-root-relative path requires " ++ expectedName ++ ".")
+      ("Declared " ++ moduleName ++ ", but source-root-relative path requires "
+        ++ acquiredSourceExpectedModule ++ ".")
   let imports = nub [modPathToKey path | (path, _, _) <- extractImports declarations]
-  pure $ ProjectModule moduleName sourcePath owner imports declarations
+  pure $ ProjectModule moduleName sourcePath acquiredSourceOwner imports declarations
+    document acquiredSourceOwnership
+
+acquiredPlannedDocument :: AcquiredProjectSource -> PlannedDocument
+acquiredPlannedDocument source =
+  let document = acquiredSourceSnapshot source
+  in PlannedDocument
+      (snapshotDocumentId document)
+      (snapshotRevision document)
+      (snapshotLocator document)
+      (snapshotRole document)
+      (acquiredSourceOwnership source)
 
 validateUniqueModules :: FilePath -> [ProjectModule]
                       -> ProjectIO (Map.HashMap String ProjectModule)
@@ -1079,12 +1356,17 @@ validateImports tulamRoot rootManifest directAccess modules = do
 projectGraph :: Map.HashMap String ProjectModule -> Map.HashMap String [String]
 projectGraph modules = Map.map (filter (`Map.member` modules) . projectModuleImports) modules
 
-productRoots :: Product -> ProjectIO [String]
-productRoots product = case (productKind product, productEntry product) of
-  (ProductLibrary, _) -> pure (productRootModules product)
-  (_, Just entry) -> pure [entryModuleName entry]
-  _ -> throwE $ problem "TLC-PROJECT-0019" "product has no entry module" ""
+projectRootRequests :: Product -> Either ProjectProblem [RootRequest]
+projectRootRequests product = case (productKind product, productEntry product) of
+  (ProductLibrary, _) -> Right (map ModuleRoot (productRootModules product))
+  (_, Just entry) -> Right [ModuleRoot (entryModuleName entry)]
+  _ -> Left $ problem "TLC-PROJECT-0019" "product has no entry module" ""
     (productName product)
+
+productRoots :: Product -> ProjectIO [String]
+productRoots product = do
+  roots <- either throwE pure (projectRootRequests product)
+  pure [moduleName | ModuleRoot moduleName <- roots]
 
 reachableModules :: FilePath -> Map.HashMap String ProjectModule -> [String]
                  -> Either ProjectProblem [ProjectModule]
@@ -1118,17 +1400,60 @@ publicDeclarationNames = concatMap declarationNames
     declarationNames (Value variable _) = [name variable]
     declarationNames _ = []
 
-listTulamFiles :: FilePath -> IO [FilePath]
-listTulamFiles root = sort <$> go root
+discoverContainedTulamFiles
+  :: FilePath
+  -> FilePath
+  -> IO (Either ProjectProblem [FilePath])
+discoverContainedTulamFiles projectDirectory sourceDirectory =
+  discoverContainedFiles projectDirectory sourceDirectory $ \path ->
+    ".tl" `isExtensionOf` path && takeFileName path /= projectFileName
+
+discoverContainedFiles
+  :: FilePath
+  -> FilePath
+  -> (FilePath -> Bool)
+  -> IO (Either ProjectProblem [FilePath])
+discoverContainedFiles projectDirectory sourceDirectory includeFile = runExceptT $ do
+  projectRoot' <- canonicalizeChecked projectDirectory
+  sourceRoot' <- canonicalizeChecked sourceDirectory
+  ensureContained projectRoot' sourceRoot' sourceDirectory
+  (_, files) <- walk projectRoot' sourceRoot' Set.empty sourceRoot'
+  pure (sort (nub files))
   where
-    go directory = do
-      entries <- sort <$> listDirectory directory
-      fmap concat $ forM entries $ \entry -> do
-        let path = directory </> entry
-        isDirectory <- doesDirectoryExist path
-        if isDirectory
-          then if ignoredDirectory entry then pure [] else go path
-          else pure [path | ".tl" `isExtensionOf` path, takeFileName path /= projectFileName]
+    walk projectRoot' sourceRoot' visited directory
+      | Set.member directory visited = pure (visited, [])
+      | otherwise = do
+          entriesResult <- liftIO
+            (try (sort <$> listDirectory directory) :: IO (Either IOException [FilePath]))
+          entries <- either
+            (throwE . ioProblem "could not inspect source root" directory)
+            pure entriesResult
+          foldM (visit projectRoot' sourceRoot' directory)
+            (Set.insert directory visited, []) entries
+
+    visit projectRoot' sourceRoot' directory (visited, files) entry = do
+      let path = directory </> entry
+      canonical <- canonicalizeChecked path
+      ensureContained projectRoot' canonical path
+      ensureContained sourceRoot' canonical path
+      directory <- liftIO (doesDirectoryExist canonical)
+      if directory
+        then if ignoredDirectory entry
+          then pure (visited, files)
+          else do
+            (visited', nested) <- walk projectRoot' sourceRoot' visited canonical
+            pure (visited', files ++ nested)
+        else pure (visited, files ++ [canonical | includeFile canonical])
+
+    canonicalizeChecked path = do
+      result <- liftIO (try (canonicalizePath path) :: IO (Either IOException FilePath))
+      either (throwE . ioProblem "could not canonicalize source path" path) pure result
+
+    ensureContained root candidate requested = unless (isWithin root candidate) $
+      throwE $ problem "TLC-PROJECT-0014" "source path escapes declared root"
+        requested ("Canonical target " ++ candidate ++ " is outside " ++ root ++ ".")
+
+    ioProblem title path exception = problem "TLC-PROJECT-0014" title path (show exception)
     ignoredDirectory name' = name' `elem` [".git", ".tulam", ".tulam-cache"]
 
 splitModuleName :: String -> [String]
@@ -1146,29 +1471,43 @@ isWithin root candidate =
       "..":_ -> False
       _ -> True
 
-hashFile :: FilePath -> IO String
-hashFile path = digestHex <$> ByteString.readFile path
+hashProjectTreeWithSnapshots :: SourceSession -> FilePath
+                             -> Map.HashMap FilePath ByteString.ByteString
+                             -> IO (Either ProjectProblem String)
+hashProjectTreeWithSnapshots session root acquired = do
+  discovered <- discoverContainedFiles root root ((/= "tulam.lock") . takeFileName)
+  case discovered of
+    Left issue -> pure (Left issue)
+    Right files -> runExceptT $ do
+      chunks <- forM files $ \path -> do
+        contents <- case Map.lookup (normalise path) acquired of
+          Just bytes -> pure bytes
+          Nothing -> do
+            snapshotResult <- liftIO $ acquireProjectSnapshot session
+              ("dependency-tree:" ++ makeRelative root path)
+              RoleDependencyModule path
+            snapshot <- either throwE pure snapshotResult
+            pure (snapshotBytes snapshot)
+        let relative = makeRelative root path
+        pure (ByteString8.pack relative <> ByteString.singleton 0
+          <> contents <> ByteString.singleton 0)
+      pure (digestHex (ByteString.concat chunks))
 
-hashProjectTree :: FilePath -> IO String
-hashProjectTree root = do
-  files <- listHashFiles root
-  chunks <- forM files $ \path -> do
-    contents <- ByteString.readFile path
-    let relative = makeRelative root path
-    pure (ByteString8.pack relative <> ByteString.singleton 0 <> contents <> ByteString.singleton 0)
-  pure (digestHex (ByteString.concat chunks))
-
-listHashFiles :: FilePath -> IO [FilePath]
-listHashFiles root = sort <$> go root
-  where
-    go directory = do
-      entries <- sort <$> listDirectory directory
-      fmap concat $ forM entries $ \entry -> do
-        let path = directory </> entry
-        isDirectory <- doesDirectoryExist path
-        if isDirectory
-          then if entry `elem` [".git", ".tulam", ".tulam-cache"] then pure [] else go path
-          else pure [path | entry /= "tulam.lock"]
+acquireProjectSnapshot
+  :: SourceSession
+  -> String
+  -> DocumentRole
+  -> FilePath
+  -> IO (Either ProjectProblem DocumentSnapshot)
+acquireProjectSnapshot session logicalName role path = do
+  let ident = DocumentId (WorkspaceId "project") logicalName
+      ownership = SourceOwnership (PackageId "project") (SourceRootId "project")
+        logicalName Nothing
+  result <- acquireSessionDiskSnapshot session ident role ownership path
+  pure $ case result of
+    Left issue -> Left $ problem "TLC-SOURCE-0011" "could not acquire project input"
+      path (sourceAcquisitionMessage issue)
+    Right document -> Right document
 
 digestHex :: ByteString.ByteString -> String
 digestHex bytes = show (hash bytes :: Digest SHA256)
@@ -1183,8 +1522,8 @@ updateProjectLock locked ProjectBuildPlan{..} = do
         , lockManifestHash = planManifestHash
         , lockDependencies = sortOn lockDependencyName (map lockEntry planDependencies)
         }
-  exists <- doesFileExist lockPath
-  observed <- if exists then eitherDecodeFileStrict' lockPath else pure (Left "lockfile is missing")
+      observed = maybe (Left "lockfile is missing")
+        (eitherDecodeStrict' . snapshotBytes) planLockSnapshot
   case (locked, observed) of
     (True, Right current) | current == desired -> pure (Right lockPath)
     (True, Right _) -> pure $ Left $ problem "TLC-PROJECT-0013" "project lockfile is stale"

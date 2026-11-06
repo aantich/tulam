@@ -7,7 +7,9 @@ This document refines the approved reflection and derivation contracts in
 [LanguageDesign.md](LanguageDesign.md). Surface spelling and programmer-visible
 typing rules remain owned by the language reference. Target layout is owned by
 [TargetDesign.md](TargetDesign.md), and implementation status is owned only by
-[ImplementationPlan.md](ImplementationPlan.md).
+[ImplementationPlan.md](ImplementationPlan.md). Generated declarations obey the
+stage contracts and deterministic scheduler in
+[CompilerArchitecture.md](CompilerArchitecture.md).
 
 The design has four deliberately separate layers:
 
@@ -51,10 +53,13 @@ binary-pair chain for an n-field declaration.
 
 ### 2.4 Generation rejoins the ordinary language
 
-A computed data declaration must materialize to an ordinary checked data
-declaration before positivity, termination, coverage, type checking, Stage-R,
-artifact planning, and target lowering. Generated declarations do not receive
-a privileged backend route.
+A computed declaration's generator is resolved and checked before compile-time
+execution. Its result becomes an ordinary generated declaration work item with
+a typed generator identity and complete origin chain. That work item traverses
+the same declaration indexing, resolution, elaboration, typed analyses,
+`CheckedModule` seal, and Stage-R projection as source declarations. Generated
+declarations do not receive a privileged environment, Stage-R, or backend
+route.
 
 ### 2.5 Derived evidence is ordinary evidence
 

@@ -9,9 +9,9 @@
       "expected": {
         "policy": "no-regressions-with-explicit-known-gaps",
         "features": 122,
-        "programs": 207,
-        "resultRows": 207,
-        "passRows": 193,
+        "programs": 214,
+        "resultRows": 214,
+        "passRows": 200,
         "knownGapRows": 14,
         "failures": 0,
         "unexpectedPasses": 0
@@ -51,9 +51,26 @@
       "kind": "compiler-product-acceptance",
       "command": ["./tests/run_diagnostics.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "checks": 25, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "checks": 26, "failures": 0},
       "timeoutSeconds": 300,
       "requires": ["stack", "python3", "rg"]
+    },
+    {
+      "name": "lossless-syntax-migration",
+      "kind": "migration-acceptance",
+      "command": ["./tests/run_syntax.sh", "--require-parity"],
+      "backends": ["frontend"],
+      "expected": {
+        "policy": "all-rows-valid",
+        "structuralFailures": 0,
+        "roundtripFailures": 0,
+        "legacyBaselineChanges": 0,
+        "legacyAcceptedSyntaxDifferences": 0,
+        "rejectedMutations": 17,
+        "publicOpacity": true
+      },
+      "timeoutSeconds": 600,
+      "requires": ["stack", "ghc", "python3", "rg"]
     },
     {
       "name": "unit",
@@ -96,7 +113,7 @@
       "kind": "source-conformance",
       "command": ["./tests/run_phase_programs.sh"],
       "backends": ["frontend", "llvm"],
-      "expected": {"policy": "exact-pass-count", "programs": 56, "nativeAssertions": 359, "failures": 0},
+      "expected": {"policy": "exact-pass-count", "programs": 59, "nativeAssertions": 367, "failures": 0},
       "timeoutSeconds": 600,
       "requires": ["stack", "tulam-toolchain"]
     },

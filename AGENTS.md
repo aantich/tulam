@@ -38,8 +38,13 @@ library abstractions, targets, editor support, or public website copy, read
 3. `doc/TargetDesign.md` owns compilation/execution targets and placement.
 4. `doc/ProjectDesign.md` owns project discovery, the manifest schema,
    products, dependencies, lockfiles, and project-driver behavior.
-5. Focused documents refine those contracts without overriding them.
-6. `doc/ImplementationPlan.md` alone owns current status, reference-target and
+5. `doc/CompilerArchitecture.md` owns compiler stages, representation
+   contracts, dependency direction, bidirectional boundaries, and the
+   architecture stop gate.
+6. `doc/CodegenDesign.md` refines the executable pipeline from closed Stage-R
+   through RuntimeCore and target providers.
+7. Focused documents refine those contracts without overriding them.
+8. `doc/ImplementationPlan.md` alone owns current status, reference-target and
    acceptance-gate policy, and phase ordering.
 
 Compiler diagnostics, events, source provenance, output formats, and pass
@@ -51,6 +56,29 @@ code and structured payload.
 If implementation behavior or historical notes disagree, treat that as a gap;
 do not copy the old behavior into tools or documentation.
 
+### Mandatory compiler architecture gate
+
+**HARD RULE:** Every compiler change must conform to
+`doc/CompilerArchitecture.md`. Identify the owning stage, input/output contract,
+invariant, and required analyses or capabilities before coding. Stages may not
+share mutable semantic state, import downstream implementations, reconstruct
+earlier representations, repair upstream omissions, invoke elaboration during
+planning/lowering, or retain fallback copies of earlier IR.
+
+If a failure reveals confused representation ownership, competing semantic
+authorities, a fallback conversion, provider re-elaboration, dependency
+inversion, or repeated defects across adjacent passes, stop local implementation
+immediately. Preserve the reproducer, audit every producer and consumer of the
+affected contract, design the general architectural correction and deletion
+plan, critically review it, and obtain any required approval before coding
+continues. Do not chase the failure through a sequence of local patches.
+
+Use the architecture taxonomy precisely: a stage changes representation or
+establishes a stronger invariant; a pass transforms within one representation;
+an analysis produces explicit facts/certificates; a gate verifies and grants an
+opaque capability. Only the pipeline orchestrator composes stages. Detailed
+stage contracts are approved and implemented strictly in dependency order.
+
 ### Generality and root-cause rule
 
 Treat every concrete failing program as evidence about the most general
@@ -61,7 +89,9 @@ shared abstraction. State the general invariant, implement the correction at
 that owning boundary, and add both the motivating Tulam program and independent
 cross-feature regressions. A deliberately narrow fix is acceptable only when
 the language/design contract itself is narrow; document why it cannot affect
-the general mechanism.
+the general mechanism. If the owning boundary or representation contract is
+itself defective, the mandatory architecture stop gate applies before any
+implementation.
 
 The canonical TextMate grammar is
 `editors/vscode-tulam/syntaxes/tulam.tmLanguage.json`; it is derived from the
@@ -305,51 +335,56 @@ printf ':load tests/programs/P20_Classes.tl\n:compile native main\n:quit\n' | st
 ### Compilation Pipeline
 
 ```
-Source (.tl) → Lexer/Parser → Surface AST (Expr/Lambda)
-  → Pass 0: After-parser desugaring (BinaryOp→App, IfThenElse→match, LetIn→lambda, etc.)
-  → Pass 1: Environment Building (types, constructors, lambdas, primitives, instances, intrinsics)
-  → Computed DataCode materialization + target-neutral semantic type descriptors
-  → Algebra-owned derive expansion + inferred evidence requirements
-  → Pass 2: Case Optimization (beta reduction, pattern expansion)
-  → Pass 2.1/2.2/2.3: Positivity, Termination, Coverage checks
-  → Pass 3: Type Checking (bidirectional type checker with row polymorphism, strict by default)
-  → Pass 3.1: Type Annotation (fills UNDEFINED types in Lambdas from TC inference)
-  → Pass 3.2: Closed typed elaboration (Stage-R; explicit evidence/calls/layout)
-  → Artifact planning (roots, reachability, typed specialization, target overlays)
-  → Stage-R → artifact-local RuntimeCoreProgram
-  → Shared effect lowering
-  → Shared verify → optimize → verify (eta, safe inline, fold, known-ctor, DCE)
-  → Freeze target-provider layout, lifetime, operation, and memory policy
-  → Target provider (native: RuntimeCore → NativeCore ownership/reuse → LIR)
-  → Registered LIR ownership transfer optimization
-  → Ownership materialization + independent LIR verification
-  → LLVM → compiler-shipped clang++/LLD
+Project inputs + immutable DocumentSnapshot
+  → lossless syntax
+  → source-shaped HIR
+  → module/declaration index
+  → resolved HIR
+  → bidirectional typed declaration elaboration
+  → typed semantic analyses
+  → source-indexed ElaborationDb
+  → opaque CheckedModule seal
+  → mechanical closed Stage-R projection + verification
+  → semantic linking and reachability
+  → typed structural specialization
+  → target-region planning and checked provider selection
+  → artifact-local RuntimeCoreProgram
+  → shared effect lowering
+  → shared verify → optimize → verify
+  → frozen target-provider plan
+  → provider IR (native: NativeCore → LIR → LLVM)
+  → link/package/deploy artifact
 ```
 
-There is no environment-wide runtime CLM map and no Surface-to-CLM fallback. A
-compiled target must consume the closed `RuntimeCoreProgram`, including its
-exact entries, signatures, and origins, after the shared
-verification/optimization pipeline.
+This is the normative destination. Current raw/elaborated/Stage-R environment
+maps, annotation reconstruction, Stage-R completion, and provider
+re-elaboration are migration gaps, not supported alternate paths. There is no
+environment-wide runtime CLM map and no Surface-to-CLM fallback. A compiled
+target consumes only verified Stage-R, the closed `RuntimeCoreProgram`, and a
+frozen provider plan through the declared contracts.
 
 ### Key Modules
 
 | Module | Role |
 |--------|------|
-| `src/Surface.hs` | Surface AST and canonical `Telescope` product type: `Expr`, `Lambda`, `Var`, `ConsTag`, `ClassInfo`, `ClassModifier`. Core data structures for the entire compiler. |
+| `src/Surface.hs` | Transitional combined source representation and canonical `Telescope` utilities. It is not a permitted cross-stage semantic authority and must not gain new planning/lowering/provider consumers. |
 | `src/Parser.hs` | Parsec-based parser. Grammar rules for sum types, records, functions, structures. |
 | `src/Lexer.hs` | Tokenizer. Reserved keywords, operators, identifier rules. |
 | `src/Pipeline.hs` | Shared front-end desugaring and environment construction only. It contains no executable-core or backend pipeline. |
 | `src/CLM.hs` | Core List Machine IR. Simply-typed intermediate form using explicit n-lists. Beta reduction, lambda application. Class nodes: `CLMMCALL`, `CLMSCALL`, `CLMNEW`. |
-| `src/State.hs` | Compiler state and monad stack. Environment maps checked declarations, Stage-R, evidence, targets, and class metadata; executable RuntimeCore is never stored here. |
+| `src/State.hs` | Transitional compiler state and parallel environment maps. It is not a canonical stage boundary; the semantic-front-end migration replaces it with immutable stage products and opaque capabilities. Executable RuntimeCore is never stored here. |
 | `src/Monomorphize.hs` | Typed Stage-R specialization/evidence closure. Compiled artifacts cannot fall back to Surface lowering. |
 | `src/ElabCore.hs` | Stage-R intermediate representation: `ElabLambda`, `ElabExpr`, `ElabCallKind` (DirectCall, SemanticCall, EvidenceCall, HandlerCall, IntrinsicCall). Bridges TC output to monomorphizer. |
 | `src/ElabObligation.hs` | `SemanticObligation` (method, class, tag, typeArgs, exprArgs) and `SemanticWitness` (resolved instance key). Carried in `ECall` nodes for structured dispatch. |
 | `src/Intrinsics.hs` | Intrinsic function registry. Maps `(funcName, typeName)` to Haskell evaluation functions for Int/Float64 arithmetic and comparison. |
-| `src/TypeElaborate.hs` | Pass 3.2: Type elaboration. Bidirectional: bottom-up inference + top-down expected-type propagation. `elaborateExpr env elabEnv mExpected expr` takes optional expected type from call site context (e.g., callee param types). `wrapTypedWithFallback` uses expected type when bottom-up produces unresolved type variables. `elaborateArgsWithCallee` propagates callee parameter types to each argument. `lookupConstructorLam` for constructor param type lookup. Downstream mono/spec reads from Typed wrappers. |
-| `src/CaseOptimization.hs` | Pass 2: Case optimization. Beta reduction, pattern expansion. Uses `lookupAnyConstructor` (not `lookupConstructor`) to support both sum-type and class constructors in pattern matching. |
-| `src/TypeCheck.hs` | Bidirectional type checker over unified `Expr` terms, canonical n-ary telescopes, row polymorphism, dependent substitution, universe constraints, and structure resolution. It must never normalize n-tuples into binary Sigma chains. |
+| `src/TypeElaborate.hs` | Transitional annotation/type reconstruction scheduled for deletion by SF7. Do not add new consumers or semantic responsibilities; canonical elaboration must establish these facts once. |
+| `src/CaseOptimization.hs` | Current legacy case expansion and safety implementation. Typed pattern analysis and explicit analysis certificates move behind canonical elaboration; no new pre-typed semantic lowering belongs here. |
+| `src/TypeCheck.hs` | Current bidirectional checker kernel over unified `Expr`. It is migrated behind the resolved-HIR-to-elaborated-module contract and may not be invoked from planning, RuntimeCore, effects, optimization, or providers. It must preserve canonical n-ary telescopes. |
 | `src/Logs.hs` | Error handling with source location tracking. |
 | `src/Compiler/Source.hs` | Compiler-wide source positions/spans and legacy SourceInfo compatibility. |
+| `src/Compiler/Source/Snapshot.hs` | Canonical logical document/revision identities, exact immutable bytes, content hashes, line indexes, byte/UTF-16 conversion, and revision-bound document spans. |
+| `src/Compiler/Source/Provider.hs` | The only source-file byte acquisition implementation; stable binary reads, overlays, and planned snapshot construction. |
+| `src/Compiler/Input.hs` | Typed compilation requests, project input plans, immutable source/interface worlds, deterministic fingerprints, publication verification, and stable `TLC-SOURCE-*` violations. |
 | `src/Compiler/Stage.hs` | Stable stage/pass/provider registry with implemented/foundation/planned status. |
 | `src/Compiler/Diagnostic.hs` | Structured diagnostics/events, codes, renderers, JSON Lines, and SARIF. |
 | `src/Compiler/RuntimeCore.hs` | Immutable canonical executable core: exact entry points, CLM bodies, checked runtime signatures, origins, validation, and reference discovery. |
@@ -401,6 +436,9 @@ type LambdaLoggerMonad = LoggerMonadIO LogPayload          -- Logging layer
 - `doc/LanguageDesign.md` — unified normative semantic design
 - `doc/TargetDesign.md` — abstract compilation/execution targets, placement, transfer, fallback
 - `doc/ProjectDesign.md` — project discovery, typed manifest schema, products, dependencies, lockfiles, and project CLI
+- `doc/CompilerArchitecture.md` — normative stage graph, representation ownership, dependency rules, bidirectional boundary, and architecture stop gate
+- `doc/CodegenDesign.md` — executable pipeline from closed Stage-R through RuntimeCore and target providers
+- `doc/SemanticFrontendImplementationPlan.md` — dedicated stage-by-stage migration plan for the semantic front-end foundation
 
 - `doc/ClassDesign.md` — First-class OOP: classes, inheritance, extern subclassing, 1-1 codegen mapping
 - `doc/InteropDesign.md` — .NET/JS/C++ interop: imports, type mapping, null/exception handling

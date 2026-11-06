@@ -21,7 +21,6 @@ import qualified Data.Map.Strict as OrderedMap
 import Control.Exception (evaluate)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.State.Strict (get)
-import Data.List (nubBy)
 import System.Directory (createDirectoryIfMissing, doesFileExist)
 import System.Exit (ExitCode(..))
 import System.FilePath (takeDirectory)
@@ -30,6 +29,7 @@ import System.Process (readProcessWithExitCode)
 import Backends.LLVM.CLMToLIR (LowerError(..), externDeclarations)
 import Backends.LLVM.LIR
 import Backends.LLVM.LIRNamespace
+import Backends.LLVM.Symbol (coalesceNativeDefinitions)
 import Backends.LLVM.LIROwnership
 import Backends.LLVM.LIRToLLVM
   ( EmitOptions(..)
@@ -259,7 +259,7 @@ prepareNativeArtifact compilerState config artifact = do
         else do
           native4 <- runRegisteredPass (PassId "ownership.reuse") $
             pure (planNativeReuse native3)
-          reverified <- runRegisteredPass (PassId "ownership.verify") $
+          reverified <- runRegisteredPass (PassId "ownership.verify-reuse") $
             pure (verifyNativeCore native4)
           if not (null reverified)
             then pure $ Left $ nativeCoreDiagnostic stageOwnership
@@ -307,24 +307,22 @@ prepareNativeArtifact compilerState config artifact = do
           pure $ case ownedFunctions of
             Left problems -> Left (lirOwnershipDiagnostic problems)
             Right materialized ->
-              let lirFunctions = nubBy
-                    (\left right -> lfuncName left == lfuncName right)
-                    materialized
-                  globals = nubBy
-                    (\left right -> globalName left == globalName right)
-                    (nativeGlobals loweredProgram)
-                  (layoutGlobals, layoutFunctions) =
+              let (layoutGlobals, layoutFunctions) =
                     layoutRegistrationArtifacts
                       (nativeCoreMemoryProfile nativeProgram)
                       (nativeLayoutDescriptors loweredProgram)
-                  llvmModule = addRuntimeExterns $ LModule "tulam_native"
-                    (globals ++ layoutGlobals)
-                    (layoutFunctions ++ lirFunctions)
-                    (externDeclarations (llvmExternMap providerPlan))
-              in Right PreparedNativeArtifact
+              in case coalesceNativeDefinitions
+                   (layoutFunctions ++ materialized)
+                   (nativeGlobals loweredProgram ++ layoutGlobals) of
+                Left problems -> Left $
+                  (mkDiagnostic "TLC-LLVM-0001" stageLIR SeverityError InternalDiagnostic
+                    SourceInteractive "conflicting native symbols" (unlines problems))
+                    { diagnosticTarget = Just "native" }
+                Right (lirFunctions, globals) -> Right PreparedNativeArtifact
                   { preparedCore = core
                   , preparedFunctionTypes = functionTypes
-                  , preparedModule = llvmModule
+                  , preparedModule = addRuntimeExterns $ LModule "tulam_native"
+                      globals lirFunctions (externDeclarations (llvmExternMap providerPlan))
                   }
 
     nativeCoreDiagnostic stage title problems =

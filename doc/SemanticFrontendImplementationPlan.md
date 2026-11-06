@@ -14,16 +14,26 @@ Authority remains with:
    static behavior;
 2. [LanguageDesign.md](LanguageDesign.md) and focused semantic documents for
    language meaning;
-3. [CodegenDesign.md](CodegenDesign.md) for executable IR boundaries and
-   compiler stage ordering;
-4. [DiagnosticDesign.md](DiagnosticDesign.md) for source provenance,
+3. [CompilerArchitecture.md](CompilerArchitecture.md) for the canonical stage
+   graph, representation ownership, dependency direction, bidirectional
+   boundary, and architecture stop gate;
+4. [CodegenDesign.md](CodegenDesign.md) for executable IR and provider
+   boundaries after closed Stage-R;
+5. [DiagnosticDesign.md](DiagnosticDesign.md) for source provenance,
    diagnostics, events, and pass registration;
-5. [ImplementationPlan.md](ImplementationPlan.md) for scheduling, status, and
+6. [ImplementationPlan.md](ImplementationPlan.md) for scheduling, status, and
    acceptance gates.
 
 The work described here is the Semantic Front-End Foundation Gate in the main
-roadmap. **Implementation has not started.** The current compiler fixes and
-tests must be green before this plan is executed.
+roadmap. **The project-input and immutable-document stage is implemented;
+the lossless syntax contract is now approved and its foundation results are
+recorded in ImplementationPlan section 2.5. Later semantic stages have not
+started.** Detailed
+stage contracts are reviewed and approved in dependency order before code
+changes. Existing
+failures caused by boundary violations are retained as migration reproducers;
+they are not patched through the violating path merely to manufacture a green
+entry baseline. All gates must be green at the owning stage's exit.
 
 This refactor does not authorize any surface-language change. Strict parsing,
 name resolution, typing, effects, evidence, coherence, and rejection behavior
@@ -68,13 +78,15 @@ shell, diagnostics, project compilation, future interfaces, and editor tools:
 flowchart LR
     A["DocumentSnapshot"] --> B["Lossless CST"]
     B --> C["Source-shaped HIR"]
-    C --> D["Resolution and scope index"]
-    D --> E["Bidirectional elaboration"]
-    E --> F["ElaborationDb"]
-    F --> G["Opaque CheckedModule seal"]
-    G --> H["Closed Stage-R"]
-    H --> I["RuntimeCore and providers"]
-    F --> J["CompilerService queries"]
+    C --> D["Module and declaration index"]
+    D --> E["Resolved HIR and scope index"]
+    E --> F["Bidirectional elaboration"]
+    F --> G["Typed semantic analyses"]
+    G --> H["ElaborationDb"]
+    H --> I["Opaque CheckedModule seal"]
+    I --> J["Closed Stage-R projection"]
+    J --> K["Canonical executable pipeline"]
+    H --> Q["CompilerService queries"]
 ```
 
 ## 3. Goals
@@ -98,6 +110,8 @@ The foundation must provide:
     compilation;
 12. removal of duplicate type reconstruction and semantic rediscovery;
 13. no change below the Stage-R boundary except richer provenance.
+14. elimination of every provider, planner, or lowering path that invokes the
+    elaborator or reconstructs Stage-R from Surface data.
 
 ## 4. Non-Goals
 
@@ -184,6 +198,21 @@ registered in `Compiler.Stage` and run through `runRegisteredPass` where they
 participate in the compiler pipeline. New diagnostics use registered stable
 codes and structured payloads.
 
+### 5.11 Stage boundaries are independent
+
+Every stage has the input/output contract, dependency direction, verifier, and
+forbidden responsibilities required by `CompilerArchitecture.md`. A later
+stage cannot invoke an earlier stage on one node, read its mutable internal
+state, or retain it as an executable fallback.
+
+### 5.12 Architectural violations stop implementation
+
+If migration exposes reconstruction, repair, competing semantic authorities,
+provider re-elaboration, dependency inversion, or another architecture stop
+condition, local implementation pauses. The complete producer/consumer
+boundary is reviewed and a general correction is designed before coding
+continues. Passing one reproducer is not sufficient.
+
 ## 6. Representation Boundaries
 
 ### 6.1 Document snapshots
@@ -194,16 +223,39 @@ Revision
 DocumentSnapshot {
     fileId,
     revision,
-    canonicalPath/module identity,
-    UTF-8 bytes,
+    source locator,
+    exact bytes,
     content hash,
-    LineIndex
+    LineIndex,
+    document role and acquisition origin
 }
 ```
 
 A snapshot is immutable. Every range and source-node identity names a
 revision. Results from different revisions cannot be mixed without an explicit
 translation step.
+
+`FileId`/`DocumentId` is a logical workspace identity. Canonical and display
+paths are locator data and do not participate in semantic source-world
+fingerprints. Invalid UTF-8 remains representable so the syntax boundary can
+diagnose the exact bytes with `TLC-SOURCE-0013`; decoding cannot escape as an
+I/O exception. A snapshot provider receives logical identity, role, and
+ownership from its plan and may not derive them from a path. Editor overlays
+require a strictly newer revision.
+The published project envelope fingerprints every package manifest and the
+acquired lockfile state. Later project passes reuse those snapshots and may not
+reopen either control document for validation.
+
+Request normalization precedes acquisition and records the actual operation,
+roots, front-end strictness, artifact policy, target, feedback, and operational
+controls. Acquisition consumes this request as immutable data; it does not
+apply CLI defaults or reinterpret build profiles.
+Artifact fingerprints distinguish all optimization levels and debug-info
+modes. Filesystem plans canonicalize every visited descendant and reject
+symlink escapes. Batch compilation and initial REPL project installation both
+consume the published snapshots; only an explicit reload starts a new
+acquisition. Module and aggregate cache validation uses exact SHA-256 content
+hashes rather than process-local hash values.
 
 Initial implementation may reparse the whole snapshot. This is acceptable
 provided declaration identities, dependency facts, and semantic invalidation
@@ -509,9 +561,9 @@ parse/desugar -> environment -> case expansion/safety
 Target sequence:
 
 ```text
-snapshot -> lossless parse -> source HIR -> resolve
--> bidirectional elaborate/facts -> typed safety and coverage
--> CheckedModule seal -> Stage-R projection
+snapshot -> lossless parse -> source HIR -> declaration index -> resolve
+-> bidirectional elaborate/facts -> typed semantic analyses
+-> ElaborationDb -> CheckedModule seal -> Stage-R projection
 ```
 
 Required consolidation:
@@ -529,7 +581,10 @@ Required consolidation:
 8. delete call/evidence/projection rediscovery from Stage-R construction;
 9. replace parallel raw/elaborated/Stage-R authority maps with a sealed module
    result and explicit compatibility views;
-10. retain `RuntimeCore` and provider pipelines unchanged.
+10. delete every planner/provider/lowering call that reconstructs Stage-R from
+    Surface or invokes the type elaborator after the seal;
+11. retain `RuntimeCore` semantics and provider-owned IR while changing their
+    inputs to the approved immutable contracts where required.
 
 Adapters may exist during a migration slice only when:
 
@@ -620,6 +675,9 @@ here in dependency order.
 
 ### SF0: Contract freeze and measurements
 
+**Status: architecture contract and input-stage enforcement implemented;
+remaining whole-front-end measurements continue before lossless syntax.**
+
 Deliverables:
 
 - inventory every current parser/checker/elaboration/Stage-R entry point;
@@ -632,17 +690,25 @@ Deliverables:
 
 Exit criteria:
 
-- current unit, conformance, diagnostics, projects, REPL, native, and phase
-  gates are green;
+- every current unit, conformance, diagnostics, projects, REPL, native, and
+  phase result is recorded and classified; unrelated regressions are green,
+  while architecture-boundary reproducers are pinned to their owning migration
+  stage and cannot worsen;
 - baseline reports are machine-readable;
-- no open ownership question remains for IDs, ranges, CST, HIR, facts, or the
-  strict seal.
+- no open ownership question remains for IDs, ranges, CST, HIR, facts, the
+  strict seal, Stage-R projection, or provider selection inputs.
 
 ### SF1: Document and coordinate foundation
 
+**Status: immutable source/input subset implemented and architecture-audited.
+Exact lexer token ranges and migration of canonical diagnostics from legacy
+`SourceInfo` remain and are part of the next lossless-syntax work.**
+
 Deliverables:
 
-- `FileId`, `Revision`, UTF-8 byte ranges, immutable snapshots, and line index;
+- `FileId`, `Revision`, exact byte ranges, immutable snapshots, and line index;
+- logical identity/role/ownership plans, canonical containment, exact artifact
+  and SHA-256 cache fingerprints, and structured decoding failures;
 - exact lexer token ranges and UTF-16 conversion APIs;
 - provenance compatibility adapters for existing diagnostics;
 - Unicode and multi-file range tests.
@@ -736,6 +802,9 @@ Exit criteria:
 - no partial/recovering database can produce Stage-R;
 - Stage-R contains no unresolved marker, meta, guessed projection, failed
   evidence, or planning escape hatch;
+- planning, specialization, RuntimeCore, effect lowering, and provider modules
+  cannot invoke parsing, resolution, type elaboration, `toStageRLambda`, or a
+  Surface-to-Stage-R adapter;
 - all RuntimeCore/native outputs and source assertions remain equivalent;
 - Stage-R IDs and source ranges trace back to CST/HIR facts.
 
@@ -746,12 +815,13 @@ Deliverables:
 - typed pattern analysis before coverage/executable case lowering;
 - removal of duplicate annotate/reconstruct/repair paths;
 - collapse of parallel environment authority maps;
+- removal of provider and specialization re-elaboration from Surface;
 - architecture tests preventing fallback paths from returning.
 
 Exit criteria:
 
 - `types.annotate`, compatibility `TypeElaborate`, missing-Stage-R generation,
-  and Stage-R type repair are deleted;
+  Stage-R type repair, and provider Stage-R reconstruction are deleted;
 - every executable declaration has exactly one path from checked HIR facts to
   Stage-R;
 - clean compile time and memory are within the approved budgets;
@@ -940,4 +1010,3 @@ The foundation is complete only when:
     gates pass;
 11. compile-time, query-latency, and memory budgets pass;
 12. `ImplementationPlan.md` records the foundation gate complete.
-

@@ -1,0 +1,1280 @@
+{
+  "protocol": "syntax-migration-observations-v1",
+  "note": "Observed differences against the frozen legacy module parser, not normative accepted-language rules or XFAIL acceptance waivers. ImplementationPlan owns status.",
+  "files": [
+    {
+      "path": "lib/Algebra.tl",
+      "contentHash": "55f3a8b045d1c6545edba1613af8f705d8b588bfc3ce116e17d18def1083ee91",
+      "category": "uppercase-instance-tag",
+      "line": 63,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "category": "lowercase name"
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Backend/LLVM/Native.tl",
+      "contentHash": "6da791705a57099036cfdff3a3d6109bf04fdc735fbbc09adeed5d45286d1d14",
+      "category": "legacy-module-export",
+      "line": 35,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "("
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Backend/LLVM/Native/System/Path.tl",
+      "contentHash": "7ee679de326bc105781c2dddc41a0cab82104154d9f69a8985af548a70cceb05",
+      "category": "native-extern-specification",
+      "line": 7,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ";"
+        }
+      ],
+      "actual": "Symbol \"=\""
+    },
+    {
+      "path": "lib/Backend/LLVM/SIMD.tl",
+      "contentHash": "73c0d7c924b84543a1f2c156fbecd98b7baa0e8544f858bd50d2dca9169bd682",
+      "category": "native-extern-specification",
+      "line": 23,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ";"
+        }
+      ],
+      "actual": "Symbol \"=\""
+    },
+    {
+      "path": "lib/Base.tl",
+      "contentHash": "206d9b54d688195b54d80061e7d612888db5d17149ddaf1fdddd3376bd241381",
+      "category": "legacy-module-export",
+      "line": 32,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "("
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Categorical.tl",
+      "contentHash": "5a02a3edfe6220137ef47ddeea262aa9eca2725cae7d85f1672e9b1ad9f62e85",
+      "category": "legacy-constructor-pattern",
+      "line": 102,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Collection.tl",
+      "contentHash": "e0dc1ca285fcfb89c83b6d61be5f1c4bc159a4a182b3e9076d5c1b6c2e45bdfa",
+      "category": "parenthesized-law-proposition",
+      "line": 220,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ")"
+        }
+      ],
+      "actual": "Symbol \"===\""
+    },
+    {
+      "path": "lib/Effect.tl",
+      "contentHash": "071ae497596f07c8220e80ceeb1c25bff4c5fbfe2590c6f87e830178ff3f3930",
+      "category": "legacy-module-export",
+      "line": 4,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "("
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Effect/Console.tl",
+      "contentHash": "473954c1fe5940f5f8a62de35a8147eb6afd6c34e604f0de44b773c1c135fc14",
+      "category": "legacy-constructor-pattern",
+      "line": 53,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Effect/FileSystem.tl",
+      "contentHash": "ea592839b56dc4b9cdb4708cfebc92459acebace3118f4a2cc990ffed6c13616",
+      "category": "legacy-constructor-pattern",
+      "line": 60,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances.tl",
+      "contentHash": "991e686d8e2a8954459b652fb52fc548ade932c9e7fa882572e99980843c4ed5",
+      "category": "legacy-module-export",
+      "line": 5,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "("
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Instances/Categorical.tl",
+      "contentHash": "270b61574b964cb3645ba261f72752d41c80859d9aabe9877aeaf3340dea6d13",
+      "category": "legacy-constructor-pattern",
+      "line": 13,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/Conversion.tl",
+      "contentHash": "aab69d87217fca05aad5713c694b144bc20a33b01a13d71205ac632589460f2d",
+      "category": "legacy-constructor-pattern",
+      "line": 30,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/Either.tl",
+      "contentHash": "c4915e4d82e9e4e793d50c3ea64f355b7c445afcffd3a432140eadab4b48462d",
+      "category": "legacy-constructor-pattern",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/List.tl",
+      "contentHash": "0191d8d41e95ae39195e6f6d000909e626db3d5858278b59be5cc978b9d7e613",
+      "category": "legacy-constructor-pattern",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/Maybe.tl",
+      "contentHash": "9d61e92637f34c8f181a0c9fa466d14a1e1856ce61516782a498d5957b1b8198",
+      "category": "legacy-constructor-pattern",
+      "line": 16,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/Nat.tl",
+      "contentHash": "8f51704444af694790b5ce42741aa01b00df1f9f9a0e48d37652641d179b5e5c",
+      "category": "legacy-constructor-pattern",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/NonEmpty.tl",
+      "contentHash": "8af25374ad971b688703524b721005ef48b75de3c7b5b9c7e65e4f4bba0d7b7e",
+      "category": "legacy-constructor-pattern",
+      "line": 14,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/Numeric.tl",
+      "contentHash": "fbcf5f6e053df36f298b70034c5ea84615f44c6001fbc7547832ab902bb31c74",
+      "category": "uppercase-instance-tag",
+      "line": 14,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "category": "lowercase name"
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Instances/Pair.tl",
+      "contentHash": "296f8bcf76cc6ec2312c6fd1100aa2e4873a2e5846ea9d77627ad4f4e27f7cd8",
+      "category": "legacy-constructor-pattern",
+      "line": 15,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Instances/Tree.tl",
+      "contentHash": "68b3aeb57fb2a45d7c06b685553b28e998fe7f9a5ed8581ef6a862d83183a664",
+      "category": "legacy-constructor-pattern",
+      "line": 15,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Math/LinAlg.tl",
+      "contentHash": "0d095cf1b78ed16bec24dc51f3bef345a31c8d18c006dd2a34af90e71286a5d1",
+      "category": "uppercase-instance-tag",
+      "line": 26,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "category": "lowercase name"
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/Repr.tl",
+      "contentHash": "6dce714156d9994a07f4deb90d3c224391f07d4d9fe4e706edcc4a7df6101a9a",
+      "category": "legacy-constructor-pattern",
+      "line": 10,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Str.tl",
+      "contentHash": "7376b54797289d99e6cbd33a4e6fa63a463bfd414e24723f9a8a605a4ff0de35",
+      "category": "legacy-module-export",
+      "line": 5,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "("
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "lib/String.tl",
+      "contentHash": "7ec1716badd05f2c6110012bd14decefbab758aa9d9b7c4aa7bbfed0d15bca00",
+      "category": "legacy-constructor-pattern",
+      "line": 112,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/System/Path.tl",
+      "contentHash": "b2b7da278ecaf8cc314c030758d7446c03b458aa9aedeca169ee8b864ec3a4d1",
+      "category": "legacy-constructor-pattern",
+      "line": 29,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/System/Time.tl",
+      "contentHash": "c0c83ec757cbdf7a91d13c8e000c76ac7a516f960a062a492a0efe8b5ac75276",
+      "category": "legacy-constructor-pattern",
+      "line": 16,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "lib/Utf8.tl",
+      "contentHash": "2fcee571249de6a286468f41123a9c11ae7fc4d0900eee85064ebc2322e51e15",
+      "category": "legacy-constructor-pattern",
+      "line": 96,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "parsertests.tl",
+      "contentHash": "fee0f22db49ad77112ac2281a776c0b861bf5f017c03bea3f3b7170a27757eeb",
+      "category": "unannotated-type-binder",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ":"
+        }
+      ],
+      "actual": "Symbol \",\""
+    },
+    {
+      "path": "test1.tl",
+      "contentHash": "7f54aef6008c7f09a17fd53d69068146f0f10ca70c4cddd2a6e9c06168cfa900",
+      "category": "uppercase-function-name",
+      "line": 1,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "category": "lowercase name"
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "tests/awfy/AWFY_List.tl",
+      "contentHash": "c44eebceb202afa4a95187cb014ec24bc1f3e290aa49d1bc8e17d7df18a8c7f8",
+      "category": "legacy-constructor-pattern",
+      "line": 14,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/awfy/AWFY_Storage.tl",
+      "contentHash": "ef3c0f693029c712cf33d398aecdf1512f8ece463e94eed106daf3e91ced53d7",
+      "category": "legacy-constructor-pattern",
+      "line": 25,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/awfy/AWFY_Towers.tl",
+      "contentHash": "eeebb94e8f554ee741ca951692710bb49b8be7e5265753cde8b2c4a42214d34c",
+      "category": "legacy-constructor-pattern",
+      "line": 19,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/benchmarks/B02_PatternMatch.tl",
+      "contentHash": "051bdb0771120a510d0820ce18bf570cb44f922751e481ea7d7959146ae2cd62",
+      "category": "legacy-constructor-pattern",
+      "line": 6,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/benchmarks/B04_Dispatch.tl",
+      "contentHash": "c9131164e9c885b7b4a6e772d0e3f19c3eee48314d54811ceaa78dafd201f2b8",
+      "category": "legacy-constructor-pattern",
+      "line": 6,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/benchmarks/B05_Mixed.tl",
+      "contentHash": "bf3767378589a6b0e13ef47c4efabf210706e34a071bb78a2adbe5eabfec70af",
+      "category": "legacy-constructor-pattern",
+      "line": 12,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/future/F25_TargetRefinementInterop.tl",
+      "contentHash": "0c4bc7fce11a630f7426747f6b8f87ec311f31533045e921fa53bd920a4caa49",
+      "category": "missing-target-member-terminator",
+      "line": 19,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ";"
+        }
+      ],
+      "actual": "Symbol \"}\""
+    },
+    {
+      "path": "tests/conformance/negative/N01_RemovedRecordKeyword.tl",
+      "contentHash": "4caf23397a52a776c245aaf31f0580b9f1ecd1e95e548915cdd5866d89e1ccfb",
+      "category": "removed-record-declaration",
+      "line": 1,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "category": "declaration"
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "tests/conformance/negative/N20_MissingNamedEvidence.tl",
+      "contentHash": "15b282d905f9539aa7a5f91e89e3f3682cb1514e7ea824b24982f980e5ba98ac",
+      "category": "advanced-evidence-or-handler-application",
+      "line": 11,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ";"
+        }
+      ],
+      "actual": "Symbol \"[\""
+    },
+    {
+      "path": "tests/conformance/programs/C04_StructuresLaws.tl",
+      "contentHash": "b2493347039b3c78bde8548089c08cb285fcbee98f4fd69734667e607df4fb53",
+      "category": "legacy-constructor-pattern",
+      "line": 49,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/programs/C16_ModuleSurface.tl",
+      "contentHash": "ca1cf62b325aa98b849b7070aa2e423afa5cc948f4561f1ed9b8d353f071f97b",
+      "category": "legacy-module-export",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "("
+        }
+      ],
+      "actual": "Identifier"
+    },
+    {
+      "path": "tests/conformance/programs/C28_PointerMutableStorage.tl",
+      "contentHash": "21074b276f23207bb62dd035732731301e4a06e2f2bd5683117c04385e357292",
+      "category": "legacy-constructor-pattern",
+      "line": 13,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/programs/C33_DataCodeComposition.tl",
+      "contentHash": "48ac093ef9da21b465971e4b026d7a2e71e069f896b9cc932842f27e71b7f55b",
+      "category": "legacy-constructor-pattern",
+      "line": 22,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/programs/C40_UnicodeStringComposition.tl",
+      "contentHash": "9c8c5489473f1d4c2d651d45fe876376f7f318c8a3b1ff8400a25f941df82bca",
+      "category": "legacy-constructor-pattern",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/programs/C41_Utf8TextualComposition.tl",
+      "contentHash": "e4d35b0eee148567fb92c78362f804d41783a4328bce9e90f580d07f32b73bd0",
+      "category": "legacy-constructor-pattern",
+      "line": 33,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/programs/C42_StandardRaise.tl",
+      "contentHash": "c133c3e514de188b5f4b892add9f333ea21eb7fbf782e40367ce83a1da42b6b3",
+      "category": "legacy-constructor-pattern",
+      "line": 19,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/conformance/programs/C43_StandardEffectsComposition.tl",
+      "contentHash": "ad54c30f7d1ce3d0799ee8d2fca8b64f3e8a6cdafea89b9aa2577bba190745df",
+      "category": "legacy-constructor-pattern",
+      "line": 44,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/BCTest_Classes.tl",
+      "contentHash": "626fba2f7d17198ec91ae4108b011baf31a1c60e0321daaaba0ce139a8d2ce58",
+      "category": "legacy-constructor-pattern",
+      "line": 48,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/BCTest_Core.tl",
+      "contentHash": "77ffba03c89cb22d60723f6ed5b17f5149e7611f3b5264c7954ce54ffc7d0d19",
+      "category": "legacy-constructor-pattern",
+      "line": 173,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P02_ListOps.tl",
+      "contentHash": "dd80ccb1ce6fb1eb4e720da24c60708252472e45c425b250d46982a3e273f801",
+      "category": "legacy-constructor-pattern",
+      "line": 3,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P03_Showable.tl",
+      "contentHash": "e1208c91504c3167eaae9d7e57e8e7eee71ac25d84c9a0865b18ad7b26597afa",
+      "category": "legacy-constructor-pattern",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P04_Geometry.tl",
+      "contentHash": "b4a7e89167185105e81cc87a9ecc26d6c005177d5004625b4f7067521c902049",
+      "category": "legacy-constructor-pattern",
+      "line": 9,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P05/Main.tl",
+      "contentHash": "96f3d4de605c45e31831112b47ba36827038633e1adb48019247f871c75184c1",
+      "category": "legacy-constructor-pattern",
+      "line": 6,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P05/Stack.tl",
+      "contentHash": "f18f7d945d34d792ca325fb95f52cf64e527b0f88254ea7563ca0e7c791577d0",
+      "category": "legacy-constructor-pattern",
+      "line": 9,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P06/Eval.tl",
+      "contentHash": "94babffedb0c8bc9aaa6aae946dddd1e53e513498ad04ac3db2da9e71b10205c",
+      "category": "legacy-constructor-pattern",
+      "line": 5,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P09/Calc.tl",
+      "contentHash": "523fea1b83b126135bbd5f8351e2167dc8498554ed2a178215d1fdd8bec53d96",
+      "category": "legacy-constructor-pattern",
+      "line": 16,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P09/Token.tl",
+      "contentHash": "35b9edbb1c44c63924176520b72527df0eea53c91a4c2020f6eca4847c6924ce",
+      "category": "legacy-constructor-pattern",
+      "line": 5,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P10_StressTest.tl",
+      "contentHash": "fcf3067f408304f6fb663980209a7d542cc264475f3d431f0b881d0cfec49c1b",
+      "category": "legacy-constructor-pattern",
+      "line": 25,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P10_mini.tl",
+      "contentHash": "201c63c24e22a0baa8628477a4a1ed69c8f79074fbee941985f5f00decec5a1b",
+      "category": "legacy-constructor-pattern",
+      "line": 25,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P11_Records.tl",
+      "contentHash": "0a87151242656552987ad50b22c764de9ad28aa2253a305b5e24cd4a67ed2fac",
+      "category": "legacy-constructor-pattern",
+      "line": 38,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P24_ClassSubtyping.tl",
+      "contentHash": "47c96ac6eb7cfc966fd864777ec716b530020e94db83d4835869de2dbd332b47",
+      "category": "legacy-constructor-pattern",
+      "line": 26,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P25_Strings.tl",
+      "contentHash": "4604bcec189350506dd2e2aad9db3867c9a4773af25130352e1e4893ef4f598e",
+      "category": "legacy-constructor-pattern",
+      "line": 4,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P27_ParamRepr.tl",
+      "contentHash": "fcc5ea54a416deb20c13921b68ffc3740b577a41074fd9553b44096f77fc0d16",
+      "category": "legacy-constructor-pattern",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P32_EffectHandlers.tl",
+      "contentHash": "146ed9872553bceae14ae1241b41b953ce9126dd3f2fab3f5e74766a43dff112",
+      "category": "advanced-evidence-or-handler-application",
+      "line": 44,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "in"
+        }
+      ],
+      "actual": "Symbol \"[\""
+    },
+    {
+      "path": "tests/programs/P35_GADTs.tl",
+      "contentHash": "9cd59985f1f69714e37c184b4f378874e59bb42bd7f260313fb40e1758fdf499",
+      "category": "legacy-constructor-pattern",
+      "line": 12,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P35_NewSyntax.tl",
+      "contentHash": "0bf04918ca86918f696d9f8a78c87b80f089d56bdef79418a9632f4752ae08b3",
+      "category": "legacy-constructor-pattern",
+      "line": 106,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P39_Phase0_Foundations.tl",
+      "contentHash": "c866cc09eeed75a935e897145b6bd1b2520f31eb5310465a0e18255a4ba31779",
+      "category": "legacy-constructor-pattern",
+      "line": 29,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P40_Phase1_ClosedElaboration.tl",
+      "contentHash": "f0f10a57f4eee14176dde118ed20a46e6cd2e7ddd71d74bf59caa46e945b06f2",
+      "category": "legacy-constructor-pattern",
+      "line": 29,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P41B_Phase2_FirstClassTypeConstructor.tl",
+      "contentHash": "9910f807ce3c17ea9cb57e19a99b798f9528c0ef0f72282f1b3ac5ed7f1d36c9",
+      "category": "legacy-constructor-pattern",
+      "line": 7,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P41_Phase2_PiUniverses.tl",
+      "contentHash": "c5e8102ce73e33676a28e0e5f1e7416d64f4bd173e1258faa9b750e368486c05",
+      "category": "legacy-constructor-pattern",
+      "line": 28,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P42_Phase2_EqualitySubtyping.tl",
+      "contentHash": "46ae00d29847a2ebcd59101b18e037ebd62fcac036f8156e59abc62e924d3caf",
+      "category": "legacy-constructor-pattern",
+      "line": 22,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P44_Phase3_DependentTelescopes.tl",
+      "contentHash": "a2e518bfc56d99365cf93791aa125305186adb647f58ad4ac0e71a772a18aa1d",
+      "category": "legacy-constructor-pattern",
+      "line": 11,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P46_Phase3_GADTRefinement.tl",
+      "contentHash": "ba7a8da0e2aeb23e4180f2a131d7f0323b57658fc0e0bf6698bdea15e53b8170",
+      "category": "legacy-constructor-pattern",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P47_Phase3_EqualityRefinement.tl",
+      "contentHash": "888a53039d897fb00b74358166821b74043b2afc45b76f3f6740053b8004ffee",
+      "category": "legacy-constructor-pattern",
+      "line": 30,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P48_Phase4_EvidenceLaws.tl",
+      "contentHash": "f7d21225574053f2e8cd504384715c6686931fd87ac4c55f6a67a41d48c2630f",
+      "category": "advanced-evidence-or-handler-application",
+      "line": 55,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ","
+        }
+      ],
+      "actual": "Symbol \"[\""
+    },
+    {
+      "path": "tests/programs/P50_Phase4_EvidenceResolution.tl",
+      "contentHash": "fb390d3593d5bdd66d74add78b797117c9422fce4d41289920fa349e1294dcee",
+      "category": "advanced-evidence-or-handler-application",
+      "line": 66,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": ","
+        }
+      ],
+      "actual": "Symbol \"[\""
+    },
+    {
+      "path": "tests/programs/P59_DeclarativeNativeComposition.tl",
+      "contentHash": "d7729998d6002ce17226d54c665ef989c21230a4d8ae565ef42a3337008cb4e6",
+      "category": "legacy-constructor-pattern",
+      "line": 20,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P62_Phase7_ClassDispatch.tl",
+      "contentHash": "29dc4e5ddfc365181fda65665bce20db4c2fc6f8d78d5894c4b970c51ed0634a",
+      "category": "legacy-constructor-pattern",
+      "line": 31,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P64_Phase7_ImmutableArrays.tl",
+      "contentHash": "0a3c48fa76eff4f745c554c707d44d1f8134e8a2ee669193dcbde9245483e619",
+      "category": "legacy-constructor-pattern",
+      "line": 17,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P71_Phase7C_OwnershipAliasing.tl",
+      "contentHash": "74a5ec0a70c1f5260f404014838ea5864df9ae6794dd7700cab95cf311dbd57c",
+      "category": "legacy-constructor-pattern",
+      "line": 10,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P72_Phase7C_ReconstructionReuse.tl",
+      "contentHash": "aef32b2aae389bc4e7004d4bc4f559262787047c6abc5b222ef379e5f96d2c5f",
+      "category": "legacy-constructor-pattern",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P73_Phase7C_ClosureEffects.tl",
+      "contentHash": "5821231d40a732e3d84af15e986897c1ae80b53cf68bee843b16d4f6cc383963",
+      "category": "legacy-constructor-pattern",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P74_Phase7C_MutableOwnership.tl",
+      "contentHash": "54b0f8523716227604939fc033586915d976f6ed0a208bcf2b5ccc8839e918ed",
+      "category": "legacy-constructor-pattern",
+      "line": 9,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P75_Phase7C_AllocationSoak.tl",
+      "contentHash": "ca85d346e0e99b497bf238dc49941d21896fe5a8f1c06b0daa5bcf03401aba50",
+      "category": "legacy-constructor-pattern",
+      "line": 9,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P77_Phase7D_OwnershipTransfers.tl",
+      "contentHash": "0677de4b7cd0f4e2784801b6b6d1a77399421299ce45d1e624cee19c2fd7a673",
+      "category": "legacy-constructor-pattern",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P78_Phase7D_AggregateOwnership.tl",
+      "contentHash": "4c0cf1794cda18c037bfc16b34527ccc8a252c28f74909b64f92cbfb3f02f59b",
+      "category": "legacy-constructor-pattern",
+      "line": 13,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P81_Phase7F_ControlFlowReuse.tl",
+      "contentHash": "84881bdec3aee9786390f46f658f118d3b98b2aaab699e17a872562c1d21bb3f",
+      "category": "legacy-constructor-pattern",
+      "line": 11,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P82_Phase7F_BorrowedJoinAliases.tl",
+      "contentHash": "7be5a2fe1fd80f956d209190c3ebf0cc65b59fbfe1d840995b33cbd48786a6df",
+      "category": "legacy-constructor-pattern",
+      "line": 10,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P83_DependentSchemeIdentities.tl",
+      "contentHash": "cc286dc085d89d157f31ed38fa5aad65aade4fbd8a0fa58078636995999df2bf",
+      "category": "legacy-constructor-pattern",
+      "line": 29,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P84_PolymorphicDependentSchemes.tl",
+      "contentHash": "917304343fe89637192cba14586d6cafc75cafaad7a3d26f0cda1a310dafaa69",
+      "category": "legacy-constructor-pattern",
+      "line": 35,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P85_Phase7_UnicodeStrings.tl",
+      "contentHash": "1a6c2036e48d90de0af78a34c80288a4c4a31c35efa5fb772a54c5617ff30e6d",
+      "category": "legacy-constructor-pattern",
+      "line": 12,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P86_Phase7_Utf8Interop.tl",
+      "contentHash": "79e2c2532f45d6b5d2e7c7b7938b739a6dd956fc54aef23aac019f85342605fb",
+      "category": "legacy-constructor-pattern",
+      "line": 11,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P87_EffectLibrary.tl",
+      "contentHash": "7de7d0319ebfad3f00b40a6acd652744a1bfd0246ffa9610de96752ec8d8c07e",
+      "category": "legacy-constructor-pattern",
+      "line": 35,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P88_NativeFileSystem.tl",
+      "contentHash": "30f0fa727130f8e1ec91a1c93db13f3898f84da7eee84b72abc57c64286cfd71",
+      "category": "legacy-constructor-pattern",
+      "line": 15,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/P89_PositiveRecursiveScc.tl",
+      "contentHash": "0c5a4e66185ffc300600e859186a6666433286fc9381840beff181a6e0759e92",
+      "category": "legacy-constructor-pattern",
+      "line": 11,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/neg/neg_absurd_pattern.tl",
+      "contentHash": "93c29aa769957b7b759aefcdb8f48063733c2f0ac1cb0dca68a6ebc324371fc3",
+      "category": "legacy-constructor-pattern",
+      "line": 7,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/programs/neg/neg_non_positive.tl",
+      "contentHash": "edac6a2723cfe9c40c4b28191b9ac06d810362c8577dfb4ad948078076d24832",
+      "category": "legacy-constructor-pattern",
+      "line": 8,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    },
+    {
+      "path": "tests/repl/REPL_Library.tl",
+      "contentHash": "706fba2e70ca3d12841eaef33c75d3b78266fba6d6f70d456a4f047c7c5e934a",
+      "category": "legacy-constructor-pattern",
+      "line": 9,
+      "code": "TLC-PARSE-0001",
+      "expected": [
+        {
+          "spelling": "->"
+        }
+      ],
+      "actual": "Symbol \"(\""
+    }
+  ]
+}

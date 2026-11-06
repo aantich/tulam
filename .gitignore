@@ -28,6 +28,7 @@ Thumbs.db
 
 # Generated conformance reports
 tests/conformance/results/
+tests/syntax/results/
 __pycache__/
 *.py[cod]
 

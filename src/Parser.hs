@@ -18,14 +18,12 @@ import Text.Parsec.Prim (many)
 -- import qualified Text.Parsec.Expr as Ex  -- replaced by Pratt parser
 import Text.Parsec.Char (string)
 
--- import Text.Parsec.String (parseFromFile)
 import Control.Applicative ((<$>), liftA2)
 import Control.Monad (foldM, guard)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State.Strict
 
-import qualified Data.Text.IO as T (readFile)
 import qualified Data.Text as L
 
 import qualified Data.Vector.Unboxed as U
@@ -1676,19 +1674,6 @@ parseExpr s = runParserT (contents pExpr) initialParserState "<stdin>" s
 -- give a text and then parse it - need to store source for error reporting
 -- parseWholeFile s fn = runParserT (contents toplevel) initialParserState fn s
 
--- parse a given file
-parseToplevelFile :: String -> IntState (Either ParseError [Expr])
-parseToplevelFile name = parseFromFile (contents pToplevel) name initialParserState
-
-parseFromFile :: Parser a -> String -> ParserState -> IntState (Either ParseError a)
--- redefining parse from file to work with our state - just a quick and dirty fix
-parseFromFile p fname st
-    = liftIO (T.readFile fname) >>= runParserT p st fname
-             
-    
-    
-    
-   
 -- used to show syntax errors together with source (first argument)
 showSyntaxError :: L.Text -> ParseError -> String
 showSyntaxError s err =

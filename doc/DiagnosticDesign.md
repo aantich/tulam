@@ -3,8 +3,8 @@
 This document is the normative contract for compiler diagnostics, compiler
 events, optimization remarks, source provenance, and machine-readable output.
 It refines the pipeline and tooling rules in `LanguageDesign.md`,
-`TargetDesign.md`, and `ImplementationPlan.md`; it does not define language
-syntax or static semantics.
+`TargetDesign.md`, `CompilerArchitecture.md`, and `ImplementationPlan.md`; it
+does not define language syntax or static semantics.
 
 ## 1. Goals
 
@@ -119,9 +119,10 @@ Each semantic transformation may record an origin relation:
 - **synthetic**: output has no direct source, but names the generating pass and
   enclosing declaration.
 
-Origins flow through Surface, closed Stage-R, RuntimeCore, target IR, LLVM
-debug maps, and runtime stack frames. A pass must not silently replace a known
-origin with `SourceInteractive`.
+Origins flow through lossless syntax, source HIR, resolved HIR, the elaboration
+database, closed Stage-R, RuntimeCore, target IR, LLVM debug maps, and runtime
+stack frames. A pass must not silently replace a known origin with
+`SourceInteractive`.
 
 `RuntimeCoreProgram.runtimeOrigins` carries the complete Stage-R `ElabOrigin`,
 not only its primary `SourceInfo`. Creating a specialized declaration appends a
@@ -136,20 +137,64 @@ Until exact expression ranges are migrated, declaration-level point locations
 are valid foundation data. Backends must accept richer spans without changing
 their public diagnostic contracts.
 
-## 6. Stage and Pass Registry
+## 6. Architecture and Execution Registry
 
-`Compiler.Stage` is the inventory of compiler stages and executable passes.
+`Compiler.Stage` is the machine-readable inventory of compiler stages, passes,
+analyses, gates, queries, and providers. Its categories and dependency rules
+are defined by `CompilerArchitecture.md`.
 Every stage has:
 
 - stable ID and display label;
-- pipeline order;
+- declared predecessor/output contract and pipeline order;
 - owner module/provider;
 - status: `implemented`, `foundation`, or `planned`.
 
 Every executable pass has a stable pass ID, stage, kind, owner, and status.
 Pipeline execution uses `runRegisteredPass`; an unknown ID emits an internal
 diagnostic. Registry validation runs in unit tests and the batch-driver startup
-boundary.
+boundary. Kinds distinguish stage transitions, transforms, analyses,
+verification gates, compiler queries, and providers. Each entry declares typed
+input/output contracts and predecessors. Contract identities, representation
+owners, and predecessor edges are declared explicitly; neither descriptor list
+order nor a generated name defines the dependency graph. Validation rejects
+unknown nodes, backward representation edges, cycles, disconnected contracts,
+and kind/output mismatches. Every nonexternal input must be supplied by a
+declared predecessor. Reordering the inventory cannot change its meaning.
+An operation may carry an earlier input through explicitly, but may not create
+an earlier representation alongside an otherwise valid later output.
+The stage commands and trace events expose these fields.
+
+An operation's display/diagnostic stage is distinct from the stage owning its
+input/output representation. LIR ownership passes consume LIR after lowering;
+shared optimizer passes independently consume verified RuntimeCore. Rechecking
+optimized RuntimeCore or reuse-adjusted NativeCore does not move backward in the
+representation graph. Separate gates (`clm.verify-optimized` and
+`ownership.verify-reuse`) distinguish those invocations from their initial
+verification gates. A registry entry remains `foundation` when its intended
+boundary is still embedded in a transitional operation rather than executed
+independently through `runRegisteredPass`.
+
+The immutable input boundary runs `input.normalize`, `input.acquire`,
+`input.publish`, and `input.verify` as distinct registered operations.
+Publication failures use stable `TLC-SOURCE-0001` through
+`TLC-SOURCE-0012` identities for duplicate, absent, unplanned, stale,
+misclassified, ambiguously owned, invalid-interface, duplicate package-manifest,
+and acquisition failures. `TLC-SOURCE-0013` reports malformed UTF-8 when a
+syntax consumer decodes exact snapshot bytes. All source acquisition and
+decoding failures are input-stage diagnostics, including standalone and
+standard-library compilation.
+Canonical snapshot ranges are revision-bound byte ranges; legacy
+`SourceInfo` point locations remain a temporary adapter until lossless syntax
+adopts `DocumentSpan` throughout diagnostics. The lossless syntax boundary
+already carries revision-bound byte spans, expected categories/spellings, actual
+token kinds, recovery actions, and enclosing syntax IDs in `SyntaxDiagnostic`;
+its data-only JSON serialization preserves those fields. Other legacy producers
+remain subject to the same migration.
+
+Every analysis and gate likewise has a stable ID, owner, input contract, output
+certificate/capability, and status. Registry validation rejects a dependency
+edge that points backward in the architecture DAG or a provider that declares
+a source/HIR/elaboration input.
 
 `foundation` means the stage contract, diagnostic identity, provider boundary,
 and test hook exist, while some intended behavior or provenance is incomplete.
@@ -332,7 +377,7 @@ phase ordering.
 
 | Phase | Scope | Status |
 |-------|-------|--------|
-| D0 | source/span types, stage/pass registry, stable codes | implemented |
+| D0 | source/span types, immutable document/input identities, stage/pass registry, stable codes | implemented; legacy point-span deletion waits for lossless syntax |
 | D1 | structured diagnostics/events and human/short/JSONL/SARIF renderers | implemented |
 | D2 | batch commands, shell controls, ANSI policy, exit status, ICE boundary | implemented |
 | D3 | parser, environment, safety, type, elaboration, and CLM producers | implemented; exact expression ranges remain foundation data |

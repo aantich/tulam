@@ -118,6 +118,20 @@ def validate_catalog(catalog: dict[str, Any]) -> None:
     if len(source_files) != len(set(source_files)):
         raise ValueError("each conformance case must use a distinct source program")
 
+    # Syntax-only migration evidence remains visible in the authoritative source
+    # inventory. It cannot count as native conformance or waive an existing row.
+    syntax_programs = catalog.get("syntaxMigrationPrograms", [])
+    for program in syntax_programs:
+        if not (ROOT / program["file"]).is_file():
+            raise ValueError(f"missing syntax migration source: {program['file']}")
+        if program["id"] in case_ids or program["file"] in source_files:
+            raise ValueError("syntax migration sources must have distinct inventory identities")
+        if any(feature not in features for feature in program["features"]):
+            raise ValueError("syntax migration source names an unknown feature")
+        acceptance = program.get("plannedAcceptance", {})
+        if acceptance.get("syntax") != "strict-complete" or acceptance.get("llvm", {}).get("assertions", 0) <= 0:
+            raise ValueError("syntax migration programs must retain planned strict/native acceptance")
+
     coverage: dict[str, set[str]] = {feature_id: set() for feature_id in features}
     family_cases: dict[str, set[str]] = {family_id: set() for family_id in families}
     for case in cases:

@@ -265,7 +265,15 @@ implied by its source-root-relative path:
 src/Matrix/Dense.tl  ->  module Matrix.Dense;
 ```
 
-Project planning rejects:
+The input stage first enumerates every candidate, assigns a logical
+package/source-root-relative `DocumentId`, acquires exact immutable bytes, and
+publishes one verified source world. It does not parse module headers. The
+post-publication module-index compatibility bridge currently enforces the
+following rules; the canonical lossless module/declaration index will take
+over this same contract without changing it.
+
+Input acquisition rejects a missing, unreadable, unstable, escaping, or
+ambiguously owned source. Module indexing rejects:
 
 - a missing source root;
 - a source file without the canonical module header;
@@ -354,13 +362,17 @@ structured fields.
 
 ## 10. Diagnostics and Passes
 
-The project stage owns stable `TLC-PROJECT-0001` through
-`TLC-PROJECT-0021` diagnostics. The pass registry includes:
+Project selection and graph validation own stable `TLC-PROJECT-0001` through
+`TLC-PROJECT-0021`. Immutable acquisition/publication owns
+`TLC-SOURCE-0001` through `TLC-SOURCE-0012`. The pass registry includes:
 
 ```text
 project.discover
 project.manifest
-project.resolve
+input.normalize
+input.acquire
+input.publish
+input.verify
 project.graph
 project.lock
 project.plan

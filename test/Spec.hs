@@ -33,6 +33,8 @@ import CaseOptimization (positivityCheckPass, terminationCheckPass, coverageChec
 import TypeElaborate (elaborateExpr, elaborateLambda, typeOfExpr)
 import LLVMSpec (llvmTests)
 import PipelineArchitectureSpec (pipelineArchitectureTests)
+import SourceInputSpec (sourceInputTests)
+import SyntaxSpec (syntaxTests)
 import ClassDispatch (ClassDispatchPlan(..), methodDispatcherName,
                       methodImplementationName, rewriteClassCalls,
                       rewriteClassImplementation)
@@ -79,7 +81,7 @@ import qualified Data.ByteString.Lazy.Char8 as LazyByteString
 import qualified Data.Binary as Binary
 import Interface
   ( StdlibCache(..), StdlibModule(..), cacheVersion
-  , stdlibCacheMatchesModules
+  , hashSource, stdlibCacheMatchesModules
   )
 -- Helper: load all modules from lib/ into state, return the state
 setupEnv :: IO InterpreterState
@@ -175,6 +177,8 @@ main :: IO ()
 main = do
     st <- setupEnv
     hspec $ do
+        sourceInputTests
+        syntaxTests
         describe "Provider bootstrap registry" $ do
             it "registers native aliases without duplicate names" $ do
                 validateProviderRegistry builtinProviderRegistry `shouldBe` []
@@ -1755,9 +1759,9 @@ main = do
                     let cache = StdlibCache
                           { scVersion = cacheVersion
                           , scModules =
-                              [ StdlibModule "Prelude" "lib/Prelude.tl" 1
-                              , StdlibModule "Base" "lib/Base.tl" 2
-                              , StdlibModule "Removed" "lib/Removed.tl" 3
+                              [ StdlibModule "Prelude" "lib/Prelude.tl" (hashSource "one")
+                              , StdlibModule "Base" "lib/Base.tl" (hashSource "two")
+                              , StdlibModule "Removed" "lib/Removed.tl" (hashSource "three")
                               ]
                           , scEnvironment = initialEnvironment
                           , scModuleEnvironment = emptyModuleEnv
@@ -5678,7 +5682,7 @@ main = do
             it "keeps unparseable dependencies in the compilation plan" $ do
                 let path = "test/fixtures/module-system/Unparseable.tl"
                 result <- resolveAllDeps ["test/fixtures/module-system"] Set.empty [path]
-                result `shouldBe` [(path, path)]
+                result `shouldBe` Right [(path, path)]
 
             it "detects cycles in dependency graph" $ do
                 let graph = Map.fromList

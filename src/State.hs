@@ -41,6 +41,8 @@ import Compiler.JITWorker (JITWorker)
 import Compiler.Toolchain (ToolchainBundle)
 import Compiler.SemanticType (SemanticTypeDescriptor, publicTypeDescriptor)
 import Compiler.TargetProvider (MemoryProfile(..))
+import Compiler.Source.Snapshot (ContentHash)
+import Compiler.Source.Provider (SourceSession, newSourceSession)
 
 type NameMap = HashMap Name
 type LTProgram = [(Expr, SourceInfo)]
@@ -605,7 +607,7 @@ data InterpreterState = InterpreterState {
     -- | Source text per loaded file, for error display
     loadedSources :: HashMap FilePath Text,
     -- | Source hashes per module, for dependency hash tracking in cache
-    moduleSourceHashes :: HashMap String Int,
+    moduleSourceHashes :: HashMap String ContentHash,
     -- Type checker error count (per-module, reset before each typecheck pass)
     tcErrorCount   :: !Int,
     -- Two-phase compilation: per-module saved state after Phase 1
@@ -621,6 +623,7 @@ data InterpreterState = InterpreterState {
     compilationBlocked :: Maybe String
     , diagnosticBuffer :: [Diagnostic] -- batch SARIF aggregation, in emission order
     , replWorker :: Maybe JITWorker
+    , inputSourceSession :: Maybe SourceSession
     , replToolchainBundle :: Maybe ToolchainBundle
     , replSubmissionCount :: !Int
     , replArtifactDirectory :: Maybe FilePath
@@ -653,6 +656,7 @@ emptyIntState = InterpreterState {
     compilationBlocked = Nothing,
     diagnosticBuffer = [],
     replWorker = Nothing,
+    inputSourceSession = Nothing,
     replToolchainBundle = Nothing,
     replSubmissionCount = 0,
     replArtifactDirectory = Nothing,
@@ -803,7 +807,9 @@ maxEvalDepth :: Int
 maxEvalDepth = 1000
 
 initializeInterpreter :: IO InterpreterState
-initializeInterpreter = return $ InterpreterState {
+initializeInterpreter = do
+  session <- newSourceSession
+  return $ InterpreterState {
     currentFlags = defaultFlags,
     parsedModule = [],
     currentSource = "",
@@ -819,6 +825,7 @@ initializeInterpreter = return $ InterpreterState {
     compilationBlocked = Nothing,
     diagnosticBuffer = [],
     replWorker = Nothing,
+    inputSourceSession = Just session,
     replToolchainBundle = Nothing,
     replSubmissionCount = 0,
     replArtifactDirectory = Nothing,
@@ -1841,7 +1848,13 @@ runRegisteredPass ident action = case lookupPass ident of
     let passFields =
           [("pass", unPassId ident)]
           ++ [("source", currentSourceFile sourceState) | not (Prelude.null (currentSourceFile sourceState))]
-          ++ [("status", show (passStatus descriptor)), ("owner", passOwner descriptor)]
+          ++ [ ("status", show (passStatus descriptor))
+             , ("kind", show (operationKind descriptor))
+             , ("owner", passOwner descriptor)
+             , ("inputs", renderContracts (operationInputs descriptor))
+             , ("outputs", renderContracts (operationOutputs descriptor))
+             , ("predecessors", renderPredecessors (operationPredecessors descriptor))
+             ]
         isLibraryPass = "lib/" `Data.List.isPrefixOf` currentSourceFile sourceState
     when (verbosity flags >= Verbose
           || (verbosity flags >= Normal && diagnosticDetail flags >= DetailDetailed
@@ -1850,6 +1863,9 @@ runRegisteredPass ident action = case lookupPass ident of
         (unPassId ident) ("finished " ++ passLabel descriptor) (Just seconds)
         passFields
     pure result
+  where
+    renderContracts = Data.List.intercalate "," . Prelude.map unContractId
+    renderPredecessors = Data.List.intercalate "," . Prelude.map unPassId
 
 -- | Output a compiler progress/status message at a given verbosity threshold.
 compilerMsg :: Verbosity -> String -> IntState ()
@@ -1907,3 +1923,14 @@ getAllLogs = lift Log.getAllLogs
 
 showAllLogs :: IntState ()
 showAllLogs = State.getAllLogs >>= \logs -> liftIO (mapM_ (putStrLn . ppr) logs)
+
+-- Acquire once per host session; reset/rollback preserves this operational supply.
+getSourceSession :: IntState SourceSession
+getSourceSession = do
+  state <- get
+  case inputSourceSession state of
+    Just session -> pure session
+    Nothing -> do
+      session <- liftIO newSourceSession
+      modify (\s -> s { inputSourceSession = Just session })
+      pure session

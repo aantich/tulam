@@ -18,7 +18,6 @@ import State
 import Control.Monad (zipWithM_, void, when, forM_, unless)
 import Data.List (intercalate, sort, sortBy, isPrefixOf)
 
-import qualified Data.Text.IO as T (readFile)
 import qualified Data.Text as T
 import qualified Data.Text.Lazy as TL
 
@@ -28,8 +27,9 @@ import ElabCore (ElabLambda(..), validateStageRExpr)
 import Logs
 import Util.PrettyPrinting as TC
 import ModuleSystem
-  ( loadModuleTree, loadFileQuiet, loadResolvedModules, resolveAllDeps
-  , runParseOnly, extractModuleKey, baseModulePath, runModulePasses
+  ( loadModuleTree, loadFileQuiet, loadResolvedModules, loadResolvedSnapshots
+  , reportSourceAcquisitionProblem, resolveAllDeps, resolveAllDepSnapshots
+  , baseModulePath, runModulePasses
   )
 import Project
 import qualified Data.Set as Set
@@ -43,6 +43,18 @@ import Compiler.REPL
 import Compiler.JITWorker (JITWorkerFailure(..))
 import Compiler.Toolchain (discoverToolchainBundle, toolchainLLVMVersion, toolchainRoot)
 import Compiler.BuiltinProviders (loadBuiltinProvider, lookupBuiltinProvider)
+import Compiler.Input
+  ( CompilationOperation(..)
+  , CompilationRequest(..)
+  , RootRequest
+  , FrontendOptions(..)
+  , ArtifactOptions(..)
+  , ArtifactOptimization(..)
+  , ArtifactDebugInfo(..)
+  , FeedbackOptions(..)
+  , OperationalOptions(..)
+  , TargetRequest(..)
+  )
 
 import Text.Pretty.Simple (pPrint, pShow)
 
@@ -494,14 +506,7 @@ processCommand (":explain":code:_) = case explainDiagnosticCode code of
 processCommand (":explain":_) = emitDiagnosticNow $
     addHelp "Use :explain TLC-AREA-NNNN." (mkDiagnostic "TLC-CLI-0001" stageDriver
       SeverityError GeneralDiagnostic SourceInteractive "missing diagnostic code" "")
-processCommand (":stages":_) = liftIO $ mapM_ printStage allStages
-  where
-    printStage descriptor = do
-      putStrLn $ unStageId (stageId descriptor) ++ "\t" ++ show (stageStatus descriptor)
-        ++ "\t" ++ stageLabel descriptor ++ "\t" ++ stageOwner descriptor
-      mapM_ printPass [pass | pass <- allCompilerPasses, passStage pass == stageId descriptor]
-    printPass descriptor = putStrLn $ "  " ++ unPassId (passId descriptor) ++ "\t"
-      ++ show (passStatus descriptor) ++ "\t" ++ passLabel descriptor
+processCommand (":stages":_) = liftIO $ mapM_ printRegisteredStage allStages
 processCommand (":report":_) = printCompilerReport
 
 -- T1.5 diagnostic retained under its original command name for compatibility.
@@ -648,6 +653,7 @@ resetReplSession = do
           { currentFlags = currentFlags old
           , replCompilerRoot = replCompilerRoot old
           , replNoStdlib = replNoStdlib old
+          , inputSourceSession = inputSourceSession old
           , replToolchainBundle = replToolchainBundle old
           , libSearchPaths = case replCompilerRoot old of
               Just root -> [root </> "lib"]
@@ -994,18 +1000,17 @@ loadFileAttempt nm = do
             searchPaths = withPath parentDir
               (withPath fileDir (libSearchPaths snapshot))
             loaded = Set.fromList (Map.keys (loadedModules (currentModuleEnv snapshot)))
-        fileText <- liftIO (T.readFile nm)
-        parsed <- liftIO (runParseOnly fileText nm)
-        case parsed of
-          Right expressions -> do
-            let entryKey = maybe nm id (extractModuleKey expressions)
-            if Set.member entryKey loaded
-              then logProgress ("Module already loaded: " ++ nm) >> pure True
-              else do
-                plan <- liftIO (resolveAllDeps searchPaths loaded [nm])
-                compileTransactional snapshot searchPaths
-                  (if Prelude.null plan then [(entryKey, nm)] else plan)
-          Left _ -> compileTransactional snapshot searchPaths [(nm, nm)]
+        session <- getSourceSession
+        resolved <- liftIO (resolveAllDepSnapshots session searchPaths loaded [nm])
+        case resolved of
+          Left problem -> do
+            reportSourceAcquisitionProblem problem
+            attempted <- get
+            put snapshot { diagnosticBuffer = diagnosticBuffer attempted }
+            pure False
+          Right plan | Prelude.null plan ->
+            logProgress ("Module already loaded: " ++ nm) >> pure True
+          Right plan -> compileTransactional snapshot searchPaths plan
   where
     compileTransactional snapshot searchPaths plan = do
       put snapshot
@@ -1014,7 +1019,7 @@ loadFileAttempt nm = do
         , compilationBlocked = Nothing
         }
       logProgress $ "Loading file: " ++ nm
-      loadResolvedModules plan
+      loadResolvedSnapshots plan
       attempted <- get
       if tcErrorCount attempted == 0 && compilationBlocked attempted == Nothing
         then do
@@ -1105,20 +1110,25 @@ configureReplProject options compilerRoot = do
         | otherwise -> reportProblem snapshot issue
       Right projectPath -> do
         flags <- currentFlags <$> get
+        session <- getSourceSession
         loaded <- runRegisteredPass (PassId "project.manifest") $
-          liftIO (loadProjectManifest flags compilerRoot projectPath)
+          liftIO (loadProjectManifest session flags compilerRoot projectPath)
         case loaded of
           Left issue -> reportProblem snapshot issue
           Right manifest -> do
             let config = projectConfig manifest
-            case (selectProduct config (driverProduct options),
-                  selectProfile config (driverProfile options)) of
-              (Left issue, _) -> reportProblem snapshot issue
-              (_, Left issue) -> reportProblem snapshot issue
-              (Right product, Right profile) -> do
-                planned <- runRegisteredPass (PassId "project.resolve") $
-                  liftIO (resolveProjectBuild flags compilerRoot manifest product profile
-                    (driverOffline options))
+            selection <- runRegisteredPass (PassId "input.normalize") $ pure $ do
+              product <- selectProduct config (driverProduct options)
+              profile <- selectProfile config (driverProfile options)
+              roots <- projectRootRequests product
+              let request = projectCompilationRequest options ReplOperation flags
+                    roots profile
+              pure (product, profile, request)
+            case selection of
+              Left issue -> reportProblem snapshot issue
+              Right (product, profile, request) -> do
+                planned <- runProjectInputPipeline flags compilerRoot manifest product profile
+                  request (driverOffline options)
                 case planned of
                   Left issue -> reportProblem snapshot issue
                   Right plan -> installPlan snapshot config plan
@@ -1127,7 +1137,7 @@ configureReplProject options compilerRoot = do
       let source = if Prelude.null (projectProblemPath issue)
             then SourceInteractive
             else SourceInfo 0 0 (projectProblemPath issue) ""
-      emitDiagnosticNow $ mkDiagnostic (projectProblemCode issue) stageProject
+      emitDiagnosticNow $ mkDiagnostic (projectProblemCode issue) (projectProblemStage issue)
         SeverityError GeneralDiagnostic source (projectProblemTitle issue)
         (projectProblemMessage issue)
       attempted <- get
@@ -1145,7 +1155,7 @@ configureReplProject options compilerRoot = do
             , fpContractMode = selectedFP
             }
           modules =
-            [(projectModuleName sourceModule, projectModulePath sourceModule)
+            [(projectModuleName sourceModule, projectModuleSnapshot sourceModule)
             | sourceModule <- planModules plan]
           label = projectName config ++ ":" ++ productName (planProduct plan)
       put snapshot
@@ -1154,12 +1164,14 @@ configureReplProject options compilerRoot = do
         , tcErrorCount = 0
         , compilationBlocked = Nothing
         }
-      loadResolvedModules modules
+      loadResolvedSnapshots modules
       attempted <- get
       if tcErrorCount attempted == 0 && compilationBlocked attempted == Nothing
         then do
           put attempted
-            { replProjectModules = modules
+            { replProjectModules =
+                [(projectModuleName sourceModule, projectModulePath sourceModule)
+                | sourceModule <- planModules plan]
             , replProjectSourceRoots = planSourceRoots plan
             , replProjectLabel = Just label
             }
@@ -1243,7 +1255,7 @@ runDriver options
       DriverExplain code -> case explainDiagnosticCode code of
         Just explanation -> putStrLn (code ++ ": " ++ explanation)
         Nothing -> hPutStrLn stderr ("unknown diagnostic code: " ++ code) >> exitFailure
-      DriverStages -> mapM_ printStage allStages
+      DriverStages -> mapM_ printRegisteredStage allStages
       DriverShell -> do
         state <- configuredState options
         greetings
@@ -1252,14 +1264,27 @@ runDriver options
       DriverProject command requested -> runProjectCommand options command
         (driverProduct options `orElse` requested)
       mode -> runBatch options mode
-    printStage descriptor = do
-      putStrLn $ unStageId (stageId descriptor) ++ "\t" ++ show (stageStatus descriptor)
-        ++ "\t" ++ stageLabel descriptor ++ "\t" ++ stageOwner descriptor
-      mapM_ printPass [pass | pass <- allCompilerPasses, passStage pass == stageId descriptor]
-    printPass descriptor = putStrLn $ "  " ++ unPassId (passId descriptor) ++ "\t"
-      ++ show (passStatus descriptor) ++ "\t" ++ passLabel descriptor
     orElse (Just value) _ = Just value
     orElse Nothing fallback = fallback
+
+printRegisteredStage :: StageDescriptor -> IO ()
+printRegisteredStage descriptor = do
+  putStrLn $ unStageId (stageId descriptor) ++ "\t" ++ show (stageStatus descriptor)
+    ++ "\t" ++ stageLabel descriptor ++ "\t" ++ stageOwner descriptor
+  mapM_ printOperation
+    [operation | operation <- allCompilerPasses, passStage operation == stageId descriptor]
+  where
+    printOperation operation = do
+      putStrLn $ "  " ++ unPassId (passId operation) ++ "\t"
+        ++ show (passStatus operation) ++ "\t" ++ show (operationKind operation)
+        ++ "\t" ++ passLabel operation
+      putStrLn $ "    input: " ++ renderContracts (operationInputs operation)
+      putStrLn $ "    output: " ++ renderContracts (operationOutputs operation)
+      putStrLn $ "    after: " ++ renderPredecessors (operationPredecessors operation)
+    renderContracts [] = "<none>"
+    renderContracts contracts = intercalate ", " (Prelude.map unContractId contracts)
+    renderPredecessors [] = "<root>"
+    renderPredecessors predecessors = intercalate ", " (Prelude.map unPassId predecessors)
 
 reportRegistryFailure :: DriverOptions -> [String] -> IO ()
 reportRegistryFailure options problems = do
@@ -1327,24 +1352,28 @@ projectBatchAction options command requestedProduct = do
             Left issue -> projectFailure issue
             Right compilerRoot -> do
               flags <- currentFlags <$> get
+              session <- getSourceSession
               loaded <- runRegisteredPass (PassId "project.manifest") $
-                liftIO (loadProjectManifest flags compilerRoot projectPath)
+                liftIO (loadProjectManifest session flags compilerRoot projectPath)
               case loaded of
                 Left issue -> projectFailure issue
                 Right manifest -> do
                   let config = projectConfig manifest
-                  case (selectProjectProduct command config requestedProduct,
-                        selectProfile config (driverProfile options)) of
-                    (Left issue, _) -> projectFailure issue
-                    (_, Left issue) -> projectFailure issue
-                    (Right product, Right profile) -> do
-                      planned <- runRegisteredPass (PassId "project.resolve") $
-                        liftIO (resolveProjectBuild flags compilerRoot manifest product profile
-                          (driverOffline options))
+                  selection <- runRegisteredPass (PassId "input.normalize") $ pure $ do
+                    product <- selectProjectProduct command config requestedProduct
+                    profile <- selectProfile config (driverProfile options)
+                    roots <- projectRootRequests product
+                    let request = projectCompilationRequest options
+                          (projectCompilationOperation command) flags roots profile
+                    pure (product, profile, request)
+                  case selection of
+                    Left issue -> projectFailure issue
+                    Right (product, profile, request) -> do
+                      planned <- runProjectInputPipeline flags compilerRoot manifest product profile
+                        request (driverOffline options)
                       case planned of
                         Left issue -> projectFailure issue
                         Right plan -> do
-                          _ <- runRegisteredPass (PassId "project.graph") (pure ())
                           _ <- runRegisteredPass (PassId "project.plan") (pure ())
                           emitDetailedCompilerEvent stageProject EventSummary "project.plan"
                             ("planned " ++ projectName config ++ ":" ++ productName product)
@@ -1353,6 +1382,95 @@ projectBatchAction options command requestedProduct = do
                             , ("modules", show (length (planModules plan)))
                             , ("dependencies", show (length (planDependencies plan)))]
                           projectDispatch options command compilerRoot plan
+
+runProjectInputPipeline
+  :: CurrentFlags
+  -> FilePath
+  -> ProjectManifest
+  -> Product
+  -> BuildProfile
+  -> CompilationRequest
+  -> Bool
+  -> IntState (Either ProjectProblem ProjectBuildPlan)
+runProjectInputPipeline flags compilerRoot manifest product profile request offline = do
+  session <- getSourceSession
+  acquired <- runRegisteredPass (PassId "input.acquire") $
+    liftIO (acquireProjectInputs session flags compilerRoot manifest product profile request offline)
+  case acquired of
+    Left issue -> pure (Left issue)
+    Right inputs -> do
+      published <- runRegisteredPass (PassId "input.publish") $
+        pure (publishProjectInputs inputs)
+      case published of
+        Left issue -> pure (Left issue)
+        Right immutable -> do
+          verified <- runRegisteredPass (PassId "input.verify") $
+            pure (verifyProjectInputs immutable)
+          case verified of
+            Left issue -> pure (Left issue)
+            Right valid -> runRegisteredPass (PassId "project.graph") $
+              liftIO (buildProjectPlanFromPublished compilerRoot valid)
+
+projectCompilationOperation :: ProjectCommand -> CompilationOperation
+projectCompilationOperation command = case command of
+  ProjectCheck -> CheckOperation
+  ProjectRun -> RunOperation
+  ProjectBuild -> BuildOperation
+  ProjectTest -> TestOperation
+  ProjectShow -> QueryOperation
+  ProjectGraph -> QueryOperation
+  ProjectWriteLock -> QueryOperation
+
+projectCompilationRequest
+  :: DriverOptions
+  -> CompilationOperation
+  -> CurrentFlags
+  -> [RootRequest]
+  -> BuildProfile
+  -> CompilationRequest
+projectCompilationRequest options operation flags roots profile = CompilationRequest
+  { requestOperation = operation
+  , requestRoots = roots
+  , requestFrontend = FrontendOptions (strictTypes flags)
+  , requestArtifact = ArtifactOptions
+      { artifactOptimization = case profileOptimization profile of
+          ProjectO0 -> OptimizeLevel0
+          ProjectO1 -> OptimizeLevel1
+          ProjectO2 -> OptimizeLevel2
+          ProjectO3 -> OptimizeLevel3
+      , artifactDebugInfo = case profileDebugInfo profile of
+          DebugNone -> ArtifactDebugNone
+          DebugLineTables -> ArtifactDebugLineTables
+          DebugFull -> ArtifactDebugFull
+      , artifactMemoryProfile = nativeMemoryProfileName (driverMemoryProfile options)
+      , artifactFPContract = case selectedProjectFPContract options profile of
+          FPContractOff -> "off"
+          FPContractFast -> "fast"
+      }
+  , requestTargets = [TargetRequest (canonicalProjectTarget (driverBackend options)) []]
+  , requestFeedback = FeedbackOptions
+      { feedbackColor = diagnosticColorEnabled flags
+      , feedbackDetail = show (diagnosticDetail flags)
+      , feedbackVerbosity = show (verbosity flags)
+      }
+  , requestOperational = OperationalOptions
+      { operationalJobs = 1
+      , operationalOffline = driverOffline options
+      , operationalCacheDirectory = Nothing
+      }
+  }
+
+canonicalProjectTarget :: String -> String
+canonicalProjectTarget target = case target of
+  "native" -> "llvm.native"
+  other -> other
+
+selectedProjectFPContract :: DriverOptions -> BuildProfile -> FPContractMode
+selectedProjectFPContract options profile
+  | driverFPContractOverride options = driverFPContract options
+  | otherwise = case profileFPContract profile of
+      ProjectFPContractOff -> FPContractOff
+      ProjectFPContractFast -> FPContractFast
 
 selectProjectProduct :: ProjectCommand -> ProjectConfig -> Maybe String
                      -> Either ProjectProblem Product
@@ -1378,8 +1496,10 @@ selectProjectProduct command config requested = case (command, requested) of
 projectDispatch :: DriverOptions -> ProjectCommand -> FilePath -> ProjectBuildPlan
                 -> IntState Bool
 projectDispatch options command compilerRoot plan = case command of
-    ProjectShow -> liftIO (printProjectSummary plan) >> pure True
-    ProjectGraph -> liftIO (printProjectGraph plan) >> pure True
+    ProjectShow -> runRegisteredPass (PassId "project.show") $
+      liftIO (printProjectSummary plan) >> pure True
+    ProjectGraph -> runRegisteredPass (PassId "project.query-graph") $
+      liftIO (printProjectGraph plan) >> pure True
     ProjectWriteLock -> projectLockThen options plan (pure True)
     _ -> projectLockThen options plan (compileProject options command compilerRoot plan)
 
@@ -1415,11 +1535,7 @@ compileProject options command compilerRoot plan = do
         (manifestPath (planManifest plan))
       else do
         state <- get
-        let profileFP = case profileFPContract profile of
-              ProjectFPContractOff -> FPContractOff
-              ProjectFPContractFast -> FPContractFast
-            selectedFP = if driverFPContractOverride options
-              then driverFPContract options else profileFP
+        let selectedFP = selectedProjectFPContract options profile
             flags = (currentFlags state)
               { optSettings = optimizationFlags (profileOptimization profile)
               , fpContractMode = selectedFP
@@ -1430,8 +1546,8 @@ compileProject options command compilerRoot plan = do
           , libSearchPaths = planSourceRoots plan ++ [libRoot]
           }
         loadModuleTree (libRoot </> "Base.tl")
-        loadResolvedModules
-          [(projectModuleName sourceModule, projectModulePath sourceModule)
+        loadResolvedSnapshots
+          [(projectModuleName sourceModule, projectModuleSnapshot sourceModule)
           | sourceModule <- planModules plan]
         providerOK <- loadSelectedProviderBootstrap (driverBackend options)
         compiledState <- get
@@ -1508,7 +1624,7 @@ projectFailure issue = do
     let source = if Prelude.null (projectProblemPath issue)
           then SourceInteractive
           else SourceInfo 0 0 (projectProblemPath issue) ""
-    emitDiagnosticNow $ mkDiagnostic (projectProblemCode issue) stageProject SeverityError
+    emitDiagnosticNow $ mkDiagnostic (projectProblemCode issue) (projectProblemStage issue) SeverityError
       GeneralDiagnostic source (projectProblemTitle issue) (projectProblemMessage issue)
     modify (\state -> state
       { tcErrorCount = tcErrorCount state + 1

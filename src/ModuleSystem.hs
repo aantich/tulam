@@ -20,14 +20,20 @@ module ModuleSystem
     , defaultLibPaths
     -- Shared loading functions (M2: single source of truth)
     , loadFileQuiet
+    , loadFileQuietSnapshot
     , loadFileWithCache
     , loadModuleTree
     , resolveAllDeps
+    , resolveAllDepSnapshots
+    , reportSourceAcquisitionProblem
     , runParseOnly
+    , SnapshotParseProblem(..)
+    , runParseSnapshot
     , runModulePasses
     , runPhase1Passes
     , runPhase2Passes
     , loadResolvedModules
+    , loadResolvedSnapshots
     , sliceModuleEnvironment
     , CompiledModule(..)
     , baseModulePath
@@ -37,6 +43,12 @@ module ModuleSystem
 import Surface (Name, ModulePath, Expr(..), ImportSpec(..), Lambda(..), Var(..))
 import State
 import Compiler.Stage (PassId(..))
+import Compiler.Source.Snapshot
+import Compiler.Source.Provider (SourceSession, newSourceSession, acquireSessionDiskSnapshot)
+import Compiler.Input
+  ( PackageId(..), SourceAcquisitionProblem(..), SourceOwnership(..)
+  , SourceRootId(..)
+  )
 import Pipeline (afterparserPass, actionDesugarPass, stringLiteralDesugarPass, buildEnvPass, recordDesugarPass, timedPass)
 import CaseOptimization (caseOptimizationPass, checkSealedExhaustiveness, positivityCheckPass, terminationCheckPass, coverageCheckPass)
 import Parser (parseWholeFile, parseErrorSourceInfo, parseErrorMessage)
@@ -47,9 +59,11 @@ import TypeElaborate (typeElaboratePass)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad (forM, when)
 import Control.Monad.Trans.State.Strict (get, put, modify, evalStateT, execStateT)
-import qualified Data.Text.IO as TIO
+import Control.Monad.Trans.Except (ExceptT, runExceptT, throwE)
 import qualified Data.Text as T
-import System.FilePath ((</>), joinPath, normalise, takeDirectory, takeFileName)
+import qualified Data.Text.Encoding as TE
+import System.FilePath
+  ((</>), joinPath, normalise, splitDirectories, takeDirectory, takeFileName)
 import System.Directory (doesFileExist)
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
@@ -59,7 +73,7 @@ import Util.IOLogger (initLogState)
 import Interface
     ( ModuleCache(..), StdlibCache(..), StdlibModule(..)
     , writeModuleCache, loadCacheIfFresh, writeStdlibCache
-    , loadStdlibCacheIfFresh, stdlibCacheMatchesModules
+    , loadStdlibCacheIfFresh, stdlibCacheMatchesInputs
     , hashSource, toCachePath, ensureCacheDir
     , cacheVersion
     )
@@ -488,54 +502,72 @@ loadFileQuiet nm = do
     loadFileQuietPhase1 nm
     runModulePhase2 nm
 
+loadFileQuietSnapshot :: DocumentSnapshot -> IntState ()
+loadFileQuietSnapshot document = do
+    loadFileQuietPhase1Snapshot document
+    runModulePhase2 (sourceLocatorDisplayName (snapshotLocator document))
+
 -- | Phase 1 only version of loadFileQuiet.
 -- Runs Passes 0-2 (desugar, env build, case opt) but NOT type checking or CLM.
 -- Saves the parsedModule to moduleParsedExprs for Phase 2 retrieval.
 -- Does NOT call finalizeModule (deferred to Phase 2).
 loadFileQuietPhase1 :: String -> IntState ()
 loadFileQuietPhase1 nm = do
+    session <- getSourceSession
+    acquired <- liftIO (acquireModuleSnapshot session (documentRoleForPath nm) nm)
+    case acquired of
+      Left problem -> reportSourceAcquisitionProblem problem
+      Right document -> loadFileQuietPhase1Snapshot document
+
+loadFileQuietPhase1Snapshot :: DocumentSnapshot -> IntState ()
+loadFileQuietPhase1Snapshot document = do
+    let nm = sourceLocatorDisplayName (snapshotLocator document)
     st <- get
     let prevParsedModule = parsedModule st
-    fileText <- liftIO (TIO.readFile nm)
-    let srcs = Map.insert nm fileText (loadedSources st)
-    put $ st { parsedModule = []
-             , currentSource = fileText
-             , currentSourceFile = nm
-             , loadedSources = srcs
-             }
-    emitDetailedCompilerEvent stageModule EventProgress nm
-      ("compiling module source " ++ nm) Nothing [("source", nm)]
-    res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
-    st2 <- get
-    -- Snapshot environment names BEFORE this module's Phase 1
-    let namesBefore = allEnvNames (currentEnvironment st2)
-    let prevLoadedMods = loadedModules (currentModuleEnv st2)
-    put $ st2 { currentSource = fileText
-              , currentSourceFile = nm
-              , currentModuleEnv = emptyModuleEnv { loadedModules = prevLoadedMods }
-              }
-    case res of
-        Left err -> do
-            modify (\s -> s { parsedModule = prevParsedModule
-                             , tcErrorCount = tcErrorCount s + 1
-                             , compilationBlocked = Just ("parse failed in " ++ nm) })
-            emitDiagnosticNow $ addHelp "Correct the highlighted syntax and run the command again."
+    decoded <- decodeSnapshotForCompilation document
+    case decoded of
+      Nothing -> pure ()
+      Just fileText -> do
+        let srcs = Map.insert nm fileText (loadedSources st)
+        put $ st
+          { parsedModule = []
+          , currentSource = fileText
+          , currentSourceFile = nm
+          , loadedSources = srcs
+          }
+        emitDetailedCompilerEvent stageModule EventProgress nm
+          ("compiling module source " ++ nm) Nothing [("source", nm)]
+        res <- timedPass (PassId "parse") (parseWholeFile fileText nm)
+        st2 <- get
+        -- Snapshot names before this module's phase 1.
+        let namesBefore = allEnvNames (currentEnvironment st2)
+            prevLoadedMods = loadedModules (currentModuleEnv st2)
+        put $ st2
+          { currentSource = fileText
+          , currentSourceFile = nm
+          , currentModuleEnv = emptyModuleEnv { loadedModules = prevLoadedMods }
+          }
+        case res of
+          Left err -> do
+            modify (\s -> s
+              { parsedModule = prevParsedModule
+              , tcErrorCount = tcErrorCount s + 1
+              , compilationBlocked = Just ("parse failed in " ++ nm)
+              })
+            emitDiagnosticNow $ addHelp
+              "Correct the highlighted syntax and run the command again."
               (mkDiagnostic "TLC-PARSE-0001" stageParser SeverityError SyntaxDiagnostic
                 (parseErrorSourceInfo err) "could not parse source file"
                 (parseErrorMessage err))
-        Right _exprs -> do
+          Right _exprs -> do
             runPhase1Passes
-            -- Save this module's parsed expressions and exact Phase 1 name
-            -- delta. Later modules run Phase 1 before this module is finalized,
-            -- so recomputing the delta during Phase 2 would claim their names.
             st' <- get
             let thisModuleParsed = parsedModule st'
-            let moduleNames = Set.difference
-                    (allEnvNames (currentEnvironment st')) namesBefore
+                moduleNames = Set.difference
+                  (allEnvNames (currentEnvironment st')) namesBefore
             modify (\s -> s { moduleParsedExprs =
-                Map.insert nm (thisModuleParsed, moduleNames, prevLoadedMods)
-                    (moduleParsedExprs s) })
-            -- Restore accumulated parsedModule
+              Map.insert nm (thisModuleParsed, moduleNames, prevLoadedMods)
+                (moduleParsedExprs s) })
             let allParsed = thisModuleParsed ++ prevParsedModule
             modify (\s -> s { parsedModule = allParsed })
             emitDetailedCompilerEvent stageModule EventSummary nm
@@ -604,12 +636,23 @@ runModulePhase2 nm = do
 -- Returns True for a cache restoration and False for source compilation.
 loadFileWithCache :: String -> String -> IntState Bool
 loadFileWithCache modKey filePath = do
-    fileText <- liftIO (TIO.readFile filePath)
-    let srcHash = hashSource fileText
+    session <- getSourceSession
+    acquired <- liftIO (acquireModuleSnapshot session (documentRoleForPath filePath) filePath)
+    case acquired of
+      Left problem -> reportSourceAcquisitionProblem problem >> pure False
+      Right document -> loadFileWithCacheSnapshot modKey document
+
+loadFileWithCacheSnapshot :: String -> DocumentSnapshot -> IntState Bool
+loadFileWithCacheSnapshot modKey document = do
+    let filePath = sourceLocatorDisplayName (snapshotLocator document)
+    decoded <- decodeSnapshotForCompilation document
+    let srcHash = snapshotContentHash document
     -- Pass all known module source hashes for dependency freshness checking
     st0 <- get
-    mCache <- liftIO $ loadCacheIfFresh modKey fileText (moduleSourceHashes st0)
-    case mCache of
+    mCache <- liftIO $ loadCacheIfFresh modKey srcHash (moduleSourceHashes st0)
+    case decoded of
+      Nothing -> pure False
+      Just _ -> case mCache of
         Just mc -> do
             emitDetailedCompilerEvent stageModule EventCache modKey
               ("restored module " ++ modKey ++ " from cache") Nothing
@@ -636,7 +679,7 @@ loadFileWithCache modKey filePath = do
             emitDetailedCompilerEvent stageModule EventCache modKey
               ("cache miss for module " ++ modKey ++ "; compiling source") Nothing
               [("source", filePath), ("cache", toCachePath modKey), ("result", "miss")]
-            loadFileQuiet filePath
+            loadFileQuietSnapshot document
             return False
 
 -- | Load a module tree starting from an entry file.
@@ -652,57 +695,82 @@ loadModuleTree entryFile = do
         canUseSnapshot = cleanStart
           && takeFileName entryFile == "Base.tl"
           && takeFileName (takeDirectory entryFile) == "lib"
+        searchPaths = libSearchPaths st
     liftIO ensureCacheDir
+    resolvedPrelude <- liftIO $ resolveModulePath searchPaths ["Prelude"]
+    let preludeFile = maybe preludeModulePath normalise resolvedPrelude
+    session <- getSourceSession
+    preludeAcquired <- liftIO (acquireModuleSnapshot session RoleStandardLibraryModule preludeFile)
+    case preludeAcquired of
+      Left problem -> reportSourceAcquisitionProblem problem
+      Right preludeDocument -> loadModuleTreeAfterPrelude
+        searchPaths entryFile canUseSnapshot preludeDocument
+
+loadModuleTreeAfterPrelude
+    :: [FilePath]
+    -> FilePath
+    -> Bool
+    -> DocumentSnapshot
+    -> IntState ()
+loadModuleTreeAfterPrelude searchPaths entryFile canUseSnapshot preludeDocument = do
+    session <- getSourceSession
+    resolved <- liftIO $ resolveLibraryDepSnapshots session searchPaths Set.empty [entryFile]
+    case resolved of
+      Left problem -> reportSourceAcquisitionProblem problem
+      Right allModules -> loadModuleTreeAfterResolution
+        canUseSnapshot preludeDocument allModules
+
+loadModuleTreeAfterResolution
+    :: Bool
+    -> DocumentSnapshot
+    -> [(String, DocumentSnapshot)]
+    -> IntState ()
+loadModuleTreeAfterResolution canUseSnapshot preludeDocument allModules = do
     candidateSnapshot <- if canUseSnapshot
         then liftIO loadStdlibCacheIfFresh
         else return Nothing
     snapshot <- case candidateSnapshot of
         Nothing -> return Nothing
         Just cache -> do
-            let searchPaths = libSearchPaths st
-            resolvedPrelude <- liftIO $ resolveModulePath searchPaths ["Prelude"]
-            let preludeFile = maybe preludeModulePath normalise resolvedPrelude
-            currentModules <- liftIO $ resolveAllDeps searchPaths Set.empty [entryFile]
-            matchesGraph <- liftIO $ stdlibCacheMatchesModules
-              (("Prelude", preludeFile) : currentModules) cache
+            inputRows <- liftIO $ mapM snapshotInputRow
+              (("Prelude", preludeDocument) : allModules)
+            matchesGraph <- liftIO $ stdlibCacheMatchesInputs inputRows cache
             return (if matchesGraph then Just cache else Nothing)
     case snapshot of
         Just cache -> restoreStdlibSnapshot cache
-        Nothing -> loadModuleTreeFromSources entryFile canUseSnapshot
+        Nothing -> loadModuleTreeFromSnapshots preludeDocument allModules canUseSnapshot
 
-loadModuleTreeFromSources :: FilePath -> Bool -> IntState ()
-loadModuleTreeFromSources entryFile publishSnapshot = do
-    st <- get
-    let searchPaths = libSearchPaths st
-    resolvedPrelude <- liftIO $ resolveModulePath searchPaths ["Prelude"]
-    let preludeFile = maybe preludeModulePath normalise resolvedPrelude
+loadModuleTreeFromSnapshots
+    :: DocumentSnapshot
+    -> [(String, DocumentSnapshot)]
+    -> Bool
+    -> IntState ()
+loadModuleTreeFromSnapshots preludeDocument allModules publishSnapshot = do
     -- Load prelude first (primitives, no dependencies) — full pipeline (no cross-deps)
     compilerMsg Normal "  Loading Prelude..."
-    preludeRestored <- loadFileWithCache "Prelude" preludeFile
-    -- Parse entry file to get its dependencies
+    preludeRestored <- loadFileWithCacheSnapshot "Prelude" preludeDocument
     compilerMsg Normal "  Resolving module dependencies..."
-    allModules <- liftIO $ resolveAllDeps searchPaths Set.empty [entryFile]
     -- Cache validation must see the complete source graph before deciding any
     -- individual hit. In SCCs, checking incrementally by traversal order can
     -- otherwise mix a restored environment slice with the same source module.
-    graphHashes <- liftIO $ forM allModules $ \(modKey, filePath) -> do
-      contents <- TIO.readFile filePath
-      pure (modKey, hashSource contents)
+    graphHashes <- liftIO $ forM allModules $ \(modKey, document) -> do
+      pure (modKey, snapshotContentHash document)
     modify (\s -> s { moduleSourceHashes = Map.union
       (Map.fromList graphHashes) (moduleSourceHashes s) })
     compilerMsg Normal $ "  Loading " ++ show (length allModules) ++ " modules..."
-    mapM_ (\(modKey, filePath) ->
+    mapM_ (\(modKey, document) ->
       emitDetailedCompilerEvent stageModule EventProgress modKey
-        ("discovered module " ++ modKey) Nothing [("source", filePath)]) allModules
+        ("discovered module " ++ modKey) Nothing
+        [("source", sourceLocatorDisplayName (snapshotLocator document))]) allModules
     -- Phase 1: All modules through env build + case optimization
     -- After this, currentEnvironment has ALL types, constructors, lambdas, instances
     compilerMsg Normal "  Phase 1: Building environments..."
-    phase1Modules <- loadAllModulesPhase1 allModules
+    phase1Modules <- loadAllModuleSnapshotsPhase1 allModules
     -- Phase 2: All modules through type checking + CLM generation
     -- TC now sees the complete global environment
     compilerMsg Normal "  Phase 2: Type checking & CLM..."
-    mapM_ (\(_, filePath) -> do
-        runModulePhase2 filePath
+    mapM_ (\(_, document) -> do
+        runModulePhase2 (sourceLocatorDisplayName (snapshotLocator document))
         ) phase1Modules
     afterPhase2 <- get
     let pendingModules = deferredTCModules afterPhase2
@@ -730,10 +798,10 @@ loadModuleTreeFromSources entryFile publishSnapshot = do
       when (tcErrorCount completed == 0
             && compilationBlocked completed == Nothing
             && Prelude.null (deferredTCModules completed)) $ do
-        let moduleFiles = ("Prelude", preludeFile) : allModules
-        sourceEntries <- liftIO $ forM moduleFiles $ \(modKey, filePath) -> do
-            contents <- TIO.readFile filePath
-            return (StdlibModule modKey filePath (hashSource contents))
+        let moduleFiles = ("Prelude", preludeDocument) : allModules
+        sourceEntries <- liftIO $ forM moduleFiles $ \(modKey, document) -> do
+            let filePath = sourceLocatorDisplayName (snapshotLocator document)
+            return (StdlibModule modKey filePath (snapshotContentHash document))
         liftIO $ writeStdlibCache StdlibCache
             { scVersion = cacheVersion
             , scModules = sourceEntries
@@ -791,6 +859,16 @@ loadAllModulesPhase1 modules = do
         ) modules
     return [m | Just m <- phase2Needed]
 
+loadAllModuleSnapshotsPhase1
+    :: [(String, DocumentSnapshot)]
+    -> IntState [(String, DocumentSnapshot)]
+loadAllModuleSnapshotsPhase1 modules = do
+    phase2Needed <- mapM (\(modKey, document) -> do
+        needsPhase2 <- loadFileWithCacheOrPhase1Snapshot modKey document
+        pure (if needsPhase2 then Just (modKey, document) else Nothing)
+        ) modules
+    pure [module' | Just module' <- phase2Needed]
+
 -- | Compile an already validated, dependency-first module plan. Project
 -- discovery owns path resolution and graph diagnostics; this function keeps
 -- the normal two-phase compiler invariant so every module sees the complete
@@ -811,15 +889,44 @@ loadResolvedModules modules = do
       , ("compiled", show (Prelude.length modules))
       , ("restored", "0")]
 
+-- | Compile a dependency-first plan from the exact immutable documents that
+-- project acquisition published. No path is reopened after this boundary.
+loadResolvedSnapshots :: [(String, DocumentSnapshot)] -> IntState ()
+loadResolvedSnapshots modules = do
+    mapM_ (\(modKey, document) ->
+      emitDetailedCompilerEvent stageModule EventProgress modKey
+        ("compiling published project module " ++ display document) Nothing
+        [("source", display document)]) modules
+    mapM_ (loadFileQuietPhase1Snapshot . snd) modules
+    mapM_ (runModulePhase2 . display . snd) modules
+    emitDetailedCompilerEvent stageModule EventSummary "project-modules"
+      "published project module compilation complete" Nothing
+      [("modules", show (Prelude.length modules))
+      , ("compiled", show (Prelude.length modules))
+      , ("restored", "0")]
+  where
+    display = sourceLocatorDisplayName . snapshotLocator
+
 -- | Try to load from cache; if cache miss, run Phase 1 only.
 -- Returns True if Phase 2 is still needed (cache miss), False if fully loaded from cache.
 loadFileWithCacheOrPhase1 :: String -> String -> IntState Bool
 loadFileWithCacheOrPhase1 modKey filePath = do
-    fileText <- liftIO (TIO.readFile filePath)
-    let srcHash = hashSource fileText
+    session <- getSourceSession
+    acquired <- liftIO (acquireModuleSnapshot session (documentRoleForPath filePath) filePath)
+    case acquired of
+      Left problem -> reportSourceAcquisitionProblem problem >> pure False
+      Right document -> loadFileWithCacheOrPhase1Snapshot modKey document
+
+loadFileWithCacheOrPhase1Snapshot :: String -> DocumentSnapshot -> IntState Bool
+loadFileWithCacheOrPhase1Snapshot modKey document = do
+    let filePath = sourceLocatorDisplayName (snapshotLocator document)
+    decoded <- decodeSnapshotForCompilation document
+    let srcHash = snapshotContentHash document
     st0 <- get
-    mCache <- liftIO $ loadCacheIfFresh modKey fileText (moduleSourceHashes st0)
-    case mCache of
+    mCache <- liftIO $ loadCacheIfFresh modKey srcHash (moduleSourceHashes st0)
+    case decoded of
+      Nothing -> pure False
+      Just _ -> case mCache of
         Just mc -> do
             emitDetailedCompilerEvent stageModule EventCache modKey
               ("restored module " ++ modKey ++ " from cache") Nothing
@@ -849,49 +956,88 @@ loadFileWithCacheOrPhase1 modKey filePath = do
             -- receive complete cache dependency metadata.
             modify (\s -> s { moduleSourceHashes =
               Map.insert modKey srcHash (moduleSourceHashes s) })
-            loadFileQuietPhase1 filePath
+            loadFileQuietPhase1Snapshot document
             return True  -- Phase 2 still needed
 
 -- | Recursively resolve all dependencies starting from a list of files.
 -- Returns modules in dependency order (dependencies first).
 -- Tracks both fully loaded modules AND modules currently being resolved
 -- to prevent infinite recursion on circular dependencies.
-resolveAllDeps :: [FilePath] -> Set.Set String -> [FilePath] -> IO [(String, FilePath)]
-resolveAllDeps searchPaths loaded files = resolveAllDeps' searchPaths loaded Set.empty files
+resolveAllDeps :: [FilePath] -> Set.Set String -> [FilePath]
+               -> IO (Either SourceAcquisitionProblem [(String, FilePath)])
+resolveAllDeps searchPaths loaded files = do
+    session <- newSourceSession
+    resolved <- resolveAllDepSnapshots session searchPaths loaded files
+    pure $ fmap (\modules ->
+        [(name, sourceLocatorDisplayName (snapshotLocator document))
+        | (name, document) <- modules]) resolved
 
-resolveAllDeps' :: [FilePath] -> Set.Set String -> Set.Set String -> [FilePath] -> IO [(String, FilePath)]
-resolveAllDeps' _ _ _ [] = return []
-resolveAllDeps' searchPaths loaded resolving (filePath:rest) = do
-    fileText <- TIO.readFile filePath
-    parseResult <- runParseOnly fileText filePath
+resolveAllDepSnapshots :: SourceSession -> [FilePath]
+                       -> Set.Set String
+                       -> [FilePath]
+                       -> IO (Either SourceAcquisitionProblem [(String, DocumentSnapshot)])
+resolveAllDepSnapshots session searchPaths loaded files =
+    resolveDepSnapshotsWithRole session (const RoleProjectModule) searchPaths loaded files
+
+resolveLibraryDepSnapshots :: SourceSession -> [FilePath]
+                           -> Set.Set String
+                           -> [FilePath]
+                           -> IO (Either SourceAcquisitionProblem [(String, DocumentSnapshot)])
+resolveLibraryDepSnapshots session = resolveDepSnapshotsWithRole session documentRoleForPath
+
+resolveDepSnapshotsWithRole
+    :: SourceSession
+    -> (FilePath -> DocumentRole)
+    -> [FilePath]
+    -> Set.Set String
+    -> [FilePath]
+    -> IO (Either SourceAcquisitionProblem [(String, DocumentSnapshot)])
+resolveDepSnapshotsWithRole session roleForPath searchPaths loaded files = runExceptT $
+    snd <$> resolveAllDepSnapshots' session roleForPath searchPaths Map.empty loaded Set.empty files
+
+resolveAllDepSnapshots'
+    :: SourceSession
+    -> (FilePath -> DocumentRole)
+    -> [FilePath]
+    -> Map.HashMap FilePath DocumentSnapshot
+    -> Set.Set String
+    -> Set.Set String
+    -> [FilePath]
+    -> ExceptT SourceAcquisitionProblem IO
+         (Map.HashMap FilePath DocumentSnapshot, [(String, DocumentSnapshot)])
+resolveAllDepSnapshots' _ _ _ acquired _ _ [] = pure (acquired, [])
+resolveAllDepSnapshots' session roleForPath searchPaths acquired loaded resolving (filePath:rest) = do
+    let sourceKey = normalise filePath
+    (acquiredHere, document) <- case Map.lookup sourceKey acquired of
+      Just existing -> pure (acquired, existing)
+      Nothing -> do
+        acquiredDocument <- liftIO $ acquireModuleSnapshot session (roleForPath filePath) filePath
+        loadedDocument <- either throwE pure acquiredDocument
+        pure (Map.insert sourceKey loadedDocument acquired, loadedDocument)
+    parseResult <- liftIO (runParseSnapshot document)
     case parseResult of
-        -- Keep an unparseable source in the compilation plan. The real parser
-        -- then emits its structured diagnostic during Phase 1 and blocks the
-        -- artifact. Silently omitting it can make an exported module vanish
-        -- from the graph and can incorrectly validate a stale aggregate cache.
-        Left _ -> do
-            restModules <- resolveAllDeps' searchPaths loaded resolving rest
-            return $ (filePath, filePath) : restModules
-        Right exprs -> do
-            let modKey = case extractModuleKey exprs of
-                    Just k  -> k
-                    Nothing -> filePath  -- fallback to file path
-            if Set.member modKey loaded || modKey == "Prelude" || Set.member modKey resolving
-                then resolveAllDeps' searchPaths loaded resolving rest
-                else do
-                    -- Resolve dependencies first (mark this module as resolving to break cycles)
-                    let deps = extractDependencies exprs
-                    depFiles <- mapM (resolveModulePath searchPaths) deps
-                    let validDeps = [fp | Just fp <- depFiles]
-                    let resolving' = Set.insert modKey resolving
-                    depModules <- resolveAllDeps' searchPaths loaded resolving' validDeps
-                    let loaded' = Set.union loaded (Set.fromList [k | (k, _) <- depModules])
-                    -- Now add this module if not yet loaded
-                    if Set.member modKey loaded'
-                        then resolveAllDeps' searchPaths loaded' resolving rest
-                        else do
-                            restModules <- resolveAllDeps' searchPaths (Set.insert modKey loaded') resolving rest
-                            return $ depModules ++ [(modKey, filePath)] ++ restModules
+      Left _ -> do
+        (finalAcquired, restModules) <- resolveAllDepSnapshots' session roleForPath searchPaths
+          acquiredHere loaded resolving rest
+        pure (finalAcquired, (filePath, document) : restModules)
+      Right exprs -> do
+        let modKey = maybe filePath id (extractModuleKey exprs)
+        if Set.member modKey loaded || modKey == "Prelude" || Set.member modKey resolving
+          then resolveAllDepSnapshots' session roleForPath searchPaths acquiredHere loaded resolving rest
+          else do
+            let deps = extractDependencies exprs
+            depFiles <- liftIO $ mapM (resolveModulePath searchPaths) deps
+            let validDeps = [path | Just path <- depFiles]
+                resolving' = Set.insert modKey resolving
+            (afterDeps, depModules) <- resolveAllDepSnapshots' session roleForPath searchPaths acquiredHere
+              loaded resolving' validDeps
+            let loaded' = Set.union loaded (Set.fromList (Prelude.map fst depModules))
+            if Set.member modKey loaded'
+              then resolveAllDepSnapshots' session roleForPath searchPaths afterDeps loaded' resolving rest
+              else do
+                (afterRest, restModules) <- resolveAllDepSnapshots' session roleForPath searchPaths afterDeps
+                  (Set.insert modKey loaded') resolving rest
+                pure (afterRest, depModules ++ [(modKey, document)] ++ restModules)
 
 -- | Parse a file just to extract expressions (no state effects).
 -- Runs the full parser in a fresh monad stack and discards the state.
@@ -901,3 +1047,74 @@ runParseOnly text filePath = do
     case result of
         Left err  -> return $ Left (show err)
         Right exs -> return $ Right exs
+
+data SnapshotParseProblem
+  = SnapshotDecodeFailure SnapshotProblem
+  | SnapshotGrammarFailure String
+  deriving (Show, Eq)
+
+runParseSnapshot :: DocumentSnapshot -> IO (Either SnapshotParseProblem [Expr])
+runParseSnapshot document = case decodeSnapshotUtf8 document of
+    Left problem -> pure (Left (SnapshotDecodeFailure problem))
+    Right text -> fmap (either (Left . SnapshotGrammarFailure) Right)
+      (runParseOnly text (sourceLocatorDisplayName (snapshotLocator document)))
+
+acquireModuleSnapshot
+  :: SourceSession
+  -> DocumentRole
+  -> FilePath
+  -> IO (Either SourceAcquisitionProblem DocumentSnapshot)
+acquireModuleSnapshot session role filePath =
+    acquireSessionDiskSnapshot session ident role ownership filePath
+  where
+    roleName = case role of
+      RoleStandardLibraryModule -> "standard-library"
+      RoleProviderModule -> "provider"
+      RoleDependencyModule -> "dependency"
+      RoleProjectModule -> "project"
+      RoleProjectManifest -> "manifest"
+      RoleProjectLock -> "lock"
+      RoleInteractiveCell -> "interactive"
+    ident = DocumentId (WorkspaceId "compiler")
+      (roleName ++ ":" ++ unContentHash (hashContent
+        (TE.encodeUtf8 (T.pack (normalise filePath)))))
+    ownership = SourceOwnership (PackageId roleName) (SourceRootId roleName)
+      filePath Nothing
+
+documentRoleForPath :: FilePath -> DocumentRole
+documentRoleForPath filePath
+  | "Backend" `Prelude.elem` components = RoleProviderModule
+  | "lib" `Prelude.elem` components = RoleStandardLibraryModule
+  | otherwise = RoleProjectModule
+  where components = splitDirectories (normalise filePath)
+
+decodeSnapshotForCompilation :: DocumentSnapshot -> IntState (Maybe T.Text)
+decodeSnapshotForCompilation document = case decodeSnapshotUtf8 document of
+    Right text -> pure (Just text)
+    Left problem -> do
+      let sourceName = sourceLocatorDisplayName (snapshotLocator document)
+      emitDiagnosticNow $ mkDiagnostic "TLC-SOURCE-0013" stageInput SeverityError
+        SyntaxDiagnostic (SourceInfo 0 0 sourceName "")
+        "source document is not valid UTF-8" (show problem)
+      modify (\state -> state
+        { tcErrorCount = tcErrorCount state + 1
+        , compilationBlocked = Just ("invalid UTF-8 in " ++ sourceName)
+        })
+      pure Nothing
+
+reportSourceAcquisitionProblem :: SourceAcquisitionProblem -> IntState ()
+reportSourceAcquisitionProblem problem = do
+  emitDiagnosticNow $ mkDiagnostic "TLC-SOURCE-0011" stageInput SeverityError
+    GeneralDiagnostic SourceInteractive "could not acquire source document"
+    (sourceAcquisitionMessage problem)
+  modify (\state -> state
+    { tcErrorCount = tcErrorCount state + 1
+    , compilationBlocked = Just (sourceAcquisitionMessage problem)
+    })
+
+snapshotInputRow :: (String, DocumentSnapshot) -> IO (String, FilePath, ContentHash)
+snapshotInputRow (moduleKey, document) =
+    pure ( moduleKey
+         , sourceLocatorDisplayName (snapshotLocator document)
+         , snapshotContentHash document
+         )

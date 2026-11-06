@@ -26,6 +26,9 @@ import Intrinsics (lookupIntrinsic, boolToCLM)
 import qualified Control.Monad.State.Strict as MState
 import Data.HashMap.Strict as Map
 import qualified Data.Set as Set
+import Data.Graph (SCC(..), stronglyConnComp)
+import Data.Functor.Const (Const(..))
+import Data.Functor.Identity (Identity(..))
 
 --------------------------------------------------------------------------------
 -- Pass framework
@@ -35,7 +38,7 @@ import qualified Data.Set as Set
 data CLMOptPass = CLMOptPass
     { passName  :: String                              -- e.g. "constant-fold"
     , passDescr :: String                              -- human description
-    , passRun   :: Map.HashMap Name CLMLam -> CLMExpr -> CLMExpr
+    , passRun   :: Map.HashMap Name CLMLam -> Set.Set Name -> CLMExpr -> CLMExpr
       -- ^ Pure transformation.  The map is the current closed artifact, not
       -- the mutable compiler environment.
     }
@@ -96,9 +99,10 @@ optimizeCLMPass pass program =
       })
   where
     applyToLam transform (CLMLam variables expression) =
-      CLMLam variables (transform expression)
+      CLMLam variables (transform (Set.fromList (Prelude.map fst variables)) expression)
     applyToLam transform (CLMLamCases variables expressions) =
-      CLMLamCases variables (Prelude.map transform expressions)
+      CLMLamCases variables (Prelude.map
+        (transform (Set.fromList (Prelude.map fst variables))) expressions)
 
     totalMapSize = sum . Prelude.map lamSize . Map.elems
     lamSize (CLMLam _ expression) = clmSize expression
@@ -219,52 +223,82 @@ isValueCLM _              = False
 -- Safe recursive descent (unlike traverseCLMExpr, returns atoms unchanged)
 --------------------------------------------------------------------------------
 
--- | Descend into CLM children, applying f to each child.
--- Unlike traverseCLMExpr, this does NOT apply f to atomic nodes (CLMID, CLMLIT, etc.)
--- which avoids infinite recursion when f itself calls descendCLM.
+-- | Traverse executable children with the existing CLM lexical scope. Checked
+-- type metadata is not executable and must not be rewritten by runtime passes.
+-- Binder initializers see the preceding scope; their names scope over only the
+-- subsequent program/handler entries, never their own initializer.
+traverseScopedCLM :: Applicative f
+                  => (Set.Set Name -> CLMExpr -> f CLMExpr)
+                  -> Set.Set Name -> CLMExpr -> f CLMExpr
+traverseScopedCLM visit bound expression = case expression of
+  CLMLAM lambda -> CLMLAM <$> lambdaChildren bound lambda
+  CLMBIND name value -> CLMBIND name <$> child value
+  CLMAPP callee arguments -> CLMAPP <$> child callee <*> children arguments
+  CLMIAP callee arguments -> CLMIAP <$> child callee <*> children arguments
+  CLMPAP callee arguments -> CLMPAP <$> child callee <*> children arguments
+  CLMCON tag fields -> CLMCON tag <$> children fields
+  CLMTUPLE fields -> CLMTUPLE <$> traverse
+    (\(label, value) -> (,) label <$> child value) fields
+  CLMFieldAccess field value -> CLMFieldAccess field <$> child value
+  CLMCASE checks body -> CLMCASE <$> traverse check checks <*> child body
+  CLMPROG values -> CLMPROG <$> program bound values
+  CLMTYPED value valueType -> (\value' -> CLMTYPED value' valueType) <$> child value
+  CLMARRAY values -> CLMARRAY <$> children values
+  CLMVECTOR values -> CLMVECTOR <$> children values
+  CLMMCALL receiver method arguments ->
+    (\receiver' -> CLMMCALL receiver' method) <$> child receiver <*> children arguments
+  CLMSCALL receiver method arguments ->
+    (\receiver' -> CLMSCALL receiver' method) <$> child receiver <*> children arguments
+  CLMNEW name arguments -> CLMNEW name <$> children arguments
+  CLMEFFECT request arguments -> CLMEFFECT request <$> children arguments
+  CLMREQUEST request arguments continuation -> CLMREQUEST request
+    <$> children arguments <*> lambdaChildren bound continuation
+  CLMRESUME value -> CLMRESUME <$> child value
+  CLMHANDLE body handler -> CLMHANDLE <$> child body <*> handlerChildren bound handler
+  CLMENSURE body finalizer -> CLMENSURE <$> child body <*> child finalizer
+  atom -> pure atom
+  where
+    child = visit bound
+    children = traverse child
+    check (CLMCheckTag tag value) = CLMCheckTag tag <$> child value
+    check (CLMCheckLit literal value) = CLMCheckLit literal <$> child value
+    lambdaChildren scope (CLMLam variables body) = CLMLam variables <$>
+      visit (Set.union scope (Set.fromList (Prelude.map fst variables))) body
+    lambdaChildren scope (CLMLamCases variables bodies) = CLMLamCases variables <$>
+      traverse (visit (Set.union scope (Set.fromList (Prelude.map fst variables)))) bodies
+    program _ [] = pure []
+    program scope (CLMBIND name value : rest) = (:)
+      <$> (CLMBIND name <$> visit scope value)
+      <*> program (Set.insert name scope) rest
+    program scope (value : rest) = (:)
+      <$> visit scope value <*> program scope rest
+    handlerChildren scope handler = lets scope (clmHandlerLets handler)
+      where
+        lets localScope [] =
+          (\operations result finalizer -> handler
+            { clmHandlerLets = []
+            , clmHandlerOperations = operations
+            , clmHandlerReturn = result
+            , clmHandlerFinally = finalizer
+            })
+          <$> traverse (\(operation, body) -> (,) operation <$> visit localScope body)
+                (clmHandlerOperations handler)
+          <*> traverse (\(name, body) -> (,) name <$> visit (Set.insert name localScope) body)
+                (clmHandlerReturn handler)
+          <*> traverse (visit localScope) (clmHandlerFinally handler)
+        lets localScope ((name, value):rest) =
+          (\value' tailHandler -> tailHandler
+            { clmHandlerLets = (name, value') : clmHandlerLets tailHandler })
+          <$> visit localScope value <*> lets (Set.insert name localScope) rest
+
+-- | Binder-aware descent shared by runtime transformations and call analysis.
+descendScopedCLM :: (Set.Set Name -> CLMExpr -> CLMExpr)
+                 -> Set.Set Name -> CLMExpr -> CLMExpr
+descendScopedCLM visit bound = runIdentity .
+  traverseScopedCLM (\scope -> Identity . visit scope) bound
+
 descendCLM :: (CLMExpr -> CLMExpr) -> CLMExpr -> CLMExpr
-descendCLM f (CLMLAM (CLMLam args ex)) = CLMLAM (CLMLam args (f ex))
-descendCLM f (CLMLAM (CLMLamCases args exs)) = CLMLAM (CLMLamCases args (Prelude.map f exs))
-descendCLM f (CLMBIND nm ex) = CLMBIND nm (f ex)
-descendCLM f (CLMAPP ex exs) = CLMAPP (f ex) (Prelude.map f exs)
-descendCLM f (CLMIAP ex exs) = CLMIAP (f ex) (Prelude.map f exs)
-descendCLM f (CLMPAP ex exs) = CLMPAP (f ex) (Prelude.map f exs)
-descendCLM f (CLMCON ct exs) = CLMCON ct (Prelude.map f exs)
-descendCLM f (CLMTUPLE fields) = CLMTUPLE (Prelude.map (\(mn, ex) -> (mn, f ex)) fields)
-descendCLM f (CLMFieldAccess ac ex) = CLMFieldAccess ac (f ex)
-descendCLM f (CLMCASE cts ex) = CLMCASE (Prelude.map goCheck cts) (f ex)
-  where goCheck (CLMCheckTag ct e) = CLMCheckTag ct (f e)
-        goCheck (CLMCheckLit lit e) = CLMCheckLit lit (f e)
-descendCLM f (CLMPROG exs) = CLMPROG (Prelude.map f exs)
-descendCLM f (CLMTYPED e1 e2) = CLMTYPED (f e1) (f e2)
-descendCLM f (CLMARRAY exs) = CLMARRAY (Prelude.map f exs)
-descendCLM f (CLMVECTOR exs) = CLMVECTOR (Prelude.map f exs)
-descendCLM f (CLMMCALL obj meth args) = CLMMCALL (f obj) meth (Prelude.map f args)
-descendCLM f (CLMSCALL obj meth args) = CLMSCALL (f obj) meth (Prelude.map f args)
-descendCLM f (CLMNEW nm args) = CLMNEW nm (Prelude.map f args)
-descendCLM f (CLMEFFECT request args) = CLMEFFECT request (Prelude.map f args)
-descendCLM f (CLMREQUEST request args continuation) = CLMREQUEST request
-  (Prelude.map f args) (mapCLMLam f continuation)
-descendCLM f (CLMRESUME value) = CLMRESUME (f value)
-descendCLM f (CLMHANDLE bdy handler) = CLMHANDLE (f bdy) (mapHandler f handler)
-descendCLM f (CLMENSURE bdy finalizer) = CLMENSURE (f bdy) (f finalizer)
--- Atomic nodes: return unchanged
-descendCLM _ e = e
-
-mapCLMLam :: (CLMExpr -> CLMExpr) -> CLMLam -> CLMLam
-mapCLMLam f (CLMLam variables body) = CLMLam variables (f body)
-mapCLMLam f (CLMLamCases variables bodies) =
-  CLMLamCases variables (Prelude.map f bodies)
-
-mapHandler :: (CLMExpr -> CLMExpr) -> CLMHandler -> CLMHandler
-mapHandler f handler = handler
-  { clmHandlerLets = [(name, f value) | (name, value) <- clmHandlerLets handler]
-  , clmHandlerOperations = [(operation, f value) |
-      (operation, value) <- clmHandlerOperations handler]
-  , clmHandlerReturn = fmap (\(name, value) -> (name, f value))
-      (clmHandlerReturn handler)
-  , clmHandlerFinally = fmap f (clmHandlerFinally handler)
-  }
+descendCLM visit = descendScopedCLM (\_ -> visit) Set.empty
 
 --------------------------------------------------------------------------------
 -- Pass 1: Eta Reduction
@@ -274,7 +308,7 @@ etaReducePass :: CLMOptPass
 etaReducePass = CLMOptPass
     { passName  = "eta-reduce"
     , passDescr = "Simplify \\x -> f(x) to f when x is not free in f"
-    , passRun   = \_ -> etaReduce
+    , passRun   = \_ _ -> etaReduce
     }
 
 -- | Eta-reduce: \x -> f(x) => f, \x,y -> f(x,y) => f
@@ -313,31 +347,35 @@ constantFoldPass :: CLMOptPass
 constantFoldPass = CLMOptPass
     { passName  = "constant-fold"
     , passDescr = "Evaluate intrinsic functions on literal arguments at compile time"
-    , passRun   = \_ -> constantFold
+    , passRun   = constantFold
     }
 
 -- | Fold intrinsic calls on literals: (+)(3, 4) => 7
-constantFold :: CLMExpr -> CLMExpr
-constantFold = go
+constantFold :: Map.HashMap Name CLMLam -> Set.Set Name -> CLMExpr -> CLMExpr
+constantFold functions = go
   where
-    go expr = case expr of
+    go bound expr = case expr of
         -- Don't fold inside type-directed dispatch annotations;
         -- the inner CLMIAP must survive to runtime for dispatch
         CLMTYPED inner hint -> CLMTYPED inner hint
         -- Binary intrinsic on two literals (CLMIAP dispatch)
-        CLMIAP (CLMID funcNm) [CLMLIT a, CLMLIT b] ->
+        CLMIAP (CLMID funcNm) [CLMLIT a, CLMLIT b]
+            | not (Set.member funcNm bound), not (Map.member funcNm functions) ->
             tryFoldBinary funcNm a b (CLMIAP (CLMID funcNm) [CLMLIT a, CLMLIT b])
         -- Unary intrinsic on one literal (CLMIAP dispatch)
-        CLMIAP (CLMID funcNm) [CLMLIT a] ->
+        CLMIAP (CLMID funcNm) [CLMLIT a]
+            | not (Set.member funcNm bound), not (Map.member funcNm functions) ->
             tryFoldUnary funcNm a (CLMIAP (CLMID funcNm) [CLMLIT a])
         -- Binary intrinsic on two literals (CLMAPP direct call)
-        CLMAPP (CLMID funcNm) [CLMLIT a, CLMLIT b] ->
+        CLMAPP (CLMID funcNm) [CLMLIT a, CLMLIT b]
+            | not (Set.member funcNm bound), not (Map.member funcNm functions) ->
             tryFoldBinary funcNm a b (CLMAPP (CLMID funcNm) [CLMLIT a, CLMLIT b])
         -- Unary intrinsic on one literal (CLMAPP direct call)
-        CLMAPP (CLMID funcNm) [CLMLIT a] ->
+        CLMAPP (CLMID funcNm) [CLMLIT a]
+            | not (Set.member funcNm bound), not (Map.member funcNm functions) ->
             tryFoldUnary funcNm a (CLMAPP (CLMID funcNm) [CLMLIT a])
         -- Recurse
-        _ -> descendCLM go expr
+        _ -> descendScopedCLM go bound expr
 
     tryFoldBinary funcNm a b fallback =
         let typeName = literalTypeName a
@@ -384,7 +422,7 @@ knownConstructorPass :: CLMOptPass
 knownConstructorPass = CLMOptPass
     { passName  = "known-constructor"
     , passDescr = "Resolve pattern matches on known constructors/literals at compile time"
-    , passRun   = \_ -> knownConstructor
+    , passRun   = \_ _ -> knownConstructor
     }
 
 -- | When CLMCASE checks a known CLMCON/CLMLIT scrutinee, resolve statically
@@ -412,12 +450,14 @@ knownConstructor = go
     allChecksKnown (CLMCheckTag _ e : cs) = isKnownScrutinee e && allChecksKnown cs
     allChecksKnown (CLMCheckLit _ e : cs) = isKnownScrutinee e && allChecksKnown cs
 
-    isKnownScrutinee (CLMCON _ _) = True
-    isKnownScrutinee (CLMTUPLE _) = True
+    isKnownScrutinee (CLMCON _ fields) = Prelude.all isValueCLM fields
+    isKnownScrutinee (CLMTUPLE fields) = Prelude.all (isValueCLM . snd) fields
     isKnownScrutinee (CLMLIT _) = True
     -- Field access on known constructor
     isKnownScrutinee (CLMFieldAccess (_, n) (CLMCON _ tuple)) = n >= 0 && n < Prelude.length tuple
+      && Prelude.all isValueCLM tuple
     isKnownScrutinee (CLMFieldAccess (_, n) (CLMTUPLE fields)) = n >= 0 && n < Prelude.length fields
+      && Prelude.all (isValueCLM . snd) fields
     isKnownScrutinee _ = False
 
 --------------------------------------------------------------------------------
@@ -428,7 +468,7 @@ deadCodeElimPass :: CLMOptPass
 deadCodeElimPass = CLMOptPass
     { passName  = "dead-code-elim"
     , passDescr = "Remove unreachable case branches and simplify single-branch functions"
-    , passRun   = \_ -> deadCodeElim
+    , passRun   = \_ _ -> deadCodeElim
     }
 
 -- | Remove dead case branches and simplify CLMLamCases with single remaining case
@@ -467,37 +507,37 @@ inlineSmallPass = CLMOptPass
 -- The cost model ignores checked type wrappers because they erase before
 -- execution. Local binders are freshened before beta reduction, so inlining
 -- remains capture-safe even when the caller and callee use the same names.
-inlineSmall :: Map.HashMap Name CLMLam -> CLMExpr -> CLMExpr
+inlineSmall :: Map.HashMap Name CLMLam -> Set.Set Name -> CLMExpr -> CLMExpr
 inlineSmall lamMap = go Set.empty
   where
-    recursiveFunctions = Set.fromList
-      [ name
-      | name <- Map.keys lamMap
-      , reaches name Set.empty (Set.toList (directCallees name))
+    recursiveFunctions = Set.fromList $ Prelude.concat
+      [ names | CyclicSCC names <- stronglyConnComp
+          [ (name, name, Set.toList (callsInLambda lambda))
+          | (name, lambda) <- Map.toList lamMap
+          ]
       ]
-    directCallees name = maybe Set.empty callsInLambda (Map.lookup name lamMap)
-    reaches sought visited pending = case pending of
-      [] -> False
-      current:rest
-        | current == sought -> True
-        | Set.member current visited -> reaches sought visited rest
-        | otherwise -> reaches sought (Set.insert current visited)
-            (Set.toList (directCallees current) ++ rest)
+    freeNames = Map.map (freeVariablesCLM . CLMLAM) lamMap
+    unavailable = Set.unions (Set.fromList (Map.keys lamMap) :
+      Prelude.map (allNamesCLM . CLMLAM) (Map.elems lamMap))
 
-    go active expr = case expr of
+    go active bound expr = case expr of
         CLMAPP (CLMID f) args ->
-            let optimizedArgs = Prelude.map (go active) args
+            let optimizedArgs = Prelude.map (go active bound) args
             in case Map.lookup f lamMap of
                 Just lam@(CLMLam vars body)
-                    | Prelude.length vars == Prelude.length optimizedArgs
+                    | not (Set.member f bound)
+                    , Set.null (Set.intersection bound
+                        (Map.lookupDefault Set.empty f freeNames))
+                    , Prelude.length vars == Prelude.length optimizedArgs
                     , runtimeInlineCost body <= 32
                     , not (Set.member f recursiveFunctions)
                     , not (Set.member f active)
                     , Prelude.all isSafeInlineArgument optimizedArgs
-                    -> go (Set.insert f active)
-                        (applyCLMLam (freshenNestedBinders lam) optimizedArgs)
+                    -> go (Set.insert f active) bound
+                        (applyCLMLam (freshenNestedBinders
+                          (Set.unions [unavailable, bound, allNamesCLM expr]) lam) optimizedArgs)
                 _ -> CLMAPP (CLMID f) optimizedArgs
-        _ -> descendCLM (go active) expr
+        _ -> descendScopedCLM (go active) bound expr
 
     -- Native CLM is strict.  Substituting an arbitrary expression could
     -- duplicate or erase effects that a call would evaluate exactly once.
@@ -555,59 +595,26 @@ runtimeInlineCost expression = case expression of
       sum (Prelude.map runtimeInlineCost bodies)
 
 callsInLambda :: CLMLam -> Set.Set Name
-callsInLambda (CLMLam _ body) = callsInExpr body
-callsInLambda (CLMLamCases _ bodies) =
-  Set.unions (Prelude.map callsInExpr bodies)
-
-callsInExpr :: CLMExpr -> Set.Set Name
-callsInExpr expression = case expression of
-  CLMAPP (CLMID name) arguments -> Set.insert name
-    (Set.unions (Prelude.map callsInExpr arguments))
-  CLMAPP callee arguments -> descend (callee:arguments)
-  CLMIAP callee arguments -> descend (callee:arguments)
-  CLMPAP callee arguments -> descend (callee:arguments)
-  CLMLAM lambda -> callsInLambda lambda
-  CLMBIND _ value -> callsInExpr value
-  CLMCON _ fields -> descend fields
-  CLMTUPLE fields -> descend (Prelude.map snd fields)
-  CLMFieldAccess _ value -> callsInExpr value
-  CLMCASE checks body -> Set.unions
-    (callsInExpr body : Prelude.map callsInCheck checks)
-  CLMPROG values -> descend values
-  CLMTYPED value _ -> callsInExpr value
-  CLMARRAY values -> descend values
-  CLMVECTOR values -> descend values
-  CLMMCALL receiver _ arguments -> descend (receiver:arguments)
-  CLMSCALL receiver _ arguments -> descend (receiver:arguments)
-  CLMNEW _ arguments -> descend arguments
-  CLMEFFECT _ arguments -> descend arguments
-  CLMREQUEST _ arguments continuation -> Set.union
-    (descend arguments) (callsInLambda continuation)
-  CLMRESUME value -> callsInExpr value
-  CLMHANDLE body handler -> Set.unions
-    [ callsInExpr body
-    , descend (Prelude.map snd (clmHandlerLets handler))
-    , descend (Prelude.map snd (clmHandlerOperations handler))
-    , maybe Set.empty (callsInExpr . snd) (clmHandlerReturn handler)
-    , maybe Set.empty callsInExpr (clmHandlerFinally handler)
-    ]
-  CLMENSURE body finalizer -> descend [body, finalizer]
-  _ -> Set.empty
+callsInLambda = calls Set.empty . CLMLAM
   where
-    descend = Set.unions . Prelude.map callsInExpr
-    callsInCheck (CLMCheckTag _ value) = callsInExpr value
-    callsInCheck (CLMCheckLit _ value) = callsInExpr value
+    calls bound expression = Set.union direct children
+      where
+        direct = case expression of
+          CLMAPP (CLMID name) _ | not (Set.member name bound) -> Set.singleton name
+          _ -> Set.empty
+        children = getConst $ traverseScopedCLM
+          (\scope -> Const . calls scope) bound expression
 
 -- | Give every binder inside an inlined body a compiler-private identity.
 -- Top-level parameters are substituted immediately and therefore stay put.
-freshenNestedBinders :: CLMLam -> CLMLam
-freshenNestedBinders (CLMLam variables body) = CLMLam variables
-  (MState.evalState (freshenExpr Map.empty body) (0 :: Int))
-freshenNestedBinders (CLMLamCases variables bodies) = CLMLamCases variables
-  (MState.evalState (mapM (freshenExpr Map.empty) bodies) (0 :: Int))
+freshenNestedBinders :: Set.Set Name -> CLMLam -> CLMLam
+freshenNestedBinders unavailable (CLMLam variables body) = CLMLam variables
+  (MState.evalState (freshenExpr Map.empty body) (0 :: Int, unavailable))
+freshenNestedBinders unavailable (CLMLamCases variables bodies) = CLMLamCases variables
+  (MState.evalState (mapM (freshenExpr Map.empty) bodies) (0 :: Int, unavailable))
 
 freshenExpr :: Map.HashMap Name Name -> CLMExpr
-            -> MState.State Int CLMExpr
+            -> MState.State (Int, Set.Set Name) CLMExpr
 freshenExpr environment expression = case expression of
   CLMID name -> pure (CLMID (Map.lookupDefault name name environment))
   CLMLAM lambda -> CLMLAM <$> freshenLambda environment lambda
@@ -656,7 +663,7 @@ freshenExpr environment expression = case expression of
       CLMCheckLit literal <$> freshenExpr environment value
 
 freshenLambda :: Map.HashMap Name Name -> CLMLam
-              -> MState.State Int CLMLam
+              -> MState.State (Int, Set.Set Name) CLMLam
 freshenLambda environment (CLMLam variables body) = do
   (variables', environment') <- freshenVariables environment variables
   CLMLam variables' <$> freshenExpr environment' body
@@ -667,7 +674,7 @@ freshenLambda environment (CLMLamCases variables bodies) = do
 freshenVariables
   :: Map.HashMap Name Name
   -> [CLMVar]
-  -> MState.State Int ([CLMVar], Map.HashMap Name Name)
+  -> MState.State (Int, Set.Set Name) ([CLMVar], Map.HashMap Name Name)
 freshenVariables environment [] = pure ([], environment)
 freshenVariables environment ((name, valueType):rest) = do
   valueType' <- freshenExpr environment valueType
@@ -677,7 +684,7 @@ freshenVariables environment ((name, valueType):rest) = do
   pure ((name', valueType'):rest', environment')
 
 freshenProgram :: Map.HashMap Name Name -> [CLMExpr]
-               -> MState.State Int [CLMExpr]
+               -> MState.State (Int, Set.Set Name) [CLMExpr]
 freshenProgram _ [] = pure []
 freshenProgram environment (CLMBIND name value:rest) = do
   value' <- freshenExpr environment value
@@ -688,7 +695,7 @@ freshenProgram environment (value:rest) = (:) <$> freshenExpr environment value
   <*> freshenProgram environment rest
 
 freshenHandler :: Map.HashMap Name Name -> CLMHandler
-               -> MState.State Int CLMHandler
+               -> MState.State (Int, Set.Set Name) CLMHandler
 freshenHandler environment handler = do
   lets' <- mapM (\(name, value) ->
     (,) name <$> freshenExpr environment value) (clmHandlerLets handler)
@@ -709,8 +716,9 @@ freshenHandler environment handler = do
     , clmHandlerFinally = finally'
     }
 
-freshBinder :: Name -> MState.State Int Name
+freshBinder :: Name -> MState.State (Int, Set.Set Name) Name
 freshBinder name = do
-  unique <- MState.get
-  MState.put (unique + 1)
-  pure ("#$inline$" ++ show unique ++ "$" ++ name)
+  (unique, unavailable) <- MState.get
+  let candidate = "#$inline$" ++ show unique ++ "$" ++ name
+  MState.put (unique + 1, Set.insert candidate unavailable)
+  if Set.member candidate unavailable then freshBinder name else pure candidate

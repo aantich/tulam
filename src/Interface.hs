@@ -12,6 +12,7 @@ module Interface
     , writeStdlibCache
     , loadStdlibCacheIfFresh
     , stdlibCacheMatchesModules
+    , stdlibCacheMatchesInputs
     , cacheVersion
     , toCachePath
     , ensureCacheDir
@@ -20,15 +21,14 @@ module Interface
 
 import State (Environment, ModuleEnv)
 import Surface (Name, ModulePath)
+import Compiler.Source.Snapshot (ContentHash, hashContent)
 
 import Data.Binary (Binary(..), encode, decodeOrFail)
 import qualified Data.Binary as Bin
 import qualified Data.ByteString.Lazy as BL
 import qualified Data.ByteString as BS
 import qualified Data.Text as T
-import qualified Data.Text.IO as TIO
 import qualified Data.Text.Encoding as TE
-import Data.Hashable (hash)
 import qualified Data.HashMap.Strict as HM
 import Control.Exception (bracketOnError)
 import System.Directory
@@ -43,14 +43,14 @@ import System.IO (hClose, openBinaryTempFile)
 -- | Cache format version. Bump this when Environment/CLM/Surface types change
 -- to auto-invalidate stale caches.
 cacheVersion :: Int
-cacheVersion = 56  -- v56: retain complete existential package telescopes in Stage-R
+cacheVersion = 57  -- v57: cryptographic source and dependency content identities
 
 -- | Cached module: an Environment slice + metadata for freshness checking.
 data ModuleCache = ModuleCache
     { mcVersion     :: !Int            -- cache format version
     , mcModuleKey   :: String          -- e.g. "Algebra.Eq"
-    , mcSourceHash  :: !Int            -- hash of source .tl file content
-    , mcDepsHashes  :: [(String, Int)] -- (depModKey, hash of dep's .tli content)
+    , mcSourceHash  :: !ContentHash            -- SHA-256 of source .tl bytes
+    , mcDepsHashes  :: [(String, ContentHash)] -- dependency source identities
     , mcEnvironment :: Environment     -- the public slice of this module's env
     } deriving (Show, Generic)
 
@@ -60,7 +60,7 @@ instance Binary ModuleCache
 data StdlibModule = StdlibModule
     { smModuleKey :: String
     , smFilePath :: FilePath
-    , smSourceHash :: !Int
+    , smSourceHash :: !ContentHash
     } deriving (Show, Generic)
 
 instance Binary StdlibModule
@@ -73,7 +73,7 @@ data StdlibCache = StdlibCache
     , scModules :: [StdlibModule]
     , scEnvironment :: Environment
     , scModuleEnvironment :: ModuleEnv
-    , scSourceHashes :: [(String, Int)]
+    , scSourceHashes :: [(String, ContentHash)]
     } deriving (Show, Generic)
 
 instance Binary StdlibCache
@@ -90,9 +90,9 @@ toCachePath modKey = cacheDir </> ("v" ++ show cacheVersion) </> (modKey ++ ".tl
 ensureCacheDir :: IO ()
 ensureCacheDir = createDirectoryIfMissing True (cacheDir </> ("v" ++ show cacheVersion))
 
--- | Hash source text (using Data.Hashable for speed)
-hashSource :: T.Text -> Int
-hashSource = hash
+-- | Exact cryptographic source identity used by all interface cache layers.
+hashSource :: T.Text -> ContentHash
+hashSource = hashContent . TE.encodeUtf8
 
 -- | Write a ModuleCache to disk
 writeModuleCache :: ModuleCache -> IO ()
@@ -140,8 +140,8 @@ readModuleCache modKey = do
 stdlibCachePath :: FilePath
 stdlibCachePath = toCachePath "__stdlib__"
 
--- | Restore the aggregate cache only when every source file still has the
--- exact content hash recorded at publication time.
+-- | Read the aggregate cache envelope. The caller must validate it against an
+-- already acquired immutable source world; this function never opens sources.
 loadStdlibCacheIfFresh :: IO (Maybe StdlibCache)
 loadStdlibCacheIfFresh = do
     exists <- doesFileExist stdlibCachePath
@@ -151,20 +151,7 @@ loadStdlibCacheIfFresh = do
             Left _ -> return Nothing
             Right (_, _, cache)
                 | scVersion cache /= cacheVersion -> return Nothing
-                | otherwise -> do
-                    fresh <- allM sourceMatches (scModules cache)
-                    return (if fresh then Just cache else Nothing)
-  where
-    sourceMatches source = do
-        exists <- doesFileExist (smFilePath source)
-        if not exists then return False else do
-            contents <- TIO.readFile (smFilePath source)
-            return (hashSource contents == smSourceHash source)
-
-    allM _ [] = return True
-    allM predicate (item:rest) = do
-        matches <- predicate item
-        if matches then allM predicate rest else return False
+                | otherwise -> return (Just cache)
 
 -- | Check that an aggregate snapshot covers exactly the module graph selected
 -- by the current Base entry point. Source hashes alone cannot detect a module
@@ -183,15 +170,28 @@ stdlibCacheMatchesModules expected cache = do
         absolutePath <- makeAbsolute sourcePath
         return (moduleKey, normalise absolutePath)
 
+-- | Validate both graph identity and source content against immutable inputs.
+stdlibCacheMatchesInputs :: [(String, FilePath, ContentHash)] -> StdlibCache -> IO Bool
+stdlibCacheMatchesInputs expected cache = do
+    expectedModules <- canonicalInputs expected
+    cachedModules <- canonicalInputs
+      [(smModuleKey source, smFilePath source, smSourceHash source)
+      | source <- scModules cache]
+    pure (expectedModules == cachedModules)
+  where
+    canonicalInputs modules = sort <$> mapM canonicalInput modules
+    canonicalInput (moduleKey, sourcePath, sourceHash) = do
+        absolutePath <- makeAbsolute sourcePath
+        pure (moduleKey, normalise absolutePath, sourceHash)
+
 -- | Load a cached module if the cache is fresh (source hasn't changed
 -- and all dependency source hashes still match what was cached).
-loadCacheIfFresh :: String -> T.Text -> HM.HashMap String Int -> IO (Maybe ModuleCache)
-loadCacheIfFresh modKey sourceText currentDepHashes = do
+loadCacheIfFresh :: String -> ContentHash -> HM.HashMap String ContentHash -> IO (Maybe ModuleCache)
+loadCacheIfFresh modKey currentHash currentDepHashes = do
     mCache <- readModuleCache modKey
     case mCache of
         Nothing -> return Nothing
         Just mc -> do
-            let currentHash = hashSource sourceText
             if mcSourceHash mc /= currentHash
                 then return Nothing  -- source changed
                 else if not (depsMatch (mcDepsHashes mc) currentDepHashes)

@@ -13,6 +13,7 @@ import Surface (Expr(..), Var(..), Lambda, ConsTag(..), Literal(LInt, LFloat),
                 Level(LConst), mkLambda)
 import CLM
 import Backends.LLVM.LIR
+import Backends.LLVM.Symbol (nativeParameterName, nativeGeneratedPrefix, coalesceNativeDefinitions)
 import Backends.LLVM.LIROwnership
 import Backends.LLVM.LIRToLLVM (EmitOptions(..), defaultEmitOptions,
                                 emitModule, emitModuleWithOptions,
@@ -1905,9 +1906,9 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
         Right (funcs, globals) -> do
           let lifted = [f | f <- funcs, lfuncName f /= "tulam_invokeBool"]
           Prelude.map lfuncParams lifted `shouldBe`
-            [[("_cls", LTPtr), ("flag", LTInt64)]]
+            [[("_cls", LTPtr), (nativeParameterName "flag", LTInt64)]]
           show (Prelude.map lfuncBlocks lifted) `shouldContain`
-            "LTrunc (LVar \"flag\" LTInt64) LTBool"
+            show (LTrunc (LVar (nativeParameterName "flag") LTInt64) LTBool)
           let mainFunc = LFunction "main" [] LTInt32
                 [ LBlock "entry"
                     [ ("r", LCall "tulam_invokeBool" [] LTInt64)
@@ -2045,7 +2046,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           let instructions = concatMap (map snd . lblockInstrs)
                 (lfuncBlocks function)
           instructions `shouldContain`
-            [LLoad (LVar "box" LTPtr) 0 LTInt64]
+            [LLoad (LVar (nativeParameterName "box") LTPtr) 0 LTInt64]
           instructions `shouldNotContain`
             [LIntToPtr (LVar "fld_0" LTInt64)]
         Right other -> expectationFailure (show other)
@@ -2126,7 +2127,7 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           funcMap = Map.singleton "bad" ("tulam_bad", [], LTInt64)
       result <- lowerFunction "bad" badLam funcMap Map.empty HSet.empty Map.empty
       result `shouldBe` Left (LowerError
-        "unknown direct callee 'undeclared' reached native LIR lowering; lifted scope='bad_'; lexical bindings=[]")
+        "unknown direct callee 'undeclared' reached native LIR lowering; lifted scope='bad$g$'; lexical bindings=[]")
 
     it "rejects an incompatible call operand instead of preserving its type" $ do
       let badLam = CLMLam [] (CLMAPP (CLMID "__bad_abi")
@@ -2163,11 +2164,31 @@ llvmTests = describe "LLVM Backend (Phase A.1)" $ do
           ir `shouldNotContain` "[ null,"
           ir `shouldContain` "call void @tlm_error"
 
-    it "sanitizes operator names correctly" $ do
-      sanitizeName "+" `shouldBe` "_plus_"
-      sanitizeName "==" `shouldBe` "_eq__eq_"
+    it "encodes native names injectively, including escape-like names" $ do
+      sanitizeName "+" `shouldBe` "$2b$"
+      sanitizeName "==" `shouldBe` "$3d$$3d$"
       sanitizeName "hello" `shouldBe` "hello"
-      sanitizeName "add\0Int" `shouldBe` "add_Int"
+      sanitizeName "add\0Int" `shouldBe` "add$0$Int"
+      let alphabet = ['a', '_', '\'', '#', '+', '$', '\0', 'α', 'β', '𝒙']
+          names = "" : map (:[]) alphabet ++ [[a,b] | a <- alphabet, b <- alphabet]
+          encoded = Set.fromList (map sanitizeName names)
+      Set.size encoded `shouldBe` length names
+      Set.null (Set.intersection encoded (Set.fromList (map nativeParameterName names)))
+        `shouldBe` True
+      Set.null (Set.intersection encoded (Set.fromList (map nativeGeneratedPrefix names)))
+        `shouldBe` True
+
+    it "coalesces identical native definitions and rejects conflicting bodies" $ do
+      let function result = LFunction "same" [] LTInt64
+            [LBlock "entry" [] (LRet (LLitInt result LTInt64))] False []
+          first = function 1
+      coalesceNativeDefinitions [first, first] [] `shouldBe` Right ([first], [])
+      coalesceNativeDefinitions [first, function 2] [] `shouldSatisfy`
+        either (not . null) (const False)
+      coalesceNativeDefinitions [] [LGlobalString "same" "a", LGlobalString "same" "b"]
+        `shouldSatisfy` either (not . null) (const False)
+      coalesceNativeDefinitions [first] [LGlobalString "same" "a"]
+        `shouldSatisfy` either (not . null) (const False)
 
     it "lowers extern-driven __add_i64 via ExternMap" $ do
       -- Build CLM: double(n) = __add_i64(n, n)  — uses extern name, not "add\0Int"

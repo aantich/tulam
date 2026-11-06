@@ -85,7 +85,7 @@ runRuntimePipelineRegistered policy flags input = do
         runRegisteredPass (PassId "clm.optimize") $ foldM runOne
           (runtimeFunctions input, []) (enabledCLMPasses flags)
       let optimized = input { runtimeFunctions = optimizedFunctions }
-      finalProblems <- runRegisteredPass (PassId "clm.verify") $ do
+      finalProblems <- runRegisteredPass (PassId "clm.verify-optimized") $ do
         let problems = validateRuntimeCore policy optimized
         _ <- liftIO $ evaluate (length problems)
         pure problems

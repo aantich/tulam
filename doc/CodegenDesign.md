@@ -2,35 +2,34 @@
 
 ## 1. Scope
 
-This document defines the backend-neutral compilation contract and how target
-providers lower canonical tulam semantics. Target selection is specified in
-[TargetDesign.md](TargetDesign.md). Core semantics are specified in
-[LanguageDesign.md](LanguageDesign.md). Implementation ordering is specified in
-[ImplementationPlan.md](ImplementationPlan.md).
+This document refines the backend-neutral executable contract from closed
+Stage-R through target artifacts and defines how target providers lower
+canonical Tulam semantics. The complete compiler stage graph, representation
+ownership, dependency rules, and architecture change control are governed by
+[CompilerArchitecture.md](CompilerArchitecture.md). Target selection is
+specified in [TargetDesign.md](TargetDesign.md). Core semantics are specified
+in [LanguageDesign.md](LanguageDesign.md). Implementation ordering is specified
+in [ImplementationPlan.md](ImplementationPlan.md).
 
 LLVM/native is the current concrete backend and sole reference target. .NET,
 JavaScript/TypeScript, and any future execution system are added as providers
 after the same shared executable-core boundary; they do not introduce parallel
 compiler pipelines.
 
-## 2. The Canonical Compiler Pipeline
+## 2. The Canonical Executable Pipeline
 
-This is the one valid compiled-artifact pipeline. It is normative for every
-target and is enforced structurally in the implementation:
+This is the executable half of the one valid compiler architecture. It is
+normative for every target and begins only after the strict `CheckedModule`
+gate defined by `CompilerArchitecture.md`:
 
 ```text
-Source
-  -> parse and source desugaring
-  -> name/module/interface resolution
-  -> evaluate and materialize checked computed data declarations
-  -> build target-neutral semantic type descriptors
-  -> execute requested algebra derivation and infer evidence requirements
-  -> positivity, required termination, and coverage checks
-  -> bidirectional type/effect/elaboration and checked scheme closure
-  -> explicit evidence, coercions, handlers, Pi/telescope terms (Stage-R)
-  -> artifact/region planning, reachability, and specialization
-  -> per-region representation, erasure, and layout decisions
-  -> Stage-R to closed runtime core
+CheckedModule
+  -> mechanical closed Stage-R projection and verification
+  -> semantic program linking and reachability
+  -> typed structural specialization
+  -> target-region planning and checked provider selection
+  -> per-region erasure and transfer decisions
+  -> artifact-local closed runtime core
   -> shared effect lowering
   -> runtime-core verification
   -> shared target-neutral runtime-core optimization
@@ -42,12 +41,14 @@ Source
   -> link/package/deploy artifacts
 ```
 
-Semantic elaboration precedes target planning. A backend never repairs an
-untyped or unresolved source construct. No target may skip Stage-R, reconstruct
-executable core from Surface, read a mutable environment-wide core map, or run
-a private copy of shared optimizations. A target may omit a provider-owned
-low-level IR when its platform does not need one, but it must consume the
-verified, optimized `RuntimeCoreProgram` produced by the shared pipeline.
+Semantic elaboration and strict sealing precede this pipeline. A backend never
+repairs an untyped or unresolved source construct. No target may skip Stage-R,
+reconstruct Stage-R or executable core from Surface/HIR, read a mutable
+environment-wide core map, invoke the elaborator during lowering, or run a
+private copy of shared semantic optimizations. A target may omit a
+provider-owned low-level IR when its platform does not need one, but it must
+consume the verified, optimized `RuntimeCoreProgram` produced by the shared
+pipeline.
 
 Checked declaration schemes quantify only registered type, row, level, and
 index binders. Binding-aware closure preserves the `Row` role of named open
@@ -67,31 +68,36 @@ compiler environment or a separately reconstructed function map.
 
 The following are architectural invariants, not migration preferences:
 
-1. `Pipeline.hs` owns source desugaring and environment construction only. It
-   does not create executable core or emit target code.
-2. `Environment` stores source declarations, checked/elaborated declarations,
-   Stage-R, and target-neutral semantic type descriptors. It never stores an environment-wide
-   RuntimeCore/CLM program or target artifact.
-3. `RuntimeCoreProgram` is created once per requested artifact from closed,
+1. The strict front end produces an opaque `CheckedModule`. No earlier
+   representation or mutable compiler environment is an executable input.
+2. Closed Stage-R is projected mechanically from `CheckedModule`, verified,
+   and thereafter remains the sole target-neutral semantic program.
+3. Linking, reachability, specialization, and target-region planning consume
+   typed Stage-R identities and terms. They cannot reconstruct facts from
+   Surface declarations, rendered names, or provider keys.
+4. `RuntimeCoreProgram` is created once per requested artifact from closed,
    reachable Stage-R. It is immutable and contains its own entry points,
    signatures, origins, and generated dispatchers.
-4. Every target-neutral executable-core transformation is registered and run
+5. Every target-neutral executable-core transformation is registered and run
    by `Compiler.RuntimePipeline`. Providers receive only its verified output.
-5. Provider code may introduce provider-owned IR and optimizations, but it may
-   not import Surface semantics as an alternate lowering source or silently
-   recover unresolved evidence.
-6. Interactive tools, when rebuilt, must call this exact artifact builder. An
+6. Provider declarations written in Tulam cross the same `CheckedModule` and
+   Stage-R boundaries before target planning can select them. Provider code may
+   introduce provider-owned IR and optimizations, but it may not invoke
+   parsing, resolution, elaboration, Surface lowering, or semantic evidence
+   lookup.
+7. Interactive tools must call this exact artifact builder. An
    evaluator, REPL cache, or convenience command is never allowed to become a
    second compiler pipeline.
-7. Computed `DataCode` declarations and procedural derivation finish before
+8. Computed `DataCode` declarations and procedural derivation traverse the
+   generated-declaration scheduler and finish before
    closed Stage-R. Compile-time reflection values, derivation operations, and
    structural plan primitives are illegal in RuntimeCore.
 
-The compiled REPL now satisfies this invariant. Its hidden expression entries
-flow through the same artifact builder and provider boundary as batch native
-builds. The persistent out-of-process ORC loader consumes only namespaced LLVM
-modules and cannot inspect Surface, Stage-R, RuntimeCore, or compiler state.
-Worker and shipped-toolchain details are defined in
+The compiled REPL is governed by the same invariant. Its hidden expression
+entries must flow through the same stage contracts and artifact builder as
+batch native builds. The persistent out-of-process ORC loader consumes only
+namespaced target modules and cannot inspect source, HIR, Stage-R, RuntimeCore,
+or compiler state. Worker and shipped-toolchain details are defined in
 [ReplDesign.md](ReplDesign.md).
 
 Any path that violates one of these invariants is dead code or a compiler bug
@@ -99,11 +105,13 @@ and must be removed, not maintained as a compatibility path.
 
 ## 3. Authoritative IR Layers
 
-### 3.1 Surface AST
+### 3.1 Checked module boundary
 
-Preserves user syntax, declarations, source spans, unresolved implicit
-obligations, and parsed placement metadata. It is not consumed directly by a
-backend.
+`CheckedModule` is the only source-side capability accepted by executable
+projection. It contains complete semantic declarations, schemes, descriptors,
+identities, provenance, and required typed-analysis certificates. It contains
+no recovery values, unresolved obligations, provider layout, or executable
+fallback copy of Surface/HIR.
 
 ### 3.2 Elaborated IR (Stage-R)
 
@@ -123,7 +131,7 @@ Contains:
 
 Reachable generic `ESurface` fallback is forbidden.
 
-The checked environment also carries one `SemanticTypeDescriptor` per nominal
+The checked module also carries one `SemanticTypeDescriptor` per nominal
 declaration. Descriptors retain semantic IDs, universes, visibility, type
 parameters, flat constructor/field telescopes, GADT results, and class method
 signatures. They contain no provider layout. Public interfaces remove private

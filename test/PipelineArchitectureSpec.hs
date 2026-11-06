@@ -5,7 +5,7 @@ module PipelineArchitectureSpec (pipelineArchitectureTests) where
 import Test.Hspec
 
 import CLM
-import CLMOptimize (CLMOptResult(..), freeVarsCLM, optimizeCLMProgram)
+import CLMOptimize (CLMOptResult(..), CLMOptPass(..), allCLMPasses, freeVarsCLM, optimizeCLMProgram)
 import Compiler.RuntimeCore
 import Compiler.RuntimePipeline
 import EffectCore
@@ -170,6 +170,72 @@ pipelineArchitectureTests = describe "canonical compiled pipeline" $ do
           (optimized, _) = optimizeCLMProgram flags functions
       Map.lookup "main" optimized `shouldBe`
         Just (CLMLam [] (CLMAPP (CLMID "left") [CLMLIT (LInt 1)]))
+
+    describe "lexical identity during optimization" $ do
+      let globals = Map.fromList
+            [ ("f", CLMLam [("x", CLMEMPTY)] (CLMLIT (LInt 111)))
+            , ("helper", CLMLam [] (CLMAPP (CLMID "f") [CLMLIT (LInt 0)]))
+            ]
+          call = CLMAPP (CLMID "f") [CLMLIT (LInt 0)]
+          inline = passRun (head [p | p <- allCLMPasses, passName p == "inline-small"])
+            globals
+          operation = EffectOperationId "State" "get"
+          handler = CLMHandler "Scoped" (EffectSlotId "state" "State") (Id "State")
+            ResumptionAbort [] [(operation, call)] Nothing Nothing
+      it "retains root lambda parameters in the optimization context" $ do
+        let input = Map.insert "main" (CLMLam [("f", CLMEMPTY)] call) globals
+            (output, _) = optimizeCLMProgram (OptFlags True False False False False True) input
+        Map.lookup "main" output `shouldBe` Map.lookup "main" input
+      it "respects nested lambda and case-lambda shadowing" $ do
+        let expressions =
+              [ CLMLAM (CLMLam [("f", CLMEMPTY)] call)
+              , CLMLAM (CLMLamCases [("f", CLMEMPTY)] [CLMCASE [] call])
+              ]
+        map (inline OrderedSet.empty) expressions `shouldBe` expressions
+      it "keeps initializers outside their sequential binding scope" $ do
+        let input = CLMPROG [CLMBIND "f" call, call]
+        inline OrderedSet.empty input `shouldBe`
+          CLMPROG [CLMBIND "f" (CLMLIT (LInt 111)), call]
+      it "does not capture a callee's free global in the caller" $ do
+        let helperCall = CLMAPP (CLMID "helper") []
+        inline (OrderedSet.singleton "f") helperCall `shouldBe` helperCall
+      it "respects handler-local and normal-return binders" $ do
+        let localHandler = handler { clmHandlerLets = [("f", CLMLIT (LInt 1))]
+              , clmHandlerFinally = Just call }
+            returnedHandler = handler { clmHandlerOperations = []
+              , clmHandlerReturn = Just ("f", call) }
+            expressions = [CLMHANDLE CLMEMPTY localHandler, CLMHANDLE CLMEMPTY returnedHandler]
+        map (inline OrderedSet.empty) expressions `shouldBe` expressions
+      it "respects request continuation parameters" $ do
+        let expression = CLMREQUEST testEffectRequest [] (CLMLam [("f", CLMEMPTY)] call)
+        inline OrderedSet.empty expression `shouldBe` expression
+      it "does not fold a local or explicitly declared intrinsic lookalike" $ do
+        let foldedCall = CLMAPP (CLMID "abs") [CLMLIT (LInt (-2))]
+            local = CLMLam [("abs", CLMEMPTY)] foldedCall
+            named = CLMLam [("x", CLMEMPTY)] (CLMLIT (LInt 999))
+            flags = OptFlags True False True False False False
+            (localOutput, _) = optimizeCLMProgram flags (Map.singleton "main" local)
+            (namedOutput, _) = optimizeCLMProgram flags
+              (Map.fromList [("abs", named), ("main", CLMLam [] foldedCall)])
+        Map.lookup "main" localOutput `shouldBe` Just local
+        Map.lookup "main" namedOutput `shouldBe` Just (CLMLam [] foldedCall)
+
+    describe "strict known-constructor reduction" $ do
+      let reduce = passRun (head [p | p <- allCLMPasses, passName p == "known-constructor"])
+            Map.empty OrderedSet.empty
+          tag = ConsTag "Box" 1
+          observable = CLMAPP (CLMID "observe") []
+          check value = CLMCASE [CLMCheckTag tag value] (CLMLIT (LInt 7))
+      it "preserves evaluation of unused constructor fields" $ do
+        let expression = check (CLMCON tag [observable])
+        reduce expression `shouldBe` expression
+      it "preserves other fields when a projected field is known" $ do
+        let projected = CLMFieldAccess ("", 0)
+              (CLMCON (ConsTag "Outer" 0) [CLMCON tag [], observable])
+            expression = check projected
+        reduce expression `shouldBe` expression
+      it "still reduces fully evaluated constructor scrutinees" $ do
+        reduce (check (CLMCON tag [CLMLIT (LInt 1)])) `shouldBe` CLMLIT (LInt 7)
 
     it "preserves observable failures during dead-code elimination" $ do
       let origin = SourceInfo 4 2 "optimizer.tl" ""

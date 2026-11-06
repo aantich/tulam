@@ -21,12 +21,15 @@ When documents overlap, use this order:
    implementation-status, reference-target, acceptance-gate, and phase-order
    document.
 
-Within that order, [CodegenDesign.md](CodegenDesign.md) is the sole authority
-for compiler stage ordering, IR boundaries, and the backend-provider contract.
-Backend documents may refine work after the provider boundary but may not add a
-second front end, Surface-to-backend route, mutable global core, or private
-optimization pipeline. Historical pass diagrams are superseded by
-`CodegenDesign.md` even when retained for implementation history.
+Within that order, [CompilerArchitecture.md](CompilerArchitecture.md) is the
+sole authority for compiler stage boundaries, representation ownership,
+dependency direction, stage/pass/analysis/gate taxonomy, and architectural
+change control. [CodegenDesign.md](CodegenDesign.md) refines the executable
+pipeline from closed Stage-R through RuntimeCore and target providers. Backend
+documents may refine work after the provider boundary but may not add a second
+front end, Surface-to-backend route, mutable global core, or private semantic
+optimization pipeline. Historical pass diagrams are superseded by these two
+documents even when retained for implementation history.
 
 If code differs from a normative document, that is an implementation gap. It
 is not an alternative language rule.
@@ -71,7 +74,8 @@ documentation in authority order.
 | [ConcurrencyDesign.md](ConcurrencyDesign.md) | Structured concurrency, STM, channels, and actors |
 | [DiagnosticDesign.md](DiagnosticDesign.md) | Compiler diagnostics, events, source provenance, and output formats |
 | [ProjectDesign.md](ProjectDesign.md) | Project discovery, manifest schema, products, dependencies, lockfiles, and project CLI |
-| [CodegenDesign.md](CodegenDesign.md) | Canonical compiler pipeline, shared executable core, and backend-provider boundary |
+| [CompilerArchitecture.md](CompilerArchitecture.md) | Canonical stage graph, representation contracts, dependency rules, bidirectional boundary, and architecture stop gate |
+| [CodegenDesign.md](CodegenDesign.md) | Closed Stage-R, shared executable core, and backend-provider boundary |
 | [ReplDesign.md](ReplDesign.md) | Canonical interactive compilation, isolated ORC execution, and shipped toolchain |
 | [ImplementationPlan.md](ImplementationPlan.md) | Current status, reference targets, dependencies, milestones, acceptance tests |
 
@@ -92,6 +96,10 @@ must use the normative surface language and terminology above:
   dedicated source/CST/HIR, typed elaboration database, strict-seal,
   compiler-service, and incremental migration plan. Phase order and status
   remain owned by `ImplementationPlan.md`.
+- [LosslessSyntaxContractProposal.md](LosslessSyntaxContractProposal.md):
+  approved detailed syntax-stage contract refining CompilerArchitecture.
+- [SourceHIRContractProposal.md](SourceHIRContractProposal.md): proposed successor
+  source-HIR contract; it is not approved by the syntax-stage approval.
 - [LanguageAnalysis.md](LanguageAnalysis.md): resolved design audit and remaining
   research questions.
 - [InteropDesign.md](InteropDesign.md), [InteropPattern.md](InteropPattern.md), and

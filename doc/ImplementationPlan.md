@@ -12,7 +12,10 @@ The normative language is defined by:
    behavior;
 2. [LanguageDesign.md](LanguageDesign.md) for language semantics;
 3. [TargetDesign.md](TargetDesign.md) for compilation and execution targets;
-4. focused design documents for subsystem details.
+4. [CompilerArchitecture.md](CompilerArchitecture.md) for compiler stages,
+   representation ownership, dependency direction, and architecture change
+   control;
+5. focused design documents for subsystem details.
 
 A phase is complete only when its acceptance gate passes. Existing code is a
 useful baseline, not a reason to weaken the specification.
@@ -45,9 +48,30 @@ ownership, or provider selection. Acceptance must retain the motivating Tulam
 program and add independent cross-feature coverage that would fail under the
 same broken invariant.
 
+### 1.3 Mandatory compiler architecture gate
+
+Every compiler change is governed by
+[CompilerArchitecture.md](CompilerArchitecture.md). Before implementation, the
+change must identify its owning stage, input/output contract, invariant, and
+required analyses or capabilities. A stage may not read another stage's mutable
+internals, reconstruct an earlier representation, repair a broken upstream
+contract, invoke elaboration during planning/lowering, or add a parallel
+semantic authority.
+
+If a failure reveals confused representation ownership, fallback conversion,
+dependency inversion, provider re-elaboration, or repeated defects across a
+boundary, stop local coding. Audit all producers and consumers of the contract,
+design the general correction and deletion plan, review it against the complete
+architecture, and obtain any required approval before implementation resumes.
+A narrow reproducer does not justify a narrow repair to a foundational
+invariant.
+
+No future semantic phase begins until its affected stage contracts are explicit
+and the preceding foundational migration gate is complete.
+
 ## 2. Verified Baseline
 
-Snapshot refreshed on 2026-08-09 from the current worktree.
+Snapshot refreshed on 2026-08-10 from the current worktree.
 
 ### 2.1 Working foundations
 
@@ -234,13 +258,21 @@ Snapshot refreshed on 2026-08-09 from the current worktree.
   artifact infrastructure remain designs rather than implemented language
   facilities. The lightweight project, dependency, and lockfile foundation is
   implemented in Phase 6.
-- The compiler does not yet have a lossless recoverable syntax tree, exact
-  revisioned ranges for every source node, a resolved occurrence/scope index,
+- The production compiler does not yet consume the isolated lossless syntax
+  foundation described in sections 2.5–2.6. It lacks exact revisioned ranges
+  for every semantic source node, a resolved occurrence/scope index,
   or one source-indexed typed elaboration database. Stage-R is closed for
   artifacts, but compatibility annotation, elaboration, completion, and
   parallel environment views still duplicate facts. The mandatory Semantic
   Front-End Foundation Gate is specified in
   [SemanticFrontendImplementationPlan.md](SemanticFrontendImplementationPlan.md).
+- Artifact planning still uses Surface-shaped lambdas while discovering some
+  specializations, and provider lowering can reconstruct Stage-R by invoking
+  `toStageRLambda` on selected Surface provider bodies. This violates the
+  approved stage boundary even when the reconstructed term appears equivalent;
+  it has already allowed specialized identities to degrade during lowering.
+  The correction belongs to the foundational stage redesign and must eliminate
+  the path generally rather than patching individual provider calls.
 - Fourteen catalogued implementation gaps remain: three owned by Phase 8, three
   by Phase 9, one by Phase 10, two by Phase 12, three by Phase 13, and two by
   Phase 14. No catalogued Phase 7 gap remains. These rows are only the currently
@@ -256,15 +288,15 @@ diagnostics, and rejection.
 
 | Suite | Result | Meaning |
 |-------|--------|---------|
-| `tests/run_conformance.sh` | 193 PASS, 14 expected XFAIL, 0 FAIL/XPASS across 207 rows | primary acceptance inventory: 122 surface features, each with at least two independent Tulam cases; known gaps remain pinned to Phases 8-14 |
+| `tests/run_conformance.sh` | 188 PASS, 14 expected XFAIL, 12 FAIL, 0 XPASS across 214 rows (2026-11-06) | every row retains its pre-fix status, including the same 12 failing case IDs. The required zero-failure policy remains red |
 | `tests/run_projects.sh` | 31/31 passing | project discovery, all product kinds, manifests, graph validation, local/exact-Git dependencies, locking/offline replay, native products, and rejection paths |
-| `stack test` | 815/815 passing | includes source-level negative rejection, Unicode/String compile-time parity, semantic descriptors/reflection/derivation, closed Stage-R, result-directed specialization, structured evidence witnesses, law/repr validation, class-method effect projection, SCC-selective recursive effect lowering, exact effect-slot preservation through Stage-R, dependent substitution, controlled conversion, universes, coercions, flat telescope layout, immutable runtime-core verification/optimization, typed runtime-boundary diagnostics, declarative provider-schema validation/pruning, typed aggregate/closure ABI restoration, NativeCore ownership/reuse, owned and borrowed pointer-join analysis, local and joined immediate aggregate scalar replacement, physical owned-field and mutable-edge transfer, LIR ownership verification, artifact-wide escape summaries, canonical REPL boundaries, backend boundaries, and diagnostics |
+| `stack test` | 945/945 passing (2026-11-06) | includes 54 lossless syntax and 43 immutable-input tests, with new cancellation/eager-verification, local recovery, literal-pattern, dependent-projection, revision-reuse and explicit registry regressions; retains the optimizer, type/effect/evidence, reflection, Stage-R, RuntimeCore, native ownership, ABI, provider, REPL and diagnostics coverage |
 | `tests/run_repl.sh` | 6/6 scenarios passing | persistent/project sessions, rollback, n-ary data, classes/evidence/repr/effects, complete registered native trace, optimization equivalence, AOT startup fallback, worker crash recovery, and SIGINT recovery |
 | `tests/run_release_bundle.sh` | passing | stages and relocates the compiler/toolchain, audits dependencies, and proves clean-environment ORC plus AOT execution without host LLVM tools or an SDK |
-| `tests/run_diagnostics.sh` | 25 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
+| `tests/run_diagnostics.sh` | 26 checks | real Tulam CLI programs cover exits, detail levels, module/cache status, malformed UTF-8 source failures, source-associated successful pass results, bounded/forced native pass traces, events, remarks, ANSI policy, stream separation, JSON Lines, SARIF, stages, explanations, floating contraction, and missing intrinsic providers |
 | standard-library strict check | passing | zero type errors and zero residual metas |
-| `tests/run_phase_programs.sh` | passing | all 56 focused Phase 0-7 Tulam programs pass; 359/359 assertions on LLVM native |
-| `tests/run_native.sh` | passing | 120/120 assertions on LLVM native |
+| `tests/run_phase_programs.sh` | current focused inventory is red | the full 2026-09-07 conformance run contains all 59 focused programs: 55 pass and 4 fail; the inventory requires 367 native assertions. P79/P80 handler and P85/P86 text failures remain; the wrapper was not separately rerun |
+| `tests/run_native.sh` | last recorded 120/120; current refresh did not complete | the macOS runner advertises a 60-second compile timeout but cannot enforce it without `timeout`/`gtimeout`; the current `BCTest_Core.tl` build remained after target planning for over five minutes and was interrupted, while 184 conformance rows and all native project products completed |
 | `tests/run_classes.sh` | passing | 13/13 assertions on LLVM native, including checked downcast success/failure cases |
 | `tests/run_memory.sh` | 17/17 passing in normal and ASan/UBSan builds | compact descriptors, exact reuse, bounded release, cycle collection, barriers, publication, acyclic specialization, owned-edge transfer/rebinding, profiles, indexes, and counters pass the native runtime gate |
 | `tests/run_memory_tulam.sh` | 4/4 profiles passing | the Phase 7C allocation soak returns the exact result under balanced, throughput, low-latency, and memory-tight policies with bounded RSS |
@@ -278,6 +310,167 @@ stage-pinned `XFAIL` gaps; `--require-complete` also fails while any gap remains
 Native correctness, AWFY, and custom benchmark runners fail on missing output,
 compilation/runtime failure, invalid counts, verification failure, timeout, or
 zero timing.
+
+### 2.4 Compiler review maintenance and architecture stop (2026-09-07)
+
+The current maintenance slice corrects existing CLM optimizer scope handling,
+callee-free-name capture during inlining, unsafe erasure of strict constructor
+field evaluation, native symbol collisions, parameter lookup by emitted spelling,
+and silent conflicting-definition removal. Recursive-call exclusion now uses a
+scope-aware SCC analysis. The source language and semantic IR representations
+are unchanged. See [CompilerReviewFixPlan.md](CompilerReviewFixPlan.md) for the
+producer/consumer audit, local-contract classification, and deletion inventory.
+
+Four new Tulam programs contribute 12 passing LLVM assertions. Unit tests pass
+889/889; project acceptance passes 31/31, diagnostics 26/26, compiled REPL 6/6,
+and native source-memory profiles 4/4. Full source conformance retains exactly
+the same 12 failing case IDs as the pre-change review baseline. The manifest
+continues to require 200 PASS rows plus 14 explicit XFAIL rows, with zero failures;
+no regression was relabeled as a known gap.
+
+Additional optimizer on/off testing exposes a separate closure-capture defect:
+C46_LexicalCaptureIdentity's captured local function is misclassified as a global
+by native closure conversion when shared optimization is disabled. Its optimized
+execution passes, masking the defect. The source and failing unoptimized scenario
+are preserved in the correction plan. This recurrence across optimizer and
+provider consumers triggers CompilerArchitecture section 12; further local
+identity patches have stopped pending the general identity migration.
+
+The lossless syntax contract was subsequently approved; section 2.5 records
+its implementation and remaining gates. The RuntimeCore verification, NativeCore ownership, provider
+re-elaboration, and other architectural review findings remain open. Historical
+phase-completion dates below do not override the current red acceptance gates.
+Release relocation, C++ runtime sanitizer, AWFY, and microbenchmark results in
+the status table were not refreshed by this maintenance slice.
+
+### 2.5 Approved lossless syntax foundation (2026-09-07)
+
+The user approved [LosslessSyntaxContractProposal.md](LosslessSyntaxContractProposal.md).
+The syntax stage now has private token/tree constructors, read-only public views,
+exact immutable byte slices, revision/content/entry-bound identities, one
+source-shaped grammar, explicit strict/recovering outcomes, bounded recovery and
+cancellation, structural verification, and an opaque `StrictSyntax` capability.
+Valid strict/recovering parses share identities; differing recovery-policy trees
+have separate domains. Parent and byte-position views preserve half-open ranges.
+
+`Compiler.SyntaxPipeline` selects snapshots from published inputs and executes
+`syntax.lex`, `syntax.parse`, and `syntax.verify` through `runRegisteredPass`.
+Their registry dependencies are explicit. Syntax implementation modules have no
+Surface, Environment, State, checker, lowering, or provider dependency.
+Diagnostics retain structured expectations, actual token kinds, recovery actions,
+enclosing syntax IDs and revision-bound byte spans. Syntax completion grants no
+semantic validity or executable capability.
+
+Validation is 935/935 compiler unit tests, including 46 focused syntax tests.
+The corpus harness freezes and compares all 371 repository `.tl` files under the
+same module entry mode: all 371 round-trip exactly, all 371 old parser results
+remain unchanged, and every complete/recovered tree passes structural verification.
+There are 261 complete canonical syntax results and 110 recovered results. The
+independent mutation harness rejects 11 malformed trees, including cycles, bad
+roles, foreign revisions, missing EOF, and orphaned tokens. Public API compile
+checks reject node and capability forgery through record updates.
+The existing diagnostics acceptance runner passes all 26 checks.
+
+**This is a foundation, not the completed production parser migration.** The
+strict syntax parity gate remains red: 98 legacy-accepted files differ from the
+canonical grammar. `tests/syntax/migration-observations.json` pins the first
+observed blocker per file; [SyntaxMigrationGaps.md](SyntaxMigrationGaps.md) audits
+its surface/architecture owner. The ordinary structural harness does not waive
+these differences, and `tests/run_syntax.sh --require-parity` fails on them.
+The suite manifest registers that strict migration gate with zero permitted
+acceptance differences; the observation inventory is not an acceptance waiver.
+Neither the old grammar nor its production consumers have been removed yet.
+There is no production parser-selection flag or fallback route.
+
+The harness records stage timing, allocation, work counts, literal/operator
+lexemes and source shape. Initial generated-input measurements exposed a cost
+gap: a 309 KB file containing 10,000 declarations takes 2.73 seconds through
+syntax construction/verification and allocates 1.31 GB; a 20,000-operator chain
+takes 0.93 seconds and allocates 401 MB. These are single-run development-build
+measurements, not a release-performance claim. Subsequent review found deferred
+verification outside that timer; section 2.6 supersedes these timing figures.
+All ordinary generated workloads
+complete, and the deeply nested malformed edit stops at the explicit depth
+limit. The benchmark process peaks at 370 MB RSS across all workloads. The
+protocol is in `tools/syntax-parity/README.md`; profile and reduce the stage's
+allocation and traversal costs before production integration.
+Whole-compiler clean-time/RSS migration budgets and
+semantic/native parity are not established by these parser measurements. They
+remain required before the canonical production switch. Native conformance,
+release, AWFY and memory gates were not refreshed by this isolated syntax work;
+the previously recorded twelve conformance failures remain open.
+
+The next detailed stage contract is
+[SourceHIRContractProposal.md](SourceHIRContractProposal.md), awaiting specific
+approval under CompilerArchitecture section 15. HIR construction, indexing,
+resolution, semantic elaboration and the original architectural review findings
+remain outstanding; this approval is not implied by the syntax-stage approval.
+
+### 2.6 Uncommitted-code review corrections (2026-11-06)
+
+The user authorized all eight concrete input/syntax/registry review findings.
+Public snapshot, interface, world and published-input readers now use private
+stored fields and ordinary functions, closing record-update forgery around the
+smart constructors and publication gate. Disk acquisition uses an input-owned
+source-session revision supply throughout standalone, module, library and
+project loading; interactive reset preserves it. Equal content can have a new
+revision, and retained snapshots/spans cannot alias changed reloads.
+
+Syntax verification checks every kind against an exhaustive role/cardinality/
+kind schema and lexical envelope. It evaluates all predicates and its complete
+violation spine inside cancellable IO, checks a final cancellation point before
+sealing, and bounds traversal of malformed shared/cyclic trees. Parse child-vector
+materialization, numbering, diagnostic attachment and trivia lookahead also poll
+for cancellation. The registered syntax boundary and both measurement harnesses
+force the outcome before ending their timers. Bad separators recover at the
+owning list, retaining the valid prefix and later siblings.
+
+The registry declares each contract's representation owner and every operation's
+inputs, outputs and predecessors explicitly. Inventory order carries no
+dependency meaning. LIR ownership follows LIR lowering; optimizer subpasses share
+their verified RuntimeCore prerequisite. Repeated runtime/ownership verification
+uses distinct gate IDs and is checked against real native traces. Embedded
+Stage-R closure/dispatch boundaries remain marked `foundation` rather than
+claiming independently executed registered operations.
+
+The syntax runner reads the checked-in compressed legacy baseline. Capture is a
+separate explicit command; normal checks cannot overwrite their oracle. Its
+extension preserves all 371 historical records exactly and adds only two new
+literal-pattern source programs. Those programs cover already specified list
+and vector patterns and are required canonical-syntax cases, with four planned
+LLVM assertions recorded separately in the catalog. They do not count as native
+passes, XFAIL rows, or completed surface features; execution awaits the canonical
+production pipeline.
+
+Validation: 945 unit examples pass; all 373 corpus files round-trip exactly and
+preserve their pinned old-parser results; 263 are complete and 110 recovered,
+with no invalid trees. The mutation harness rejects 17 malformed trees and public
+compile checks reject all 16 exposed-reader record-update attempts. Project
+acceptance passes 31/31, diagnostics 26/26, and compiled REPL acceptance 6/6.
+Full native/front-end conformance retains exactly the same result for every
+case/target pair: 188 PASS, 14 XFAIL, 12 FAIL and no XPASS. The strict syntax
+migration gate still has the same 98 legacy-accepted differences, with unchanged
+first-blocker observations. Neither red gate is waived or relabeled.
+
+Missing-baseline checks fail before building. A deliberately corrupted baseline
+fails on its changed row and remains corrupted; the checked-in pin's SHA-256 is
+unchanged after ordinary, strict and negative checks. The original timing
+reproducer now reports 0.001 ms deferred work after returning a checked outcome,
+instead of roughly 1.1 seconds outside the old stage timer.
+
+Fresh `-O2` generated-input measurements include eager construction and
+verification: 10,000 declarations (308,894 bytes) take 748 ms and allocate
+1.20 GB; 20,000 operators take 199 ms and allocate 360 MB. The complete benchmark
+process peaks at 215 MB RSS, and the deep malformed input stops at the declared
+depth limit. These are single development-machine samples. The allocation cost
+remains a substantial production-performance gap; the corrections do not establish
+whole-compiler budgets or release performance.
+
+The source-HIR contract still awaits specific approval. No HIR implementation,
+production parser switch, native closure-identity redesign, or provider
+re-elaboration repair is claimed by these corrections. Release relocation,
+runtime sanitizer, AWFY and native memory/performance suites were not rerun for
+this input/syntax/registry-only correction slice.
 
 ## 3. Ordering Principles
 
@@ -393,22 +586,35 @@ interactive expressions through the canonical artifact pipeline.
 
 ### 4.1 Mandatory Semantic Front-End Foundation Gate
 
-**Status: planned; implementation has not started.**
+**Status: in progress. The project-input and immutable-document boundary and
+isolated lossless syntax foundation are implemented. Canonical production
+integration, syntax/semantic/native parity, and subsequent semantic stages remain.**
 
 Before Phase 8 or another new semantic dimension begins, complete the strict
 foundation stages SF0 through SF7 in
 [SemanticFrontendImplementationPlan.md](SemanticFrontendImplementationPlan.md):
 
-1. immutable document revisions, exact UTF-8 byte ranges, and coordinate
-   conversion;
-2. one lossless CST grammar with strict and recovering policies;
-3. source-shaped HIR, semantic IDs, scopes, and occurrence indexes;
-4. one source-indexed typed elaboration database produced by the existing
-   checker kernel;
-5. one opaque `CheckedModule` seal as the only input to mechanical Stage-R
+1. immutable document revisions, exact byte ranges, coordinate conversion,
+   typed request classification, source providers, and the opaque publication
+   gate (**implemented for project, standalone, standard-library, and parser
+   snapshot entry paths, including initial REPL installation; exact lexer
+   ranges also exist in the isolated syntax foundation**);
+   The boundary preserves logical document identity/role/ownership, reports
+   malformed UTF-8 structurally, enforces canonical source-root containment,
+   fingerprints exact optimization/debug policy, and validates module and
+   aggregate caches with SHA-256 snapshot hashes;
+2. one lossless CST grammar with strict and recovering policies (**isolated
+   foundation implemented; production-switch gates remain open**);
+3. source-shaped HIR followed by a separate module/declaration index and
+   resolved HIR contract;
+4. one bidirectional elaboration stage plus explicit typed semantic analyses;
+5. one source-indexed typed elaboration database produced by the shared checker
+   kernel;
+6. one opaque `CheckedModule` seal as the only input to mechanical Stage-R
    projection;
-6. deletion of duplicate annotation, reconstruction, fallback, and Stage-R
-   repair paths.
+7. deletion of duplicate annotation, reconstruction, fallback, Stage-R repair,
+   and provider re-elaboration paths;
+8. architecture tests enforcing the stage DAG and forbidden imports/calls.
 
 SF8 compiler-service queries follows immediately to prove that batch
 compilation and tooling consume the same facts. SF9 adds declaration-level
@@ -1418,6 +1624,15 @@ Semantic Front-End Foundation Gate defined in
 Feature expansion and remaining standard-library semantic work pause while the
 compiler gains one exact source model, resolved HIR, typed elaboration database,
 strict module seal, and mechanical Stage-R projection.
+
+The gate follows [CompilerArchitecture.md](CompilerArchitecture.md) strictly.
+Before implementation of each stage, its complete input/output representation,
+owned decisions, forbidden responsibilities, verifier, diagnostics,
+incremental lifetime, tests, compatibility adapter, and deletion point are
+reviewed and approved. Existing provider re-elaboration and specialization
+identity regressions remain pinned architectural reproducers until their owning
+contracts replace the violating paths; they are not patched through those
+paths first.
 
 After that foundation:
 

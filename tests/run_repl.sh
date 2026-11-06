@@ -123,7 +123,7 @@ fi
 printf '1 + 2\n:quit\n' | "$TULAM_BIN" \
   --verbosity trace --diagnostic-detail detailed --color never \
   >"$TRACE_OUTPUT" 2>&1
-for pass in target.plan clm.lower effects.elaborate clm.verify clm.optimize \
+for pass in target.plan clm.lower effects.elaborate clm.verify clm.optimize clm.verify-optimized \
     provider.freeze lir.lower llvm.emit jit.module jit.worker.start jit.execute; do
   if ! rg -F -q "name: $pass" "$TRACE_OUTPUT"; then
     echo "REPL trace did not include canonical pass: $pass" >&2

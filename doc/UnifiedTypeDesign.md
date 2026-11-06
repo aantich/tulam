@@ -6,12 +6,16 @@ This document defines the implementation architecture connecting tulam's rich
 surface language to backend-neutral core IR. It does not define surface syntax;
 that belongs to [LanguageReference.md](LanguageReference.md). It refines the
 semantic requirements in [LanguageDesign.md](LanguageDesign.md) into compiler
-data and pass invariants.
+data and pass invariants. The canonical stage graph and ownership rules are
+defined by [CompilerArchitecture.md](CompilerArchitecture.md); this document
+cannot introduce an alternate path.
 
 The central rule is:
 
-> Type checking produces one closed, typed elaborated program. Every later pass
-> consumes that program rather than rediscovering semantics from surface AST.
+> Bidirectional elaboration establishes each semantic fact once and emits one
+> typed module plus its source-indexed facts. Typed analyses and the opaque
+> `CheckedModule` gate certify that result; Stage-R projection copies it
+> mechanically. No later pass rediscovers semantics from source-shaped IR.
 
 ## 2. Why a Unified Elaboration Boundary
 
@@ -36,24 +40,26 @@ at one typed boundary.
 ## 3. Compiler Layers
 
 ```text
-source text
-  -> parsed surface AST with spans
-  -> canonical surface AST
-  -> name-resolved AST with stable binders
-  -> bidirectional checking + constraint solving
-  -> closed typed elaborated IR (Stage-R)
-  -> target-independent specialization
-  -> target planning and target specialization
-  -> backend-neutral runtime core
-  -> shared verify / optimize / verify
-  -> LLVM / managed / script / accelerator target provider
+DocumentSnapshot
+  -> lossless syntax
+  -> source-shaped HIR
+  -> module/declaration index
+  -> resolved HIR with stable identities
+  -> bidirectional elaboration and source-indexed facts
+  -> typed semantic analyses
+  -> ElaborationDb
+  -> opaque CheckedModule seal
+  -> mechanical closed Stage-R projection and verification
+  -> canonical executable pipeline
 ```
 
 Every compiled target crosses this boundary. Providers cannot consume Surface
 or mutable compiler environment state directly.
 
-The canonical surface AST may retain ergonomic constructs. Stage-R may not
-retain an `ESurface` or equivalent escape hatch in a compilable declaration.
+Source-shaped HIR retains ergonomic constructs. Stage-R may not retain an
+`ESurface` or equivalent escape hatch in a compilable declaration. Planning,
+RuntimeCore lowering, and providers may not invoke elaboration to reconstruct
+missing Stage-R.
 
 ## 4. Stable Identity
 
@@ -347,7 +353,8 @@ semantic ID.
 
 ## 18. Finalization Invariants
 
-A declaration is ready to leave typed elaboration only if:
+A declaration is ready to leave typed elaboration and enter explicit typed
+semantic analyses only if:
 
 1. all term, type, row, universe, and effect metavariables are solved or validly
    generalized;
@@ -356,13 +363,15 @@ A declaration is ready to leave typed elaboration only if:
 4. Pi applications contain the accepted n-ary argument terms;
 5. every product and lambda parameter list is a canonical telescope, with no
    compiler-generated nested pair chain;
-6. existential scope and escape checks have passed;
+6. existential scopes are explicit so the separate escape analysis can certify
+   them;
 7. all evidence obligations are resolved or explicit parameters;
 8. all subtype uses contain explicit coercions;
 9. all effect operations, handlers, repr conversions, delay, and force points are
    explicit;
 10. no surface AST escape node remains;
-11. invalid or warning-only declarations are excluded from artifacts.
+11. completeness is explicit; no declaration reaches an artifact until all
+    required analyses pass and the `CheckedModule` gate seals it.
 
 Assertions for these invariants should run in debug/test builds at every pass
 boundary.
@@ -371,12 +380,12 @@ boundary.
 
 Migration should be incremental but one-way:
 
-- introduce stable IDs and typed nodes alongside current structures;
-- convert one construct family at a time to closed Stage-R;
-- add invariant tests before routing code generation through it;
-- delete surface fallback handling for that family once parity passes;
-- keep backend behavior differential tests during each conversion;
-- reject new compiler features that bypass Stage-R.
+- approve one complete stage contract in dependency order;
+- introduce its representation, verifier, and architecture tests;
+- adapt exactly one predecessor and one successor;
+- keep semantic and backend differential tests during the switch;
+- delete the superseded representation path before starting the next stage;
+- reject new compiler features that bypass the stage graph or strict seal.
 
 Scheduling, phase ownership, and acceptance gates are defined only in
 [ImplementationPlan.md](ImplementationPlan.md).

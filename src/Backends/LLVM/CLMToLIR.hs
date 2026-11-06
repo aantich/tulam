@@ -50,6 +50,7 @@ import Surface
 import Logs (SourceInfo(..))
 import CLM
 import Backends.LLVM.LIR
+import Backends.LLVM.Symbol (sanitizeName, nativeParameterName, nativeGeneratedPrefix)
 import Compiler.TargetProvider
   ( SemanticTypeId(..)
   , literalEqualityOperationId
@@ -1787,8 +1788,10 @@ lowerFunctionWithOwnershipLayouts typeStorage typeOwnership acyclicTypes
     vars = clmLamParams clmLam
 
     lowerChecked paramTypes retTy = do
-      let params = zipWith (\(n, _) ty -> (sanitizeName n, ty)) vars paramTypes
-          initEnv = Map.fromList [(n, LVar (sanitizeName n) ty) | (n, ty) <- params]
+      let params = zipWith (\(n, _) ty -> (nativeParameterName n, ty)) vars paramTypes
+          initEnv = Map.fromList
+            [(sourceName, LVar targetName ty)
+            | ((sourceName, _), (targetName, ty)) <- zip vars params]
           parameterStorage = case Map.lookup name mutableFunctions of
             Just (entries, _) -> entries ++ repeat Nothing
             Nothing -> repeat Nothing
@@ -1809,7 +1812,7 @@ lowerFunctionWithOwnershipLayouts typeStorage typeOwnership acyclicTypes
             , lsFuncMap = funcMap
             , lsExternMap = extMap
             , lsCurrentBlock = "entry"
-            , lsGlobalPrefix = sanitizeName name ++ "_"
+            , lsGlobalPrefix = nativeGeneratedPrefix name
             , lsNullaryAsNull = nullaryTags
             , lsAllocaRefs = allocaRefs
             , lsHeapRefs = HSet.empty
@@ -2229,28 +2232,6 @@ emptyLowerState = LowerState
 clmLamParams :: CLMLam -> [CLMVar]
 clmLamParams (CLMLam vars _)      = vars
 clmLamParams (CLMLamCases vars _) = vars
-
--- | Sanitize a tulam name to be a valid LLVM IR identifier.
-sanitizeName :: Name -> Name
-sanitizeName = concatMap go
-  where
-    go c | c `elem` (['a'..'z'] ++ ['A'..'Z'] ++ ['0'..'9'] ++ "_") = [c]
-    go '\0' = "_"
-    go '+' = "_plus_"
-    go '-' = "_minus_"
-    go '*' = "_star_"
-    go '/' = "_slash_"
-    go '=' = "_eq_"
-    go '<' = "_lt_"
-    go '>' = "_gt_"
-    go '!' = "_bang_"
-    go '&' = "_amp_"
-    go '|' = "_pipe_"
-    go '^' = "_caret_"
-    go '~' = "_tilde_"
-    go '#' = "_hash_"
-    go '.' = "_dot_"
-    go _   = "_"
 
 -- | Coerce an operand to match an expected type at a call site.
 -- Inserts inttoptr/ptrtoint/zext/trunc as needed.
@@ -3218,7 +3199,7 @@ liftLambda vars body = do
   -- block before lowering its body.
   let clsParam = ("_cls", LTPtr)
       lamParamBindings =
-        [(sourceName, sanitizeName sourceName,
+        [(sourceName, nativeParameterName sourceName,
             clmBinderTypeToLType typeStorage binderType)
         | (sourceName, binderType) <- vars]
       lamParams = [(targetName, LTInt64)

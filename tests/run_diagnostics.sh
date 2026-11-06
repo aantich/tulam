@@ -90,6 +90,9 @@ fi
 
 expect_failure "parse diagnostic" "TLC-PARSE-0001" \
   check tests/diagnostics/D01_ParseError.tl --nostdlib --color never
+printf 'module InvalidUtf8;\377' >"$TMP/invalid-utf8.tl"
+expect_failure "malformed UTF-8 source diagnostic" "TLC-SOURCE-0013" \
+  check "$TMP/invalid-utf8.tl" --nostdlib --color never
 expect_failure "type diagnostic" "TLC-TYPE-0001" \
   check tests/diagnostics/D02_TypeMismatch.tl --color never
 expect_failure "safety diagnostic" "TLC-SAFE-0001" \
@@ -201,10 +204,21 @@ finished = {
 }
 required = {
     "target.plan", "clm.lower", "effects.elaborate", "clm.verify",
-    "clm.optimize", "provider.freeze", "lir.lower", "llvm.emit", "toolchain.clang",
+    "clm.optimize", "clm.verify-optimized", "provider.freeze", "lir.lower", "llvm.emit", "toolchain.clang",
+    "ownership.verify", "ownership.reuse", "ownership.verify-reuse", "ownership.optimize-lir", "ownership.materialize",
 }
 assert required <= finished.keys(), required - finished.keys()
 assert all(finished[name].get("durationSeconds") is not None for name in required)
+names = [value.get("name") for value in values if value.get("event") == "pass-finished"]
+for before, after in [
+    ("effects.elaborate","clm.verify"), ("clm.verify","clm.optimize"),
+    ("clm.optimize","clm.verify-optimized"), ("clm.verify-optimized","provider.freeze"),
+    ("ownership.verify","ownership.reuse"), ("ownership.reuse","ownership.verify-reuse"),
+    ("ownership.verify-reuse","lir.lower"), ("lir.lower","ownership.optimize-lir"),
+    ("ownership.optimize-lir","ownership.materialize"), ("ownership.materialize","llvm.emit"),
+]:
+    assert names.index(before) < names.index(after), (before,after)
+
 runtime_functions = [
     value for value in values
     if value.get("kind") == "event" and value.get("name") == "runtime-function"
